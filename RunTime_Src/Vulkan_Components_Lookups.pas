@@ -939,6 +939,22 @@ Type
       RT_FRAME
      );
 
+     { Where TvgLinker.Stereo puts the two eyes' images in the window.
+         slSideBySideFull - each eye fills its half at its natural shape (one
+                            eye's aspect is half the window's): phone-in-
+                            headset viewers, most video glasses.
+         slSideBySideHalf - each eye has the whole window's aspect, squeezed
+                            into its half; the display stretches it back: 3D
+                            TVs and projectors.
+         slTopBottom      - the same, squeezed into the top (left eye) and
+                            bottom halves. }
+     TvgStereoLayout =
+     (
+      slSideBySideFull,
+      slSideBySideHalf,
+      slTopBottom
+     );
+
      TvgImageLayout=
       (
        IMAGE_UNDEFINED,                                              //< Implicit layout an image is when its contents are undefined due to various reasons (e.g. right after creation)

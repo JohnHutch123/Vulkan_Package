@@ -9,6 +9,8 @@
 ::   VertInst  as Vert, and also
 ::         <Name>Inst_vert.spv        -DVG_INSTANCED  (instances carry idtMatrix)
 ::         <Name>InstDouble_vert.spv  -DVG_INSTANCED -DVG_DOUBLE
+::   Every one of those also as <Name>...Stereo_vert.spv  -DVG_STEREO
+::         (TvgLinker.Stereo: both eyes' view-projections, by gl_ViewIndex)
 ::   Frag  <Name>_frag.spv            no picking
 ::         <Name>Pick_frag.spv        -DVG_PICK       (SelectMode smStorageBuffer)
 ::         <Name>PickImage_frag.spv   -DVG_PICK_IMAGE (SelectMode smImageBuffer)
@@ -51,14 +53,20 @@ call :Build "%~1.frag" "%~1_frag.spv"
 exit /b
 
 :Vert
-call :Build "%~2" "%~1_vert.spv"       %3
-call :Build "%~2" "%~1Double_vert.spv" %3 -DVG_DOUBLE
+call :BuildVert "%~2" "%~1"       %3
+call :BuildVert "%~2" "%~1Double" %3 -DVG_DOUBLE
 exit /b
 
 :VertInst
 call :Vert  "%~1" "%~2" %3
-call :Build "%~2" "%~1Inst_vert.spv"       %3 -DVG_INSTANCED
-call :Build "%~2" "%~1InstDouble_vert.spv" %3 -DVG_INSTANCED -DVG_DOUBLE
+call :BuildVert "%~2" "%~1Inst"       %3 -DVG_INSTANCED
+call :BuildVert "%~2" "%~1InstDouble" %3 -DVG_INSTANCED -DVG_DOUBLE
+exit /b
+
+:: source, output without _vert.spv, defines: the mono and the stereo one
+:BuildVert
+call :Build "%~1" "%~2_vert.spv"       %3 %4 %5
+call :Build "%~1" "%~2Stereo_vert.spv" %3 %4 %5 -DVG_STEREO
 exit /b
 
 :Frag
@@ -69,10 +77,10 @@ exit /b
 
 :: source, output, defines
 :Build
-"%GLSLANG%" -V %3 %4 %5 "%HERE%%~1" -o "%HERE%%~2" >nul
+"%GLSLANG%" -V %3 %4 %5 %6 "%HERE%%~1" -o "%HERE%%~2" >nul
 if errorlevel 1 (
   echo FAILED   %~2
-  "%GLSLANG%" -V %3 %4 %5 "%HERE%%~1" -o "%HERE%%~2"
+  "%GLSLANG%" -V %3 %4 %5 %6 "%HERE%%~1" -o "%HERE%%~2"
   set /a FAILED+=1
   exit /b
 )

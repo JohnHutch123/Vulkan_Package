@@ -467,15 +467,16 @@ begin
   Cam := TvgCamera.Create;
   Other := TvgStereoSettings.Create;
   try
-    Check('Stereo: off by default', Cam.Stereo.Enabled, False);
+    Check('Stereo: on for the camera by default (TvgLinker.Stereo switches the window)',
+          Cam.Stereo.Enabled, True);
     CheckNum('...EyeSeparation 0.064', Cam.Stereo.EyeSeparation, SEP, 0);
     CheckNum('...Convergence 10', Cam.Stereo.Convergence, CONV, 0);
 
     Rev := Cam.Revision;
-    Cam.Stereo.Enabled := True;
+    Cam.Stereo.Enabled := False;
     Check('changing a setting bumps Revision', Cam.Revision > Rev, True);
     Rev := Cam.Revision;
-    Cam.Stereo.Enabled := True;
+    Cam.Stereo.Enabled := False;
     Check('...setting the same value does not', Cam.Revision = Rev, True);
     Cam.Stereo.EyeSeparation := -1;
     CheckNum('negative EyeSeparation becomes 0', Cam.Stereo.EyeSeparation, 0, 0);
@@ -484,6 +485,8 @@ begin
     Other.EyeSeparation := 0.1;
     Other.Convergence   := 3;
     Other.SwapEyes      := True;
+    Other.Enabled       := False;
+    Cam.Stereo.Enabled  := True;
     Cam.Stereo := Other;
     Check('assigning Stereo copies it (not the same object)',
           (Cam.Stereo <> Other) and SameValue(Cam.Stereo.EyeSeparation, 0.1) and
