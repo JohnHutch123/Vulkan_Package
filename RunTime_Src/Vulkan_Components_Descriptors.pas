@@ -2923,8 +2923,10 @@ begin
      assigned(Linker.SwapChain) then
 
   Begin
-    W:= Linker.SwapChain.ImageWidth;
-    H:= Linker.SwapChain.ImageHeight;
+    //One view's image: what gl_FragCoord runs over.  It was the window's
+    //size, which is not that with a FrameResolution.
+    W:= Linker.RenderWidth;
+    H:= Linker.RenderHeight;
     SetValues(W,H);
   End;
 
@@ -3146,14 +3148,8 @@ begin
     Begin
        Linker :=  fDescriptor.DescriptorItem.DescriptorSet.Linker;
 
-       fImageWidth  := Linker.SwapChain.ImageWidth;
-       fImageHeight := Linker.SwapChain.ImageHeight;
-
-       if (Linker.RenderTarget = RT_FRAME) and ( Linker.FrameResolution<>1) then
-       begin
-         fImageWidth  := fImageWidth  * Linker.FrameResolution;         //check
-         fImageHeight := fImageHeight * Linker.FrameResolution;         //check
-       End;
+       fImageWidth  := Linker.PickWidth;
+       fImageHeight := Linker.PickHeight;
 
     End;
 
@@ -3887,14 +3883,8 @@ Begin
     Begin
        Linker :=  fDescriptor.DescriptorItem.DescriptorSet.Linker;
 
-       fElementCount :=  Linker.SwapChain.ImageWidth * Linker.SwapChain.ImageHeight;
-       fElementSub   :=  Linker.SwapChain.ImageWidth;
-
-       if (Linker.RenderTarget = RT_FRAME) and ( Linker.FrameResolution<>1) then
-       begin
-         fElementCount  := fElementCount  * Linker.FrameResolution * Linker.FrameResolution;         //check
-         fElementSub    := fElementSub * Linker.FrameResolution;         //check
-       End;
+       fElementCount :=  Linker.PickWidth * Linker.PickHeight;
+       fElementSub   :=  Linker.PickWidth;
 
     End;
 

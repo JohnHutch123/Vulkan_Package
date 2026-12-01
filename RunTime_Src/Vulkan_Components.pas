@@ -83,6 +83,7 @@ uses
   Vulkan_Assert,
   Vulkan_Components_Lookups,
   Vulkan_Components_Camera,          // TvgFrustrumPlanes - per-frame cull volume
+  Vulkan_StereoViewer,               // TvgViewerProfile - stereo behind lenses
   Vulkan_Components_Light,           // TvgLightGPUData - per-frame lights buffer
   Vulkan_Components_PointerValidation,
   Vulkan_PixelInfo,
@@ -459,6 +460,10 @@ TvgBaseComponent = class(TComponent)
   IvgStereoDataTarget = interface(IInterface) ['{C1B7E0D4-2F58-4A93-B6E1-0D9A7C35F28B}']
     // True when this frame's passes draw into two layers (one per eye).
     function  DrawsStereo : Boolean;
+
+    // True when lenses set what each half shows (TvgLinker.StereoDisplay
+    // sdHeadsetViewer); aFirst and aSecond are then layer 0's and layer 1's.
+    function  GetLensTangents(out aFirst, aSecond : TvgEyeTangents) : Boolean;
 
     // The two eyes' view-projections, local to TvgScene.WorldOrigin.  aFirst
     // goes to layer 0 - the left (or top) half of the window.
@@ -4819,6 +4824,9 @@ TvgBaseComponent = class(TComponent)
     function  GetRenderTarget: TvgRenderPassTarget;
     procedure SetStereo(const Value: Boolean);
     procedure SetStereoLayout(const Value: TvgStereoLayout);
+    procedure SetStereoDisplay(const Value: TvgStereoDisplay);
+    procedure SetViewerProfile(const Value: TvgViewerProfile);
+    procedure ViewerProfileChanged(Sender: TObject);
     procedure StereoSettingChanged;
 
 
@@ -4868,6 +4876,11 @@ TvgBaseComponent = class(TComponent)
     fStereoActive        : Boolean;
     fActiveStereoLayout  : TvgStereoLayout;
     fStereoResolveFix    : Boolean;   //see ResolvesStereoItself
+    fStereoDisplay       : TvgStereoDisplay;
+    fHeadsetActive       : Boolean;
+    fViewerProfile       : TvgViewerProfile;
+    fActiveProfile       : TvgViewerProfile;   //as latched
+    fStereoComposer      : TObject;            //TvgStereoComposer, while one is needed
 
     fOnEnabled           : TvgWindowLinkEnableEvent;
  //   fOnRenderPassStructureBuild : TvgWindowBuildRenderPassStructureEvent;
@@ -4975,6 +4988,32 @@ TvgBaseComponent = class(TComponent)
     // Where view aView goes in the window, in pixels.
     Procedure GetViewRect(aView : Integer; out aX, aY, aWidth, aHeight : Integer);
 
+    { Stereo through a headset viewer's lenses is in force. }
+    Property HeadsetActive : Boolean read fHeadsetActive;
+    // ViewerProfile as it was when stereo was taken up: what is being drawn.
+    Property ActiveViewerProfile : TvgViewerProfile read fActiveProfile;
+    { Each half's view through its lens; False when not HeadsetActive. }
+    Function GetLensTangents(out aFirst, aSecond : TvgEyeTangents) : Boolean;
+
+    { The eyes are put together by a shader pass rather than copied: the
+      lenses' distortion, or an anaglyph. }
+    Function ComposesStereo : Boolean;
+
+    { --- Input.  The mouse moves over the window; a view has coordinates of
+      its own, as if it were a whole window of ViewportWidth x ViewportHeight
+      pixels - not squeezed, not bent.  Mono: the window's own. }
+    Procedure GetViewportSize(out aWidth, aHeight : Integer);
+    // The view under a window position (0 in mono and for an anaglyph).
+    Function  ViewAt(aX, aY : Integer) : Integer;
+    // Window position -> position in aView's viewport, and back.
+    Procedure WindowToView(aView : Integer; aX, aY : Double; out aViewX, aViewY : Double);
+    Procedure ViewToWindow(aView : Integer; aViewX, aViewY : Double; out aX, aY : Double);
+
+    { Size of the object-picking targets: every view's image, one under the
+      other. }
+    Function PickWidth  : TvkUint32;
+    Function PickHeight : TvkUint32;
+
     Procedure BackgroundColorChanged;
     //The window's clear colour changed (a window's ClearColor setter calls
     //it): the render pass clears with the new one, the renderer's scene's
@@ -5055,6 +5094,15 @@ TvgBaseComponent = class(TComponent)
       eye's view in both halves. }
     Property Stereo         : Boolean read fStereo write SetStereo default False;
     Property StereoLayout   : TvgStereoLayout read fStereoLayout write SetStereoLayout default slSideBySideFull;
+
+    { sdHeadsetViewer: the window is looked at through two lenses, which
+      ViewerProfile describes.  The eyes are side by side whatever
+      StereoLayout says, each drawn with its lens's field of view (not the
+      camera's, and with no convergence: a lens puts the screen far away) and
+      bent to look straight through it.  Eye separation is still the
+      camera's, in scene units. }
+    Property StereoDisplay  : TvgStereoDisplay read fStereoDisplay write SetStereoDisplay default sdPlain;
+    Property ViewerProfile  : TvgViewerProfile read fViewerProfile write SetViewerProfile;
 
     Property HUDEnabled        : Boolean read fHUDEnabled write SetHUDEnabled default False;
     Property HUDText           : string  read fHUDText write SetHUDText;
@@ -5195,6 +5243,10 @@ TvgBaseComponent = class(TComponent)
     Procedure RecordHUDOverlay(aCommandBuffer : TvgCommandBuffer;
                                aSceneReused: Boolean); Virtual;
 
+    Procedure RecordStereoComposite(aCommandBuffer : TvgCommandBuffer; aHUDOn, aSceneReused : Boolean);
+    //RecordPresentBlit and the HUD for TvgLinker.ComposesStereo: the eyes'
+    //layers are drawn into the swapchain image by TvgStereoComposer.
+
     Procedure RecordSwapImagePresentable(aCommandBuffer : TvgCommandBuffer);
     //Transitions the acquired swapchain image TRANSFER_DST -> PRESENT_SRC if
     //it is not presentable yet (fSwapImageLayout).  No-op otherwise.
@@ -5303,10 +5355,20 @@ TvgBaseComponent = class(TComponent)
     fDownY        : Integer;
     fDragThreshold: Integer;     // pixels a held button must move to be a drag
 
+    { Stereo: which view the mouse is in (0 in mono).  X and Y of every Do*
+      handler are in that view's viewport (TvgLinker.WindowToView), as are
+      GetViewportSize and everything that takes or gives a pixel, so a tool
+      works in one view and need not know there are two. }
+    fInputView    : Integer;
+
     // Used by GetViewportSize when there is no linked surface - see
     // SetFallbackViewport.
     fFallbackWidth  : Integer;
     fFallbackHeight : Integer;
+
+    // A mouse event's window position to its view's; aMayChange: the view is
+    // the one under it.
+    procedure EnterView(var X, Y: Integer; aMayChange: Boolean);
 
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
 
@@ -5358,6 +5420,9 @@ TvgBaseComponent = class(TComponent)
     // the fallback size when there is no surface.
     // Returns False when neither is available.
     function GetViewportSize(out aWidth, aHeight: Integer): Boolean;
+
+    // The view the mouse is in, or was last: see TvgLinker.ViewAt.
+    property InputView : Integer read fInputView;
 
     // Viewport size to use when no linked surface can say - off-screen use,
     // tests, or before the window exists.  0, 0 for none (the default).
@@ -5884,6 +5949,7 @@ TvgBaseComponent = class(TComponent)
 
     //IvgStereoDataTarget
     function  DrawsStereo : Boolean;
+    function  GetLensTangents(out aFirst, aSecond : TvgEyeTangents) : Boolean;
     procedure SetStereoViewProjectMatrices(aFrameIndex : TvkUint32; const aFirst, aSecond : TpvMatrix4x4D); Virtual;
 
     Procedure BuildRenderPassStructure;    Virtual;
@@ -5918,8 +5984,7 @@ TvgBaseComponent = class(TComponent)
 
     Procedure PrepareDynamicRenderingState(ImageIndex:Integer; aFrame:TvgFrame; const aRenderArea:TVkRect2D);
     Procedure CmdDynamicRenderingBeginBarriers(aCB:TvgCommandBuffer);
-    //After the scene's pass: see TvgLinker.ResolvesStereoItself; else nothing.
-    Procedure CmdResolveStereoLayer(aCB:TvgCommandBuffer; aFrame:TvgFrame);
+
     Procedure CmdDynamicRenderingEndBarriers(aCB:TvgCommandBuffer; aHUDFollows:Boolean);
 
     Procedure ConfigureGraphicPipelineFromRenderPass(GP:TvgGraphicPipeline);  Virtual;
@@ -5960,6 +6025,11 @@ TvgBaseComponent = class(TComponent)
       to PRESENT_SRC and back.  Leave it False unless the HUD really follows,
       or nothing will make the image presentable again. }
     Procedure CmdEndDynamicRendering(aCB:TvgCommandBuffer; aHUDFollows:Boolean = False);
+
+    { Straight after the scene's classic render pass, for a renderer that ends
+      it itself (CmdEndDynamicRendering does this for the other path).  Does
+      nothing unless TvgLinker.ResolvesStereoItself. }
+    Procedure CmdResolveStereoLayer(aCB:TvgCommandBuffer; aFrame:TvgFrame);
 
     { The path actually in use (or that enabling would pick).  Differs from
       RenderingMode when rmDynamic was asked for but the device cannot do it,
@@ -6215,6 +6285,9 @@ TvgBaseComponent = class(TComponent)
 
 
 implementation
+
+uses
+  Vulkan_StereoComposite;
 
 //uses   Vulkan_Components_Descriptors;
 
@@ -13148,7 +13221,8 @@ end;
 
 function TvgBaseRenderEngine.GetViewportAspect: Single;
 var
-  W, H : TvkUint32;
+  W, H   : TvkUint32;
+  T1, T2 : TvgEyeTangents;
 begin
   Result := 1.0;   // safe default — square, no distortion
   if not Assigned(fLinker)           then exit;
@@ -13159,6 +13233,8 @@ begin
 
   // One eye's aspect.  The squeezed stereo layouts keep the whole window's:
   // the display stretches the image back to that shape.
+  if fLinker.GetLensTangents(T1, T2) then
+    Exit(T1.Aspect);
   if fLinker.StereoActive and (fLinker.fActiveStereoLayout = slSideBySideFull) then
     W := fLinker.ViewWidth;
 
@@ -14286,6 +14362,11 @@ end;
 function TvgBaseRenderEngine.DrawsStereo: Boolean;
 begin
   Result := Assigned(fLinker) and fLinker.StereoActive;
+end;
+
+function TvgBaseRenderEngine.GetLensTangents(out aFirst, aSecond: TvgEyeTangents): Boolean;
+begin
+  Result := Assigned(fLinker) and fLinker.GetLensTangents(aFirst, aSecond);
 end;
 
 procedure TvgBaseRenderEngine.SetStereoViewProjectMatrices(aFrameIndex: TvkUint32;
@@ -23357,6 +23438,9 @@ begin
   inherited;    //must stay here
 
   fRenderTarget    := RT_SCREEN; //default     RT_FRAME;
+  fViewerProfile   := TvgViewerProfile.Create;
+  fViewerProfile.OnChange := ViewerProfileChanged;
+  fActiveProfile   := TvgViewerProfile.Create;
 
   fFrameResolution := 1;     //should stay set to 1 as larger frames slow BitBlit significantl
   fFrameCount      := MaxFramesInFlight;
@@ -23379,6 +23463,10 @@ Begin
 
     if assigned(fMsgList) then
      FreeAndNil(fMsgList);
+
+    FreeAndNil(fStereoComposer);
+    FreeAndNil(fViewerProfile);
+    FreeAndNil(fActiveProfile);
 
     If assigned(fSwapChain) then
     Begin
@@ -23720,6 +23808,8 @@ begin
   For I:=0 to High(fFrames) do
     fFrames[I].Active:=False;
 
+  FreeAndNil(fStereoComposer);   //before the swap chain it draws to
+
   If assigned(fSwapChain) and (fSwapChain.Active) then
      fSwapChain.Active:=False;
 
@@ -23739,6 +23829,7 @@ begin
 
   fLinkRenderLock := False;
   fStereoActive   := False;
+  fHeadsetActive  := False;
 
   Result := Inherited;
   CustomAssert(Result,Format('%s : inherited state change failed',[self.ClassName]),self);
@@ -23937,6 +24028,7 @@ end;
 procedure TvgLinker.LatchStereo;
 begin
   fStereoActive       := False;
+  fHeadsetActive      := False;
   fActiveStereoLayout := fStereoLayout;
   If not fStereo then exit;
 
@@ -23946,8 +24038,131 @@ begin
     fStereoResolveFix := assigned(fScreenDevice.PhysicalDevice) and
                          assigned(fScreenDevice.PhysicalDevice.VulkanPhysicalDevice) and
                          (fScreenDevice.PhysicalDevice.VulkanPhysicalDevice.Properties.vendorID = $8086);
+
+    fActiveProfile.Assign(fViewerProfile);
+    If fStereoDisplay = sdHeadsetViewer then
+    Begin
+      fHeadsetActive      := True;
+      fActiveStereoLayout := slSideBySideFull;
+    End;
+
+    //Without its shaders a composed display cannot be drawn: plain halves
+    //then, which at least show both eyes.
+    If ComposesStereo and not TvgStereoComposer.ShadersFound then
+    Begin
+      fHeadsetActive      := False;
+      fActiveStereoLayout := slSideBySideFull;
+      AddMsgToList('Stereo: the StereoComposite shaders were not found; showing plain side by side.');
+    End;
   End else
     AddMsgToList('Stereo is not available: the device does not have the multiview feature (Vulkan 1.1).');
+end;
+
+procedure TvgLinker.SetStereoDisplay(const Value: TvgStereoDisplay);
+begin
+  If fStereoDisplay = Value then exit;
+  fStereoDisplay := Value;
+  If fStereo then
+    StereoSettingChanged;
+end;
+
+procedure TvgLinker.SetViewerProfile(const Value: TvgViewerProfile);
+begin
+  fViewerProfile.Assign(Value);
+end;
+
+procedure TvgLinker.ViewerProfileChanged(Sender: TObject);
+begin
+  If fStereo and (fStereoDisplay = sdHeadsetViewer) then
+    StereoSettingChanged;
+end;
+
+function TvgLinker.GetLensTangents(out aFirst, aSecond: TvgEyeTangents): Boolean;
+  Var M1, M2 : TvgLensMap;
+begin
+  FillChar(aFirst,  SizeOf(aFirst),  0);
+  FillChar(aSecond, SizeOf(aSecond), 0);
+  Result := fHeadsetActive and
+            fActiveProfile.LensMap(0, fSwapChain.ImageWidth, fSwapChain.ImageHeight, M1) and
+            fActiveProfile.LensMap(1, fSwapChain.ImageWidth, fSwapChain.ImageHeight, M2);
+  If not Result then exit;
+  aFirst  := M1.Tangents;
+  aSecond := M2.Tangents;
+end;
+
+function TvgLinker.ComposesStereo: Boolean;
+begin
+  Result := fStereoActive and (fHeadsetActive or (fActiveStereoLayout = slAnaglyph));
+end;
+
+procedure TvgLinker.GetViewportSize(out aWidth, aHeight: Integer);
+begin
+  aWidth  := Integer(fSwapChain.ImageWidth);
+  aHeight := Integer(fSwapChain.ImageHeight);
+  //A squeezed half stands for the whole window; an unsqueezed one for itself.
+  If fStereoActive and (fActiveStereoLayout = slSideBySideFull) then
+    aWidth := Integer(ViewWidth);
+end;
+
+function TvgLinker.ViewAt(aX, aY: Integer): Integer;
+  Var X, Y, W, H : Integer;
+begin
+  Result := 0;
+  If not fStereoActive or (fActiveStereoLayout = slAnaglyph) then exit;
+  GetViewRect(1, X, Y, W, H);
+  If (aX >= X) and (aY >= Y) then
+    Result := 1;
+end;
+
+procedure TvgLinker.WindowToView(aView: Integer; aX, aY: Double; out aViewX, aViewY: Double);
+  Var X, Y, W, H, VW, VH : Integer;
+begin
+  aViewX := aX;
+  aViewY := aY;
+  If not fStereoActive then exit;
+
+  GetViewportSize(VW, VH);
+  If fHeadsetActive then
+  Begin
+    fActiveProfile.WindowToImage(aView, fSwapChain.ImageWidth, fSwapChain.ImageHeight, aX, aY, aViewX, aViewY);
+    aViewX := aViewX * VW;
+    aViewY := aViewY * VH;
+    exit;
+  End;
+  GetViewRect(aView, X, Y, W, H);
+  If (W <= 0) or (H <= 0) then exit;
+  aViewX := (aX - X) * VW / W;
+  aViewY := (aY - Y) * VH / H;
+end;
+
+procedure TvgLinker.ViewToWindow(aView: Integer; aViewX, aViewY: Double; out aX, aY: Double);
+  Var X, Y, W, H, VW, VH : Integer;
+begin
+  aX := aViewX;
+  aY := aViewY;
+  If not fStereoActive then exit;
+
+  GetViewportSize(VW, VH);
+  If (VW <= 0) or (VH <= 0) then exit;
+  If fHeadsetActive then
+  Begin
+    fActiveProfile.ImageToWindow(aView, fSwapChain.ImageWidth, fSwapChain.ImageHeight,
+                                 aViewX / VW, aViewY / VH, aX, aY);
+    exit;
+  End;
+  GetViewRect(aView, X, Y, W, H);
+  aX := X + aViewX * W / VW;
+  aY := Y + aViewY * H / VH;
+end;
+
+function TvgLinker.PickWidth: TvkUint32;
+begin
+  Result := RenderWidth;
+end;
+
+function TvgLinker.PickHeight: TvkUint32;
+begin
+  Result := RenderHeight * TvkUint32(ViewCount);
 end;
 
 procedure TvgLinker.StereoSettingChanged;
@@ -23993,7 +24208,7 @@ end;
 function TvgLinker.ViewWidth: TvkUint32;
 begin
   Result := fSwapChain.ImageWidth;
-  If fStereoActive and (fActiveStereoLayout <> slTopBottom) and (Result > 1) then
+  If fStereoActive and (fActiveStereoLayout in [slSideBySideFull, slSideBySideHalf]) and (Result > 1) then
     Result := Result div 2;
 end;
 
@@ -24009,6 +24224,8 @@ begin
   Result := ViewWidth;
   If RenderTarget = RT_FRAME then
     Result := Result * fFrameResolution;
+  If fHeadsetActive then
+    Result := TvkUint32(Max(1, Round(Result * fActiveProfile.RenderScale)));
 end;
 
 function TvgLinker.RenderHeight: TvkUint32;
@@ -24016,6 +24233,8 @@ begin
   Result := ViewHeight;
   If RenderTarget = RT_FRAME then
     Result := Result * fFrameResolution;
+  If fHeadsetActive then
+    Result := TvkUint32(Max(1, Round(Result * fActiveProfile.RenderScale)));
 end;
 
 procedure TvgLinker.GetViewRect(aView: Integer; out aX, aY, aWidth, aHeight: Integer);
@@ -24024,7 +24243,7 @@ begin
   aY      := 0;
   aWidth  := Integer(fSwapChain.ImageWidth);
   aHeight := Integer(fSwapChain.ImageHeight);
-  If not fStereoActive then exit;
+  If not fStereoActive or (fActiveStereoLayout = slAnaglyph) then exit;
 
   //The second half takes the odd pixel, so the two always fill the window.
   If fActiveStereoLayout = slTopBottom then
@@ -24222,6 +24441,8 @@ begin
     For I:=0 to High(fFrames) do
       fFrames[I].Active := False;
 
+    FreeAndNil(fStereoComposer);   //before the swap chain it draws to
+
     If assigned(fSwapChain) and (fSwapChain.State <>vgcsInactive) then
        fSwapChain.ApplyState(vgcsInactive);
 
@@ -24409,6 +24630,9 @@ begin
   if fHUDEnabled = Value then
     Exit;
   fHUDEnabled := Value;
+  //A headset's HUD is part of the eye images: without it they are drawn again.
+  if fHeadsetActive then
+    FlagALLFrameRebuild;
   if fState = vgcsActive then
     TriggerDraw;
 end;
@@ -26205,7 +26429,10 @@ begin
      fFramePrepareCommandBuffer.Active   := True;
   End;
 
-  If fUseImageBuffer and (not fRenderNeeded) then
+  //A headset's HUD is drawn into the eye images themselves, so those hold the
+  //last frame's and cannot be used again.
+  If fUseImageBuffer and (not fRenderNeeded) and
+     not (fLinker.HeadsetActive and fLinker.HUDEnabled) then
   Begin
       //Offscreen target whose scene has not changed: the offscreen image still
       //holds the last render, so skip the scene and just blit it to the
@@ -26378,16 +26605,98 @@ var
   HUDOn: Boolean;
 begin
   HUDOn := HUDEnabledForFrame;
-  RecordPresentBlit(aCommandBuffer, not HUDOn);
 
-  if HUDOn then
-    RecordHUDOverlay(aCommandBuffer, aSceneReused);
+  if fUseImageBuffer and fLinker.ComposesStereo then
+    RecordStereoComposite(aCommandBuffer, HUDOn, aSceneReused)
+  else
+  begin
+    RecordPresentBlit(aCommandBuffer, not HUDOn);
+
+    if HUDOn then
+      RecordHUDOverlay(aCommandBuffer, aSceneReused);
+  end;
 
   fHUDCaptured := False;   //consumed
 
   //Whatever the HUD did - including leaving early with nothing drawn - the
   //image must go to the present engine in PRESENT_SRC.
   RecordSwapImagePresentable(aCommandBuffer);
+end;
+
+procedure TvgFrame.RecordStereoComposite(aCommandBuffer: TvgCommandBuffer; aHUDOn, aSceneReused: Boolean);
+var
+  Composer : TvgStereoComposer;
+  Barrier  : TVkImageMemoryBarrier;
+  EyeImage : TVkImage;
+  SwapImage: TVkImage;
+
+  procedure Transition(aImage: TVkImage; aLayers: TvkUint32; aOld, aNew: TVkImageLayout;
+                       aSrcAccess, aDstAccess: TVkAccessFlags;
+                       aSrcStage, aDstStage: TVkPipelineStageFlags);
+  begin
+    FillChar(Barrier, SizeOf(Barrier), 0);
+    Barrier.sType               := VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    Barrier.srcQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
+    Barrier.dstQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
+    Barrier.image               := aImage;
+    Barrier.subresourceRange.aspectMask := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
+    Barrier.subresourceRange.levelCount := 1;
+    Barrier.subresourceRange.layerCount := aLayers;
+    Barrier.oldLayout     := aOld;
+    Barrier.newLayout     := aNew;
+    Barrier.srcAccessMask := aSrcAccess;
+    Barrier.dstAccessMask := aDstAccess;
+    aCommandBuffer.CmdPipelineBarrier(aSrcStage, aDstStage, 0, 0, nil, 0, nil, 1, @Barrier);
+  end;
+
+const
+  ST_COLOR    : TVkPipelineStageFlags = TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+  ST_TRANSFER : TVkPipelineStageFlags = TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT);
+  ST_FRAGMENT : TVkPipelineStageFlags = TVkPipelineStageFlags(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+  AC_COLOR    : TVkAccessFlags = TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  AC_WRITE    : TVkAccessFlags = TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
+  AC_READ     : TVkAccessFlags = TVkAccessFlags(VK_ACCESS_SHADER_READ_BIT);
+begin
+  if not Assigned(aCommandBuffer) or not Assigned(fFrameImageBuffer) then Exit;
+  if (fImageIndex < 0) or
+     (fImageIndex >= Integer(fLinker.SwapChain.VulkanSwapChain.CountImages)) then Exit;
+
+  if not Assigned(fLinker.fStereoComposer) then
+    fLinker.fStereoComposer := TvgStereoComposer.Create(fLinker);
+  Composer := TvgStereoComposer(fLinker.fStereoComposer);
+
+  EyeImage  := fFrameImageBuffer.FrameBufferAttachment.Image.Handle;
+  SwapImage := fLinker.SwapChain.VulkanSwapChain.Images[fImageIndex].Handle;
+
+  //A headset's HUD goes into the eyes, to be bent with them.
+  if aHUDOn and fLinker.HeadsetActive then
+  begin
+    Transition(EyeImage, 2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               AC_COLOR, AC_WRITE, ST_COLOR, ST_TRANSFER);
+    RecordHUDOverlay(aCommandBuffer, aSceneReused);
+    Transition(EyeImage, 2, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+               AC_WRITE, AC_READ, ST_TRANSFER, ST_FRAGMENT);
+  end
+  else
+    Transition(EyeImage, 2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+               AC_COLOR, AC_READ, ST_COLOR, ST_FRAGMENT);
+
+  Transition(SwapImage, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+             0, AC_COLOR, ST_COLOR, ST_COLOR);
+
+  Composer.Record_(aCommandBuffer, fFrameIndex, fImageIndex, fFrameImageBuffer.ImageView.Handle);
+
+  //Back to what the passes expect.
+  Transition(EyeImage, 2, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+             AC_READ, AC_COLOR, ST_FRAGMENT, ST_COLOR);
+
+  //RecordSwapImagePresentable takes it from here, or the HUD does.
+  Transition(SwapImage, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+             AC_COLOR, AC_WRITE, ST_COLOR, ST_TRANSFER);
+  fSwapImageLayout := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+  if aHUDOn and not fLinker.HeadsetActive then
+    RecordHUDOverlay(aCommandBuffer, aSceneReused);
 end;
 
 procedure TvgFrame.RecordSwapImagePresentable(aCommandBuffer: TvgCommandBuffer);
@@ -26513,6 +26822,29 @@ var
   View       : Integer;
   ViewX, ViewY, ViewW, ViewH : Integer;
   CurX, CurY : Integer;
+  InEyes     : Boolean;       // drawing into the eyes' layers, not the window
+  Views      : Integer;
+  DstLayer   : TvkUint32;
+  PX, PY     : Double;
+  VPW, VPH   : Integer;
+
+  // Where the HUD goes for a view: its part of the window, or its whole layer.
+  procedure GetRect(aView: Integer);
+  begin
+    if InEyes then
+    begin
+      ViewX := 0;
+      ViewY := 0;
+      ViewW := fLinker.RenderWidth;
+      ViewH := fLinker.RenderHeight;
+      DstLayer := aView;
+    end
+    else
+    begin
+      fLinker.GetViewRect(aView, ViewX, ViewY, ViewW, ViewH);
+      DstLayer := 0;
+    end;
+  end;
 
   // Orders one set of blits into the swapchain image after the previous
   // one.  Two blits touching the same pixels with nothing between them are a
@@ -26549,6 +26881,7 @@ var
     Blit.srcSubresource.aspectMask := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
     Blit.srcSubresource.layerCount := 1;
     Blit.dstSubresource.aspectMask := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
+    Blit.dstSubresource.baseArrayLayer := DstLayer;
     Blit.dstSubresource.layerCount := 1;
     Blit.srcOffsets[0] := TVkOffset3D.Create(aSrcX0, aSrcY0, 0);
     Blit.srcOffsets[1] := TVkOffset3D.Create(aSrcX1, aSrcY1, 1);
@@ -26579,6 +26912,7 @@ var
       Regions[Count].srcSubresource.aspectMask := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
       Regions[Count].srcSubresource.layerCount := 1;
       Regions[Count].dstSubresource.aspectMask := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
+      Regions[Count].dstSubresource.baseArrayLayer := DstLayer;
       Regions[Count].dstSubresource.layerCount := 1;
       Regions[Count].srcOffsets[0] := TVkOffset3D.Create(aRSrcX0, aRSrcY0, 0);
       Regions[Count].srcOffsets[1] := TVkOffset3D.Create(aRSrcX1, aRSrcY1, 1);
@@ -26674,7 +27008,17 @@ begin
   end;
 
   HUDImage := fUIImageBuffer.Image.Handle;
-  DstImage := fLinker.SwapChain.VulkanSwapChain.Images[fImageIndex].Handle;
+  InEyes   := fLinker.HeadsetActive;
+  DstLayer := 0;
+  if InEyes then
+    DstImage := fFrameImageBuffer.FrameBufferAttachment.Image.Handle
+  else
+    DstImage := fLinker.SwapChain.VulkanSwapChain.Images[fImageIndex].Handle;
+  //An anaglyph's views share the window: one HUD.
+  if InEyes or not fLinker.ComposesStereo then
+    Views := fLinker.ViewCount
+  else
+    Views := 1;
 
   FillChar(VK_ImageSub, SizeOf(VK_ImageSub), 0);
   VK_ImageSub.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
@@ -26699,6 +27043,9 @@ begin
   //    straight here from the colour attachment - nothing more to do.  This
   //    is the case that saves the full pipeline drain the old
   //    PRESENT_SRC -> TRANSFER_DST transition from BOTTOM_OF_PIPE cost.
+  if InEyes then
+    VK_ImageSub.layerCount := 2    //RecordStereoComposite has the image ready
+  else
   if fSwapImageLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR then
   begin
     Barrier.image         := DstImage;
@@ -26760,11 +27107,17 @@ begin
   // Once per view: in stereo each eye gets the panel and the crosshair at the
   // same place in its own half - zero parallax, at the depth of the screen.
   PanelDrawn := False;
-  for View := 0 to fLinker.ViewCount - 1 do
+  for View := 0 to Views - 1 do
   begin
-    fLinker.GetViewRect(View, ViewX, ViewY, ViewW, ViewH);
+    GetRect(View);
     DestX  := ViewX + HUD_PANEL_MARGIN;
     DestY  := ViewY + HUD_PANEL_MARGIN;
+    if InEyes then
+    begin
+      //A lens does not show the corners.
+      DestX := Max(0, (ViewW - HUD_PANEL_WIDTH) div 2);
+      DestY := ViewH div 6;
+    end;
     PanelW := HUD_PANEL_WIDTH;
     PanelH := ContentH;
     if DestX + PanelW > ViewX + ViewW then
@@ -26782,21 +27135,24 @@ begin
   end;
 
   // Where the cursor is within the view it is over.
-  CurX := Info.CursorX;
-  CurY := Info.CursorY;
-  for View := 1 to fLinker.ViewCount - 1 do
+  View := fLinker.ViewAt(Info.CursorX, Info.CursorY);
+  if InEyes then
   begin
-    fLinker.GetViewRect(View, ViewX, ViewY, ViewW, ViewH);
-    if (Info.CursorX >= ViewX) and (Info.CursorY >= ViewY) then
-    begin
-      CurX := Info.CursorX - ViewX;
-      CurY := Info.CursorY - ViewY;
-    end;
+    fLinker.WindowToView(View, Info.CursorX, Info.CursorY, PX, PY);
+    fLinker.GetViewportSize(VPW, VPH);
+    CurX := Round(EnsureRange(PX / VPW, -1, 2) * fLinker.RenderWidth);
+    CurY := Round(EnsureRange(PY / VPH, -1, 2) * fLinker.RenderHeight);
+  end
+  else
+  begin
+    GetRect(View);
+    CurX := Info.CursorX - ViewX;
+    CurY := Info.CursorY - ViewY;
   end;
 
-  for View := 0 to fLinker.ViewCount - 1 do
+  for View := 0 to Views - 1 do
   begin
-    fLinker.GetViewRect(View, ViewX, ViewY, ViewW, ViewH);
+    GetRect(View);
     CX := ViewX + CurX - (HUD_CROSSHAIR_CELL div 2);
     CY := ViewY + CurY - (HUD_CROSSHAIR_CELL div 2);
     SrcX0 := 0;
@@ -26831,6 +27187,8 @@ begin
       BlitOpaqueSpans(SrcX0, SrcY0, DstX1 - DstX0, DstY1 - DstY0, DstX0, DstY0);
     end;
   end;
+
+  if InEyes then Exit;
 
   Barrier.image         := DstImage;
   Barrier.oldLayout     := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -27159,6 +27517,9 @@ begin
     fFrameImageBuffer.InitialLayout := IMAGE_UNDEFINED;                              //IMPORTANT
     fFrameImageBuffer.FinalLayout   := COLOR_ATTACHMENT_OPTIMAL;                     //IMPORTANT
     fFrameImageBuffer.SetUpViewLayers;
+    if fLinker.ComposesStereo then   //sampled, and the headset HUD is drawn into it
+      fFrameImageBuffer.Usage := [IU_COLOR_ATTACHMENT_BIT, IU_TRANSFER_SRC_BIT, IU_TRANSFER_DST_BIT, IU_SAMPLED_BIT]
+    else
     if fLinker.ResolvesStereoItself then
       fFrameImageBuffer.Usage := [IU_COLOR_ATTACHMENT_BIT, IU_TRANSFER_SRC_BIT, IU_TRANSFER_DST_BIT];
 
@@ -32954,11 +33315,34 @@ begin
     Result := fLinker.Renderer;
 end;
 
+procedure TvgBaseToolManager.EnterView(var X, Y: Integer; aMayChange: Boolean);
+  Var PX, PY : Double;
+begin
+  If not assigned(fLinker) or not fLinker.StereoActive then
+  Begin
+    fInputView := 0;
+    exit;
+  End;
+
+  //A drag stays in the view it began in, across the split or off the window.
+  If aMayChange then
+    fInputView := fLinker.ViewAt(X, Y);
+  fLinker.WindowToView(fInputView, X, Y, PX, PY);
+  X := Round(EnsureRange(PX, -100000, 100000));
+  Y := Round(EnsureRange(PY, -100000, 100000));
+end;
+
 function TvgBaseToolManager.GetViewportSize(out aWidth, aHeight: Integer): Boolean;
   Var W, H : TvkUint32;
 begin
   aWidth  := 0;
   aHeight := 0;
+  If Assigned(fLinker) and fLinker.StereoActive then
+  Begin
+    fLinker.GetViewportSize(aWidth, aHeight);
+    Result := (aWidth > 0) and (aHeight > 0);
+    If Result then exit;
+  End;
   If Assigned(fLinker) and Assigned(fLinker.Surface) and
      fLinker.Surface.GetWindowSize(W, H) then
   Begin
@@ -33029,6 +33413,7 @@ end;
 
 procedure TvgBaseToolManager.HandleMouseDown(aButton: TvgMouseButton;  Shift: TShiftState; X, Y: Integer);
 begin
+  EnterView(X, Y, fMouseButtons = []);
   Include(fMouseButtons, aButton);
   fLastMouseX := X;
   fLastMouseY := Y;
@@ -33045,6 +33430,7 @@ end;
 
 procedure TvgBaseToolManager.HandleMouseMove(Shift: TShiftState; X,  Y: Integer);
 begin
+  EnterView(X, Y, fMouseButtons = []);
   // Latch drag state once a held button has moved past the threshold, so a
   // hand's wobble on a click does not turn it into a drag.
   If (fMouseButtons <> []) and not fIsDragging and
@@ -33066,6 +33452,7 @@ end;
 
 procedure TvgBaseToolManager.HandleMouseUp(aButton: TvgMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
+  EnterView(X, Y, False);
   BeginInput;
   try
     DoMouseUp(aButton, Shift, X, Y);

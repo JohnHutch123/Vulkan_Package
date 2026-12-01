@@ -42,6 +42,7 @@ uses
   PasVulkan.Math,
   PasVulkan.Math.Double,
   PasVulkan.Types,
+  Vulkan_StereoViewer,
   Vulkan_WorldAxes;
 
 
@@ -192,6 +193,9 @@ type
     View, Proj : TpvMatrix4x4D;   // local to the origin asked for
     Eye        : TpvVector3D;     // world
     function ViewProjection : TpvMatrix4x4D;   // Proj applied after View
+    { The ray through the image point (aU, aV), 0..1 from its left and top:
+      where it starts (local to the origin) and its unit direction. }
+    procedure Ray(aU, aV: Double; out aOrigin, aDirection: TpvVector3D);
   end;
 
   { Supplies the stereo pair's views instead of the camera and its Stereo
@@ -532,6 +536,9 @@ type
     { Where aEye is in the world: Position -/+ RightVector * EyeSeparation/2. }
     function EyePosition(aEye: TvgEye): TpvVector3D;
 
+    // The mono view for geometry relative to aOrigin.
+    function GetViewMatrixForOrigin(const aOrigin: TpvVector3D): TpvMatrix4x4D;
+
     { aEye's view for geometry relative to aOrigin: the mono view's axes
       (parallel eyes), moved to the eye. }
     function GetEyeViewMatrixForOrigin(aEye: TvgEye; const aOrigin: TpvVector3D): TpvMatrix4x4D;
@@ -555,6 +562,15 @@ type
       through the left eye (and the right plane the mirror of that) - outside
       both frusta at every distance. }
     function GetStereoFrustumPlanesForAspect(aAspect: Double; const aOrigin: TpvVector3D): TvgFrustrumPlanes;
+
+    { The same for a viewer whose lenses set what each eye sees (see
+      TvgViewerProfile): the projection is the given tangents instead of the
+      camera's field of view and the convergence shift, with the camera's
+      near and far planes.  Not for an orthographic camera, which returns the
+      mono results for a projection of the tangents' shape. }
+    function GetEyeProjectionMatrixForTangents(const aTangents: TvgEyeTangents): TpvMatrix4x4D;
+    function GetStereoFrustumPlanesForTangents(const aLeft, aRight: TvgEyeTangents;
+                                               const aOrigin: TpvVector3D): TvgFrustrumPlanes;
 
     // --- Properties ---
     property Position: TpvVector3D read FPosition write SetPosition;
@@ -1102,6 +1118,30 @@ end;
 
 { TvgEyeView }
 
+procedure TvgEyeView.Ray(aU, aV: Double; out aOrigin, aDirection: TpvVector3D);
+var
+  InvProj, InvView : TpvMatrix4x4D;
+  N, F             : TpvVector3D;
+
+  // Clip-space point back to eye space, perspective divide included.
+  function Unproject(aZ: Double): TpvVector3D;
+  var
+    P : TpvVector4D;
+  begin
+    P      := InvProj * TpvVector4D.Create(2 * aU - 1, 2 * aV - 1, aZ, 1.0);
+    Result := TpvVector3D.Create(P.x / P.w, P.y / P.w, P.z / P.w);
+  end;
+
+begin
+  InvProj := Proj.Inverse;
+  InvView := View.Inverse;
+  // Depth 0 and 1 are both on the line whichever depth range Proj has.
+  N := Unproject(0);
+  F := Unproject(1);
+  aOrigin    := InvView.MulHomogen(N);
+  aDirection := InvView.MulBasis(F - N).Normalize;
+end;
+
 function TvgEyeView.ViewProjection: TpvMatrix4x4D;
 begin
   // Proj * View, spelled View * Proj - see TvgCamera.RecalculateViewProjectionMatrix.
@@ -1259,6 +1299,18 @@ begin
   end;
 end;
 
+function TvgCamera.GetViewMatrixForOrigin(const aOrigin: TpvVector3D): TpvMatrix4x4D;
+begin
+  FCriticalSection.Enter;
+  try
+    if cfViewDirty in FUpdateFlags then
+      RecalculateViewMatrix;
+    Result := BuildViewForOrigin(aOrigin);
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
 function TvgCamera.GetEyeViewMatrixForOrigin(aEye: TvgEye; const aOrigin: TpvVector3D): TpvMatrix4x4D;
 begin
   FCriticalSection.Enter;
@@ -1346,6 +1398,50 @@ begin
   N := PL.Planes[FRUSTUM_PLANE_RIGHT];
   N.w := -(N.x * EyeR.x + N.y * EyeR.y + N.z * EyeR.z);
   Result.Planes[FRUSTUM_PLANE_RIGHT] := N;
+end;
+
+function TvgCamera.GetEyeProjectionMatrixForTangents(const aTangents: TvgEyeTangents): TpvMatrix4x4D;
+begin
+  FCriticalSection.Enter;
+  try
+    // Depth, and the orthographic case, as every other projection.
+    Result := BuildProjectionForAspect(aTangents.Aspect);
+    if (FProjectionType = ptPerspective) and (aTangents.Width > 0) and (aTangents.Height > 0) then
+    begin
+      // A general frustum, Y negated for Vulkan as in BuildProjectionForAspect.
+      Result.RawComponents[0, 0] := 2 / aTangents.Width;
+      Result.RawComponents[1, 1] := -2 / aTangents.Height;
+      Result.RawComponents[2, 0] := (aTangents.Right - aTangents.Left) / aTangents.Width;
+      Result.RawComponents[2, 1] := -(aTangents.Top - aTangents.Bottom) / aTangents.Height;
+    end;
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+function TvgCamera.GetStereoFrustumPlanesForTangents(const aLeft, aRight: TvgEyeTangents;
+  const aOrigin: TpvVector3D): TvgFrustrumPlanes;
+var
+  U        : TvgEyeTangents;
+  Proj     : TpvMatrix4x4D;
+  PL, PR   : TvgFrustrumPlanes;
+  NearDist : Double;
+begin
+  // Both eyes with the widest of each side.  The same shape, so each eye's
+  // own outer plane is outside the other's at every distance.
+  U.Left   := Max(aLeft.Left,   aRight.Left);
+  U.Right  := Max(aLeft.Right,  aRight.Right);
+  U.Top    := Max(aLeft.Top,    aRight.Top);
+  U.Bottom := Max(aLeft.Bottom, aRight.Bottom);
+
+  Proj := GetEyeProjectionMatrixForTangents(U);
+  PL   := vgExtractFrustumPlanes(GetEyeViewMatrixForOrigin(eyLeft, aOrigin) * Proj,
+            vgProjectionIsZeroToOneDepth(Proj, FNearPlane));
+  NearDist := FNearPlane;
+  PR   := vgExtractFrustumPlanes(GetEyeViewMatrixForOrigin(eyRight, aOrigin) * Proj,
+            vgProjectionIsZeroToOneDepth(Proj, NearDist));
+  Result := PL;
+  Result.Planes[FRUSTUM_PLANE_RIGHT] := PR.Planes[FRUSTUM_PLANE_RIGHT];
 end;
 
 function TvgCamera.GetRevision: UInt64;

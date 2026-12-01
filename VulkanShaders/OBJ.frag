@@ -2,7 +2,12 @@
 // Diffuse colour/map under a two-sided headlight, or unlit.  MTL lighting
 // properties remain CPU scene data.
 // Variants (Shader Compile.bat): -DOBJ_TEXTURE diffuse map; -DVG_PICK storage-
-// buffer picking, -DVG_PICK_IMAGE image picking, neither for no picking.
+// buffer picking, -DVG_PICK_IMAGE image picking, neither for no picking;
+// either with -DVG_STEREO for a window drawing a stereo pair (the second
+// eye's part of the target is under the first's).
+#ifdef VG_STEREO
+#extension GL_EXT_multiview : require
+#endif
 layout(early_fragment_tests) in;
 layout(location = 0) in vec4 color;
 layout(location = 1) in vec2 uv;
@@ -51,10 +56,17 @@ void main() {
 #ifdef VG_PICK
     uvec2 pixel = uvec2(gl_FragCoord.xy);
     if (all(lessThan(pixel, screen.size)))
+#ifdef VG_STEREO
+        ids.values[(pixel.y + uint(gl_ViewIndex) * screen.size.y) * screen.size.x + pixel.x] = objectID;
+#else
         ids.values[pixel.y * screen.size.x + pixel.x] = objectID;
+#endif
 #endif
 #ifdef VG_PICK_IMAGE
     ivec2 pixel = ivec2(gl_FragCoord.xy);
+#ifdef VG_STEREO
+    pixel.y += gl_ViewIndex * (imageSize(ids).y / 2);
+#endif
     if (all(lessThan(pixel, imageSize(ids))))
         imageStore(ids, pixel, uvec4(objectID, 0, 0));
 #endif

@@ -14,6 +14,7 @@
 ::   Frag  <Name>_frag.spv            no picking
 ::         <Name>Pick_frag.spv        -DVG_PICK       (SelectMode smStorageBuffer)
 ::         <Name>PickImage_frag.spv   -DVG_PICK_IMAGE (SelectMode smImageBuffer)
+::   The two that pick also as <Name>Pick...Stereo_frag.spv  -DVG_STEREO
 ::   Plain <Name>_vert.spv, <Name>_frag.spv from <Name>.vert / <Name>.frag
 :: A fourth argument adds a define of the shader's own.
 ::
@@ -41,6 +42,10 @@ call :Frag  OBJTexture             OBJ.frag                   -DOBJ_TEXTURE
 :: the sky is never picked: one fragment shader
 call :Vert  SkyBox                 SkyBox.vert
 call :Build "SkyBox.frag" "SkyBox_frag.spv"
+:: puts a stereo pair together in the window (Vulkan_StereoComposite)
+call :Build "StereoComposite.vert" "StereoComposite_vert.spv"
+call :Build "StereoDistort.frag"   "StereoDistort_frag.spv"
+call :Build "StereoAnaglyph.frag"  "StereoAnaglyph_frag.spv"
 
 echo.
 if %FAILED%==0 (echo All shaders compiled.) else (echo %FAILED% shader^(s^) FAILED.)
@@ -71,8 +76,10 @@ exit /b
 
 :Frag
 call :Build "%~2" "%~1_frag.spv"          %3
-call :Build "%~2" "%~1Pick_frag.spv"      %3 -DVG_PICK
-call :Build "%~2" "%~1PickImage_frag.spv" %3 -DVG_PICK_IMAGE
+call :Build "%~2" "%~1Pick_frag.spv"            %3 -DVG_PICK
+call :Build "%~2" "%~1PickImage_frag.spv"       %3 -DVG_PICK_IMAGE
+call :Build "%~2" "%~1PickStereo_frag.spv"      %3 -DVG_PICK -DVG_STEREO
+call :Build "%~2" "%~1PickImageStereo_frag.spv" %3 -DVG_PICK_IMAGE -DVG_STEREO
 exit /b
 
 :: source, output, defines
