@@ -355,6 +355,53 @@ object TestVulkan: TTestVulkan
       TabOrder = 29
       OnClick = NavRBClick
     end
+    object StereoLbl: TLabel
+      Left = 112
+      Top = 344
+      Width = 33
+      Height = 15
+      Caption = 'Stereo'
+    end
+    object StereoDepthLbl: TLabel
+      Left = 112
+      Top = 392
+      Width = 46
+      Height = 15
+      Caption = 'Depth %'
+    end
+    object StereoCB: TComboBox
+      Left = 112
+      Top = 360
+      Width = 90
+      Height = 23
+      Hint = 'Draw a stereo pair.  Can be changed at any time.'
+      Style = csDropDownList
+      ItemIndex = 0
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 31
+      Text = 'Off'
+      OnChange = StereoChange
+      Items.Strings = (
+        'Off'
+        'Side by side'
+        'SBS half'
+        'Top/bottom')
+    end
+    object StereoDepthEd: TEdit
+      Left = 164
+      Top = 389
+      Width = 38
+      Height = 23
+      Hint =
+        'Eye separation as a percentage of the distance to the view'#39's tar' +
+        'get, which is set at the depth of the screen'
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 32
+      Text = '3'
+      OnChange = StereoChange
+    end
     object FPBox: TGroupBox
       Left = 8
       Top = 626

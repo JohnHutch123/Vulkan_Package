@@ -11,11 +11,41 @@ height; step height; float at edges) and a "blocked" readout. Setting
 `EyeHeight` while standing in walk mode moves the eye at once. **F5** is PRO
 PR #76: `Vulkan_DelaunayGround.pas` (`TvgDelaunayGround`, with an `Origin`
 for the triangulation's local coordinates and `CreateForScene`).
-**S0 implemented** on branch `feature/stereo-s0`: `TvgStereoSettings`
+**S0 on main** (PR #52): `TvgStereoSettings`
 (`TvgCamera.Stereo`), `TvgEye`, `EyePosition`,
 `GetEyeViewMatrixForOrigin`, `GetEyeProjectionMatrixForAspect`,
 `GetEyeViewProjectionMatrixForAspect`, `GetStereoFrustumPlanesForAspect`, and
-the stereo tests in `CameraTest`. The rest is still plan.
+the stereo tests in `CameraTest`. **S1–S4 implemented** on branch
+`feature/stereo-s1-s4`: `TvgLinker.Stereo` / `StereoLayout` (side by side
+full, side by side half, top/bottom), `TvgScene.StereoViewSource`, multiview
+on both render paths, stereo shader variants, the composite and the HUD per
+half, `StereoTest`, and a Stereo list in the sample. The rest is still plan.
+
+*S1–S4 as built:*
+- **The switch is `TvgLinker.Stereo`** and can be changed while running: it
+  rebuilds the window as a resize does. What is in force is latched then
+  (`StereoActive`), so images, passes, pipelines and frames always agree.
+  `TvgCamera.Stereo.Enabled` now defaults to True and means "this camera has
+  depth": False shows both eyes its mono view. An orthographic camera does the
+  same, which settles open question 2 - the window stays split, flat.
+- **`IvgStereoDataTarget`** is a second interface beside
+  `IvgGlobalDataTarget`, so existing implementers still compile.
+- `IvgStereoViewSource` also supplies the cull volume.
+- `SwapEyes` swaps the matrices, not the blit: layer 0 is always the left (or
+  top) half, which is simpler for S5's picking.
+- `TvgRenderPass` re-targets its screen/frame attachment when it is enabled,
+  since the structure is built once and stereo forces `RT_FRAME`.
+- **Intel driver fault** (UHD Graphics, Vulkan 1.3.215): the MSAA resolve at
+  the end of a multiview pass is done for the first view only, on both render
+  paths; the second eye is black, with no validation message. On Intel, with
+  MSAA, the renderer resolves layer 1 itself
+  (`TvgLinker.ResolvesStereoItself`). NVIDIA does it correctly.
+- **Not done yet:** picking, edit tools and mouse rays still treat the window
+  as one view (S5). Stores whose vertex shader has no `Stereo` variant - the
+  edit layers here, and PRO's generated, glTF and particle shaders - show the
+  first eye's view in both halves, so they sit at the wrong depth. PRO's
+  comm-thread renderer sizes its classic render pass from the swapchain and
+  needs `RenderWidth` / `RenderHeight` before it can draw stereo.
 
 *S0 as built, where it differs from A2:* the stereo cull volume is **not** "left
 plane from the left eye, right plane from the right eye". The two eyes' left
@@ -24,8 +54,7 @@ so that rule would cull things the right eye sees. The left plane is the right
 eye's left plane moved to pass through the left eye (and the mirror for the
 right), which is outside both frusta at every distance. Orthographic +
 stereo (open question 2): the eye functions return the mono matrices (no
-parallax), so nothing breaks; whether S1 also reports stereo inactive for an
-orthographic camera is still open. `SwapEyes` only swaps where the images go
+parallax), so nothing breaks. `SwapEyes` only swaps where the images go
 (A7); the eye maths ignore it. F5 left out the `InterpolateZ` option of B4:
 that call interpolates a point from its own neighbours and cannot evaluate an
 arbitrary XY, and the walker's `HeightSmoothing` already smooths a coarse
@@ -410,7 +439,8 @@ Then F3, then S2–S4 as one block, then the rest.
 1. ~~Which "VR glasses"?~~ **Answered 2026-11-23: both, selectable** — see A9.
    Still open: which headset-viewer presets to ship, and the Android window
    timing.
-2. Stereo + orthographic: disallow or ignore (A2)?
+2. ~~Stereo + orthographic: disallow or ignore (A2)?~~ **Ignored:** both eyes
+   get the mono view (S1).
 3. One scene-level up axis for walk + sky box (B4)?
 4. Is `EyeSeparation` in scene units acceptable, or add `UnitsPerMetre` on the
    scene?

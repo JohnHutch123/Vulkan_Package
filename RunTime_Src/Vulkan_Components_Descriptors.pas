@@ -791,7 +791,10 @@ TvgElementSamplingDimension = (esdLinear1D, esdGrid2D);
   Public
     Class Function GetPropertyName : String; override;
 
-    Function AddMatrix : Integer;   //returns the DescriptorIndex
+    //returns the DescriptorIndex.  aCount matrices in the one buffer, the
+    //aDataIndex of UpdateMatrixValues; a shader declaring a single matrix
+    //reads the first.
+    Function AddMatrix(aCount : Integer = 1) : Integer;
 
     // Takes the double matrix and stores it without narrowing.  Before this
     // took a TpvMatrix4x4, so the dmat4 the shader read only ever held
@@ -816,7 +819,10 @@ TvgElementSamplingDimension = (esdLinear1D, esdGrid2D);
   Public
     Class Function GetPropertyName : String; override;
 
-    Function AddMatrix : Integer;   //returns the DescriptorIndex
+    //returns the DescriptorIndex.  aCount matrices in the one buffer, the
+    //aDataIndex of UpdateMatrixValues; a shader declaring a single matrix
+    //reads the first.
+    Function AddMatrix(aCount : Integer = 1) : Integer;
 
     // Narrows the double matrix to float32 here, and only here.
     Procedure UpdateMatrixValues(aDescriptorIndex, aFrameIndex, aDataIndex:TvkUint32; const Mat4:TpvMatrix4x4D);
@@ -4108,11 +4114,11 @@ end;
 
 { TvgDescriptorArray_UBO_4x4MatrixD }
 
-function TvgDescriptorArray_UBO_4x4MatrixD.AddMatrix: Integer;
+function TvgDescriptorArray_UBO_4x4MatrixD.AddMatrix(aCount: Integer): Integer;
 var
   DDM : TvgDescriptor_Data_UniformBuffer<TvgMatrix4x4D>;
   DFM : TvgDescriptor_PerFrame_UniformBuffer <TvgMatrix4x4D>;
-  I   : Integer;
+  I,J : Integer;
 begin
   DDM := TvgDescriptor_Data_UniformBuffer<TvgMatrix4x4D>.create;
 
@@ -4124,7 +4130,8 @@ begin
     Begin
       DFM := TvgDescriptor_PerFrame_UniformBuffer <TvgMatrix4x4D>(DDM.fFrameData[I]);
       If assigned(DFM) then
-        DFM.Data.Add(TvgMatrix4x4D.Identity);
+        For J := 1 to aCount do
+          DFM.Data.Add(TvgMatrix4x4D.Identity);
     end;
   End else
     FreeAndNil(DDM);
@@ -4187,11 +4194,11 @@ end;
 
 { TvgDescriptorArray_UBO_4x4MatrixS }
 
-function TvgDescriptorArray_UBO_4x4MatrixS.AddMatrix: Integer;
+function TvgDescriptorArray_UBO_4x4MatrixS.AddMatrix(aCount: Integer): Integer;
 var
   DDM : TvgDescriptor_Data_UniformBuffer<TvgMatrix4x4S>;
   DFM : TvgDescriptor_PerFrame_UniformBuffer <TvgMatrix4x4S>;
-  I   : Integer;
+  I,J : Integer;
 begin
   DDM := TvgDescriptor_Data_UniformBuffer<TvgMatrix4x4S>.create;
 
@@ -4203,7 +4210,8 @@ begin
     Begin
       DFM := TvgDescriptor_PerFrame_UniformBuffer <TvgMatrix4x4S>(DDM.fFrameData[I]);
       If assigned(DFM) then
-        DFM.Data.Add(TvgMatrix4x4S.Identity);
+        For J := 1 to aCount do
+          DFM.Data.Add(TvgMatrix4x4S.Identity);
     end;
   End else
     FreeAndNil(DDM);

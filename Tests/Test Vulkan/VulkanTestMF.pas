@@ -74,6 +74,10 @@ type
     EyeEd: TEdit;
     StepEd: TEdit;
     FloatCB: TCheckBox;
+    StereoLbl: TLabel;
+    StereoDepthLbl: TLabel;
+    StereoCB: TComboBox;
+    StereoDepthEd: TEdit;
 
     procedure Button1Click(Sender: TObject);
     procedure Button2Click(Sender: TObject);
@@ -99,6 +103,7 @@ type
     procedure SkyTimerTimer(Sender: TObject);
     procedure NavRBClick(Sender: TObject);
     procedure FPSettingsChange(Sender: TObject);
+    procedure StereoChange(Sender: TObject);
   private
     { Private declarations }
     fInstance : TvgInstance;
@@ -620,6 +625,7 @@ begin
 
     SkyRBClick(nil);    // the sky already chosen, for the new scene
     NavRBClick(nil);    // the navigation already chosen
+    StereoChange(nil);  // and stereo
 
     MessagesTxt.Lines.add('Build Instance complete');
 end;
@@ -862,6 +868,11 @@ begin
   If assigned(fToolManager) then
 
   MessagesTxt.Lines.Add('Scene file loaded: ' + OpenDialog1.FileName);
+
+  // Fit one eye's view, and stereo to the new view's distance.
+  If assigned(fLinker) and fLinker.StereoActive and assigned(fToolManager) then
+    fToolManager.ZoomAll;
+  StereoChange(nil);
 end;
 
 procedure TTestVulkan.Button8Click(Sender: TObject);
@@ -982,6 +993,40 @@ begin
   Begin
     fToolManager.NavigationMode := nmOrbit;
     StatusBar1.Panels[0].Text := '';
+  End;
+end;
+
+procedure TTestVulkan.StereoChange(Sender: TObject);
+  Var Cam     : TvgCamera;
+      Percent : Double;
+begin
+  If not assigned(fLinker) then exit;
+
+  // What the view looks at goes at the depth of the screen, and the eyes are
+  // a share of that distance apart, so it suits a model of any size.
+  If assigned(fToolManager) then
+  Begin
+    Cam := fToolManager.ActiveCamera;
+    If assigned(Cam) and (Cam.Distance > 0) and
+       TryStrToFloat(StereoDepthEd.Text, Percent) and (Percent >= 0) then
+    Begin
+      Cam.Stereo.Convergence   := Cam.Distance;
+      Cam.Stereo.EyeSeparation := Cam.Distance * Percent / 100;
+    End;
+  End;
+
+  Case StereoCB.ItemIndex of
+    1 : fLinker.StereoLayout := slSideBySideFull;
+    2 : fLinker.StereoLayout := slSideBySideHalf;
+    3 : fLinker.StereoLayout := slTopBottom;
+  end;
+  fLinker.Stereo := StereoCB.ItemIndex > 0;
+
+  If fLinker.Active then
+  Begin
+    fLinker.TriggerDraw;
+    If fLinker.Stereo and not fLinker.StereoActive then
+      MessagesTxt.Lines.Add('Stereo: this GPU does not have multiview.');
   End;
 end;
 

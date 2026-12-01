@@ -453,6 +453,19 @@ TvgBaseComponent = class(TComponent)
   end;
 
 
+  // A global data target that may be drawing a stereo pair.  Separate from
+  // IvgGlobalDataTarget, so implementers of that one need not know of it: ask
+  // with Supports.
+  IvgStereoDataTarget = interface(IInterface) ['{C1B7E0D4-2F58-4A93-B6E1-0D9A7C35F28B}']
+    // True when this frame's passes draw into two layers (one per eye).
+    function  DrawsStereo : Boolean;
+
+    // The two eyes' view-projections, local to TvgScene.WorldOrigin.  aFirst
+    // goes to layer 0 - the left (or top) half of the window.
+    procedure SetStereoViewProjectMatrices(aFrameIndex : TvkUint32; const aFirst, aSecond : TpvMatrix4x4D);
+  end;
+
+
   TvgExtension = Class(TCollectionItem)
   private
     function GetExtensionName: TpvVulkanCharString;
@@ -1347,6 +1360,11 @@ TvgBaseComponent = class(TComponent)
     //the feature, leaves this False and the renderers fall back to a
     //classic VkRenderPass rather than calling a nil entry point.
 
+    fMultiviewEnabled : Boolean;
+    //True only once the Vulkan device exists AND has the multiview feature,
+    //which stereo needs (TvgLinker.Stereo).  Always asked for; costs nothing
+    //when unused.
+
     fUniversalQueue     : TvgQueueFamily;
     fPresentQueue       : TvgQueueFamily;
     fGraphicsQueue      : TvgQueueFamily;
@@ -1408,6 +1426,9 @@ TvgBaseComponent = class(TComponent)
       the Vulkan device exists, actually enabled on it.  Before the device is
       created this can only report the request. }
     Function IsDynamicRenderingActive: Boolean;
+
+    { The device exists and was given multiview - see TvgLinker.Stereo. }
+    Property MultiviewEnabled : Boolean read fMultiviewEnabled;
 
     Property VulkanDevice     : TpvVulkanDevice read fVulkanDevice;
 
@@ -1875,6 +1896,7 @@ TvgBaseComponent = class(TComponent)
        Function SetEnabled  : Boolean;   override;
 
        Procedure SetUpForImageMode;
+       Procedure SetUpViewLayers;   //one layer per view the linker draws
 
        Procedure CheckFormat(aInstance : TpvVulkanInstance; aPhysicalDevice : TpvVulkanPhysicalDevice); Virtual;
        Procedure CheckImageType;
@@ -2941,7 +2963,8 @@ TvgBaseComponent = class(TComponent)
      procedure BeginRecordingSecondaryDynamic(const aColorFormat:TVkFormat;
                                               const aDepthFormat:TVkFormat;
                                               const aStencilFormat:TVkFormat;
-                                              const aRasterizationSamples:TVkSampleCountFlagBits);
+                                              const aRasterizationSamples:TVkSampleCountFlagBits;
+                                              const aViewMask:TvkUint32 = 0);
      procedure EndRecording;
 
      procedure ExecuteCommand(const aQueue:TpvVulkanQueue;
@@ -4793,6 +4816,10 @@ TvgBaseComponent = class(TComponent)
     procedure SetHUDEnabled(const Value: Boolean);
     procedure SetHUDText(const Value: string);
     procedure SetHUDPanelOpaque(const Value: Boolean);
+    function  GetRenderTarget: TvgRenderPassTarget;
+    procedure SetStereo(const Value: Boolean);
+    procedure SetStereoLayout(const Value: TvgStereoLayout);
+    procedure StereoSettingChanged;
 
 
   Protected
@@ -4834,6 +4861,14 @@ TvgBaseComponent = class(TComponent)
     //set frame buffer resolution to be down sample when BLIT to screen
     //Can't be zero or TOO large (max 10)
 
+    fStereo              : Boolean;
+    fStereoLayout        : TvgStereoLayout;
+    //What is in force, taken by LatchStereo while nothing is built: images,
+    //passes, pipelines and recorded frames must all agree on it.
+    fStereoActive        : Boolean;
+    fActiveStereoLayout  : TvgStereoLayout;
+    fStereoResolveFix    : Boolean;   //see ResolvesStereoItself
+
     fOnEnabled           : TvgWindowLinkEnableEvent;
  //   fOnRenderPassStructureBuild : TvgWindowBuildRenderPassStructureEvent;
     fMsgOn               : Boolean;
@@ -4874,6 +4909,7 @@ TvgBaseComponent = class(TComponent)
     Procedure MarkSceneDirtyIfCameraChanged;
     Procedure GatherHUDInfo(out aInfo: TvgHUDInfo; aSceneReused: Boolean);
 
+    Procedure LatchStereo;
     Procedure UpdateConnections;
     Procedure UpdateFormats;
     Procedure SetUpCapabilities;
@@ -4908,6 +4944,36 @@ TvgBaseComponent = class(TComponent)
     //Public frame entry: present a frame.  An unchanged offscreen scene is
     //blitted; a dirty scene (including camera) is re-rendered; HUD is then
     //composited and the swapchain image is presented.
+
+    { --- Views --------------------------------------------------------------
+      A window draws one view, or - with Stereo - two, one per eye, each into
+      its own layer of the frame image and then into its half of the window. }
+
+    { Stereo is set and in force: this linker is enabled, and the device has
+      multiview. }
+    Property StereoActive : Boolean read fStereoActive;
+
+    // 1, or 2 in stereo: the layers of every colour and depth attachment.
+    Function ViewCount : Integer;
+    // The multiview mask of the same: 0, or 3 in stereo.
+    Function ViewMask  : TvkUint32;
+
+    { One view's size in window pixels - the window's, or half of it. }
+    Function ViewWidth  : TvkUint32;
+    Function ViewHeight : TvkUint32;
+    { One view's size in the image drawn to: ViewWidth x ViewHeight, times
+      FrameResolution when that is the frame image. }
+    Function RenderWidth  : TvkUint32;
+    Function RenderHeight : TvkUint32;
+
+    { Stereo with MSAA on an Intel GPU: its driver (seen on UHD Graphics,
+      Vulkan 1.3.215) does not resolve the second layer at the end of a
+      multiview pass, so that eye stayed black.  The renderer then resolves
+      the layer itself, with vkCmdResolveImage. }
+    Function ResolvesStereoItself : Boolean;
+
+    // Where view aView goes in the window, in pixels.
+    Procedure GetViewRect(aView : Integer; out aX, aY, aWidth, aHeight : Integer);
 
     Procedure BackgroundColorChanged;
     //The window's clear colour changed (a window's ClearColor setter calls
@@ -4973,7 +5039,22 @@ TvgBaseComponent = class(TComponent)
     Property SwapChain      : TvgSwapChain read GetSwapChain;
     Property ToolManager : TvgBaseToolManager read GetToolManager write SetToolManager;
 
-    Property RenderTarget   : TvgRenderPassTarget Read fRenderTarget Write SetRenderTarget;
+    //RT_FRAME while in stereo, whatever was set: the eyes are drawn offscreen
+    //and then put side by side.
+    Property RenderTarget   : TvgRenderPassTarget Read GetRenderTarget Write SetRenderTarget;
+
+    { Draw a stereo pair, one image per eye, placed in the window by
+      StereoLayout.  Eye separation and convergence are the active camera's
+      (TvgCamera.Stereo).  Needs the device's multiview feature; without it
+      the window stays mono (StereoActive False) and a message says so.
+      Setting either property while active rebuilds the window's images and
+      pipelines, like a resize.
+
+      Every vertex shader that reads the view-projection needs a stereo
+      variant, <name>Stereo_vert.spv; a store without one shows the first
+      eye's view in both halves. }
+    Property Stereo         : Boolean read fStereo write SetStereo default False;
+    Property StereoLayout   : TvgStereoLayout read fStereoLayout write SetStereoLayout default slSideBySideFull;
 
     Property HUDEnabled        : Boolean read fHUDEnabled write SetHUDEnabled default False;
     Property HUDText           : string  read fHUDText write SetHUDText;
@@ -5696,7 +5777,7 @@ TvgBaseComponent = class(TComponent)
   end;
 
 
-  TvgBaseRenderEngine   =  class(TvgBaseComponent, IvgGlobalDataTarget)
+  TvgBaseRenderEngine   =  class(TvgBaseComponent, IvgGlobalDataTarget, IvgStereoDataTarget)
   //handles graphics and rendering framework
   //DO NOT use as stand alone Use descendant
   Private
@@ -5801,6 +5882,10 @@ TvgBaseComponent = class(TComponent)
     procedure SetLightData(aFrameIndex : TvkUint32; const aLights : TArray<TvgLightGPUData>); Virtual;
     function  GetViewportAspect : Single;                                                 Virtual;
 
+    //IvgStereoDataTarget
+    function  DrawsStereo : Boolean;
+    procedure SetStereoViewProjectMatrices(aFrameIndex : TvkUint32; const aFirst, aSecond : TpvMatrix4x4D); Virtual;
+
     Procedure BuildRenderPassStructure;    Virtual;
 
     Procedure BuildAndSetUpWorkers;        Virtual;Abstract;
@@ -5833,6 +5918,8 @@ TvgBaseComponent = class(TComponent)
 
     Procedure PrepareDynamicRenderingState(ImageIndex:Integer; aFrame:TvgFrame; const aRenderArea:TVkRect2D);
     Procedure CmdDynamicRenderingBeginBarriers(aCB:TvgCommandBuffer);
+    //After the scene's pass: see TvgLinker.ResolvesStereoItself; else nothing.
+    Procedure CmdResolveStereoLayer(aCB:TvgCommandBuffer; aFrame:TvgFrame);
     Procedure CmdDynamicRenderingEndBarriers(aCB:TvgCommandBuffer; aHUDFollows:Boolean);
 
     Procedure ConfigureGraphicPipelineFromRenderPass(GP:TvgGraphicPipeline);  Virtual;
@@ -10381,6 +10468,7 @@ Function TvgLogicalDevice.SetDisabled : Boolean;
 begin
   fRefSurface:=Nil;
   fDynamicRenderingEnabled := False;
+  fMultiviewEnabled        := False;
 
   if Assigned(fVulkanDevice) then
      WaitIdle;
@@ -10487,6 +10575,7 @@ begin
 
     If assigned( fFeatures) then
     Begin
+      fFeatures.Multiview := True;   //AND-ed with what the GPU supports
       fFeatures.Active := True;
       SetUpFeatures;
     End;
@@ -10506,6 +10595,10 @@ begin
                                 assigned(fVulkanDevice.Commands) and
                                 assigned(fVulkanDevice.Commands.Commands.CmdBeginRendering) and
                                 assigned(fVulkanDevice.Commands.Commands.CmdEndRendering);
+
+    fMultiviewEnabled := assigned(fFeatures) and
+                         (fFeatures.EffectiveAPIVersion >= VK_API_VERSION_1_1) and
+                         (fFeatures.fRequestedFeatures11.multiview = VK_TRUE);
 
     Result := True;    //must stay here
   end;
@@ -13064,7 +13157,12 @@ begin
   W := fLinker.SwapChain.ImageWidth;
   H := fLinker.SwapChain.ImageHeight;
 
-  if H = 0 then exit;
+  // One eye's aspect.  The squeezed stereo layouts keep the whole window's:
+  // the display stretches the image back to that shape.
+  if fLinker.StereoActive and (fLinker.fActiveStereoLayout = slSideBySideFull) then
+    W := fLinker.ViewWidth;
+
+  if (W = 0) or (H = 0) then exit;
   Result := W / H;
 end;
 
@@ -13098,7 +13196,7 @@ begin
   H := 1080;
   if Assigned(fLinker) and Assigned(fLinker.SwapChain) and
      (fLinker.SwapChain.ImageHeight > 0) then
-    H := fLinker.SwapChain.ImageHeight;
+    H := fLinker.ViewHeight;
   fLodView.PixelScale := aView.PixelScale * H * 0.5;
   fLodValid := True;
 end;
@@ -13345,6 +13443,8 @@ begin
     fDRState.ColorAtt.resolveMode        := VK_RESOLVE_MODE_AVERAGE_BIT;
     fDRState.ColorAtt.resolveImageLayout := VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     fDRState.ColorAtt.storeOp            := VK_ATTACHMENT_STORE_OP_DONT_CARE;   //only the resolve is kept
+    If fLinker.ResolvesStereoItself then
+      fDRState.ColorAtt.storeOp          := VK_ATTACHMENT_STORE_OP_STORE;
   End else
   Begin
     fDRState.ColorAtt.imageView          := ColorView;
@@ -13407,8 +13507,8 @@ begin
   //classic path's VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS.
   fDRState.RenderingInfo.flags                := TVkRenderingFlags(VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT);
   fDRState.RenderingInfo.renderArea           := aRenderArea;
-  fDRState.RenderingInfo.layerCount           := 1;
-  fDRState.RenderingInfo.viewMask             := 0;
+  fDRState.RenderingInfo.layerCount           := 1;    //ignored with a view mask
+  fDRState.RenderingInfo.viewMask             := fLinker.ViewMask;
   fDRState.RenderingInfo.colorAttachmentCount := 1;
   fDRState.RenderingInfo.pColorAttachments    := @fDRState.ColorAtt;
   If fDRState.HasDepth then
@@ -13445,7 +13545,7 @@ procedure TvgBaseRenderEngine.CmdDynamicRenderingBeginBarriers(aCB:TvgCommandBuf
     Barriers[Count].image               := aImage;
     Barriers[Count].subresourceRange.aspectMask := aAspect;
     Barriers[Count].subresourceRange.levelCount := 1;
-    Barriers[Count].subresourceRange.layerCount := 1;
+    Barriers[Count].subresourceRange.layerCount := fLinker.ViewCount;
     Inc(Count);
   end;
 
@@ -13568,15 +13668,8 @@ begin
 
   aRenderArea.offset.x := 0;
   aRenderArea.offset.y := 0;
-  if fLinker.RenderTarget = RT_FRAME then
-  Begin
-    aRenderArea.extent.width  := fLinker.SwapChain.ImageWidth  * fLinker.FrameResolution;
-    aRenderArea.extent.height := fLinker.SwapChain.ImageHeight * fLinker.FrameResolution;
-  end else
-  Begin
-    aRenderArea.extent.width  := fLinker.SwapChain.ImageWidth;
-    aRenderArea.extent.height := fLinker.SwapChain.ImageHeight;
-  End;
+  aRenderArea.extent.width  := fLinker.RenderWidth;
+  aRenderArea.extent.height := fLinker.RenderHeight;
 
   PrepareDynamicRenderingState(ImageIndex, aFrame, aRenderArea);
   CmdDynamicRenderingBeginBarriers(aCB);
@@ -13589,8 +13682,74 @@ begin
   CustomAssert(fDRState.Active,'Dynamic rendering was not begun',Self);
 
   aCB.CmdEndRendering;
+  CmdResolveStereoLayer(aCB, fDRState.Frame);
   CmdDynamicRenderingEndBarriers(aCB, aHUDFollows);
   fDRState.Active := False;
+end;
+
+procedure TvgBaseRenderEngine.CmdResolveStereoLayer(aCB:TvgCommandBuffer; aFrame:TvgFrame);
+  Var
+      MSAAAtt  : TvgAttachment;
+      IB       : TvgResourceImageBuffer;
+      Barriers : array[0..1] of TVkImageMemoryBarrier;
+      Region   : TVkImageResolve;
+      I        : Integer;
+begin
+  If not fLinker.ResolvesStereoItself then exit;
+  If not assigned(aFrame) or not assigned(aFrame.FrameImageBuffer) then exit;
+
+  MSAAAtt := fRenderPass.GetAttachmentOfType(atMSAA);
+  If not assigned(MSAAAtt) then exit;
+  IB := MSAAAtt.ImageBuffer[aFrame.FrameIndex];
+  If not assigned(IB) or not assigned(IB.Image) then exit;
+
+  FillChar(Barriers, SizeOf(Barriers), #0);
+  For I := 0 to 1 do
+  Begin
+    Barriers[I].sType               := VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    Barriers[I].srcQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
+    Barriers[I].dstQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
+    Barriers[I].subresourceRange.aspectMask := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
+    Barriers[I].subresourceRange.levelCount := 1;
+    Barriers[I].subresourceRange.baseArrayLayer := 1;   //the first layer is resolved
+    Barriers[I].subresourceRange.layerCount     := 1;
+    Barriers[I].oldLayout           := VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    Barriers[I].srcAccessMask       := TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  End;
+  Barriers[0].image         := IB.Image.Handle;
+  Barriers[0].newLayout     := VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  Barriers[0].dstAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_READ_BIT);
+  Barriers[1].image         := aFrame.FrameImageBuffer.FrameBufferAttachment.Image.Handle;
+  Barriers[1].newLayout     := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  Barriers[1].dstAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
+  aCB.CmdPipelineBarrier(TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
+                         TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
+                         0, 0, nil, 0, nil, 2, @Barriers[0]);
+
+  FillChar(Region, SizeOf(Region), #0);
+  Region.srcSubresource.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
+  Region.srcSubresource.baseArrayLayer := 1;
+  Region.srcSubresource.layerCount     := 1;
+  Region.dstSubresource                := Region.srcSubresource;
+  Region.extent.width                  := fLinker.RenderWidth;
+  Region.extent.height                 := fLinker.RenderHeight;
+  Region.extent.depth                  := 1;
+  aCB.CmdResolveImage(Barriers[0].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      Barriers[1].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, @Region);
+
+  //Back to what the passes and RecordPresentBlit expect.
+  Barriers[0].oldLayout     := VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  Barriers[0].newLayout     := VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  Barriers[0].srcAccessMask := 0;
+  Barriers[1].oldLayout     := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  Barriers[1].newLayout     := VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  Barriers[1].srcAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
+  For I := 0 to 1 do
+    Barriers[I].dstAccessMask := TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT) or
+                                 TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT);
+  aCB.CmdPipelineBarrier(TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
+                         TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
+                         0, 0, nil, 0, nil, 2, @Barriers[0]);
 end;
 
 procedure TvgBaseRenderEngine.StartRenderEnginePrepare(ImageIndex:Integer; aFrame:TvgFrame);
@@ -13687,8 +13846,8 @@ begin
 
     if fLinker.RenderTarget = RT_FRAME then
     Begin
-      aRenderArea.extent.width := fLinker.SwapChain.ImageWidth  * fLinker.FrameResolution;
-      aRenderArea.extent.height:= fLinker.SwapChain.ImageHeight * fLinker.FrameResolution;
+      aRenderArea.extent.width := fLinker.RenderWidth;
+      aRenderArea.extent.height:= fLinker.RenderHeight;
       RenderImage              := fCurrentPrepareFrame.FrameImageBuffer.FrameBufferAttachment.ImageView.Handle ;
       RP.framebuffer           := fRenderPass.FrameBufferHandles[fCurrentPrepareFrame.FrameIndex];
     end else
@@ -13771,6 +13930,8 @@ begin
 
 
         fCurrentPrepareFrame.FrameCommandBuffer.CmdEndRenderPass;
+
+        CmdResolveStereoLayer(fCurrentPrepareFrame.FrameCommandBuffer, fCurrentPrepareFrame);
 
         If (fLinker.RenderTarget=RT_SCREEN) and
            (fLinker.ScreenDevice.fPresentQueue.fQueueFamilyIndex<>fLinker.ScreenDevice.fGraphicsQueue.fQueueFamilyIndex)  then
@@ -14119,6 +14280,16 @@ begin
 end;
 
 procedure TvgBaseRenderEngine.SetViewProjectMatrix(aFrameIndex: TvkUint32;  const aMat: TpvMatrix4x4D);
+begin
+end;
+
+function TvgBaseRenderEngine.DrawsStereo: Boolean;
+begin
+  Result := Assigned(fLinker) and fLinker.StereoActive;
+end;
+
+procedure TvgBaseRenderEngine.SetStereoViewProjectMatrices(aFrameIndex: TvkUint32;
+  const aFirst, aSecond: TpvMatrix4x4D);
 begin
 end;
 
@@ -14664,7 +14835,8 @@ procedure TvgCommandBuffer.BeginRecordingSecondaryDynamic(
   const aColorFormat: TVkFormat;
   const aDepthFormat: TVkFormat;
   const aStencilFormat: TVkFormat;
-  const aRasterizationSamples: TVkSampleCountFlagBits);
+  const aRasterizationSamples: TVkSampleCountFlagBits;
+  const aViewMask: TvkUint32);
   Var
       BeginInfo   : TVkCommandBufferBeginInfo;
       Inherit     : TVkCommandBufferInheritanceInfo;
@@ -14684,7 +14856,7 @@ begin
   InheritRend.sType                   := VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO;
   InheritRend.pNext                   := nil;
   InheritRend.flags                   := 0;
-  InheritRend.viewMask                := 0;
+  InheritRend.viewMask                := aViewMask;
   InheritRend.colorAttachmentCount    := 1;
   InheritRend.pColorAttachmentFormats := @ColorFmt;
   InheritRend.depthAttachmentFormat   := aDepthFormat;
@@ -16500,15 +16672,8 @@ begin
        inc(ShaderC);
      End;
 
-     if WL.RenderTarget = RT_FRAME then
-     Begin
-       width  := WL.fSwapChain.ImageWidth  * WL.FrameResolution;
-       height := WL.fSwapChain.ImageHeight * WL.FrameResolution;
-     end else
-     Begin
-       width  := WL.fSwapChain.ImageWidth;
-       height := WL.fSwapChain.ImageHeight;
-     End;
+     width  := WL.RenderWidth;
+     height := WL.RenderHeight;
 
      FillChar(fvp,SizeOf(fvp),#0);
      fvp.x := 0;
@@ -16611,7 +16776,7 @@ begin
       fRenderEngine.RenderPass.GetDynamicRenderingFormats(ColorFmt, DepthFmt, StencilFmt, DRSamples);
       PipeRend.sType                   := VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
       PipeRend.pNext                   := nil;
-      PipeRend.viewMask                := 0;
+      PipeRend.viewMask                := WL.ViewMask;
       PipeRend.colorAttachmentCount    := 1;
       PipeRend.pColorAttachmentFormats := @ColorFmt;
       PipeRend.depthAttachmentFormat   := DepthFmt;
@@ -19242,15 +19407,8 @@ begin
   FrameBufferCreateInfo.pAttachments   := @AssetArray[0];
   FrameBufferCreateInfo.layers         := 1;
 
-  if fLinker.RenderTarget = RT_FRAME then
-  Begin
-    FrameBufferCreateInfo.width          := fLinker.SwapChain.ImageWidth  * fLinker.FrameResolution;
-    FrameBufferCreateInfo.height         := fLinker.SwapChain.ImageHeight * fLinker.FrameResolution;
-  end else
-  Begin
-    FrameBufferCreateInfo.width          := fLinker.SwapChain.ImageWidth;
-    FrameBufferCreateInfo.height         := fLinker.SwapChain.ImageHeight;
-  End;
+  FrameBufferCreateInfo.width          := fLinker.RenderWidth;
+  FrameBufferCreateInfo.height         := fLinker.RenderHeight;
 
 
   For I:=0 to L-1 do
@@ -19638,6 +19796,10 @@ Function TvgRenderPass.SetEnabled:Boolean;
        DependancyCount      : Integer;
        Dependancies         : Array of TVkSubpassDependency;
        ColAttachmentRef     : TvkAttachmentReference;
+       MultiviewInfo        : TVkRenderPassMultiviewCreateInfo;
+       ViewMasks            : Array of TvkUint32;
+       CorrelationMask      : TvkUint32;
+       VI                   : Integer;
 
   Procedure SetUpAttachments;
     Var I    : Integer;
@@ -19675,6 +19837,8 @@ Function TvgRenderPass.SetEnabled:Boolean;
         Attachments[I].samples               := RPA.fImageFormatProp.samples;
         Attachments[I].loadOp                := RPA.floadOp;
         Attachments[I].storeOp               := RPA.fstoreOp;
+        If (RPA.fType = atMSAA) and fLinker.ResolvesStereoItself then
+          Attachments[I].storeOp             := VK_ATTACHMENT_STORE_OP_STORE;
         Attachments[I].stencilLoadOp         := RPA.fStencilLoadOp;
         Attachments[I].stencilStoreOp        := RPA.fstencilStoreOp;
         Attachments[I].initialLayout         := RPA.finitialLayout;
@@ -19818,6 +19982,29 @@ Function TvgRenderPass.SetEnabled:Boolean;
     End;
   End;
 
+  //The structure is built once and kept, for whichever target the linker had
+  //then.  The linker draws to the frame image while it is in stereo whatever
+  //its RenderTarget, so the structure follows it here.
+  Procedure RetargetAttachments;
+    Var I    : Integer;
+        Want : TvgAttachmentType;
+  Begin
+    For I := 0 to fSubPasses.Count-1 do
+      If fSubPasses.Items[I].SubPassMode = SPT_OFFSCREENTOSCREEN then exit;
+
+    Case fLinker.RenderTarget of
+      RT_SCREEN : Want := atScreen;
+      RT_FRAME  : Want := atFrame;
+    else
+      exit;
+    end;
+
+    For I := 0 to fAttachments.Count-1 do
+      If (fAttachments.Items[I].fType in [atScreen, atFrame]) and
+         (fAttachments.Items[I].fType <> Want) then
+        fAttachments.Items[I].AttachType := Want;
+  End;
+
   Procedure EnableAttachments;
     Var I    : Integer;
         RPA  : TvgAttachment;
@@ -19844,6 +20031,8 @@ begin
   fColourFormat := fLinker.SwapChain.ImageFormat;
 
   BuildStructure;
+
+  RetargetAttachments;
 
   if fLinker.RenderTarget = RT_FRAME then
     AddFrameToScreenSubPass;
@@ -19879,6 +20068,23 @@ begin
   RenderPassCreateInfo.pSubpasses      := @SubPasses[0];
   RenderPassCreateInfo.dependencyCount := DependancyCount;
   RenderPassCreateInfo.pDependencies   := @Dependancies[0];
+
+  //Stereo: every subpass draws into both layers of its attachments.
+  If (fLinker.ViewMask <> 0) and (SubPassCount > 0) then
+  Begin
+    SetLength(ViewMasks, SubPassCount);
+    For VI := 0 to High(ViewMasks) do
+      ViewMasks[VI] := fLinker.ViewMask;
+    CorrelationMask := fLinker.ViewMask;   //the two views are nearly the same
+
+    FillChar(MultiviewInfo, SizeOf(MultiviewInfo), #0);
+    MultiviewInfo.sType                := VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO;
+    MultiviewInfo.subpassCount         := SubPassCount;
+    MultiviewInfo.pViewMasks           := @ViewMasks[0];
+    MultiviewInfo.correlationMaskCount := 1;
+    MultiviewInfo.pCorrelationMasks    := @CorrelationMask;
+    RenderPassCreateInfo.pNext         := @MultiviewInfo;
+  End;
 
   VulkanCheckResult( fLinker.ScreenDevice.fVulkanDevice.Commands.CreateRenderPass(fLinker.ScreenDevice.fVulkanDevice.Handle,
                                                                                    @RenderPassCreateInfo,
@@ -20020,15 +20226,8 @@ begin
  CustomAssert(Assigned(fLinker),'Linker NOT assigned',Self);
  If fAttachments.Count=0 then exit;
 
- If fLinker.RenderTarget= RT_FRAME then
- Begin
-    Width  := fLinker.fSwapChain.ImageWidth  * fLinker.FrameResolution;
-    Height := fLinker.fSwapChain.ImageHeight * fLinker.FrameResolution;
- end else
- Begin
-   Width  := fLinker.fSwapChain.ImageWidth;
-   Height := fLinker.fSwapChain.ImageHeight;
- end;
+ Width  := fLinker.RenderWidth;
+ Height := fLinker.RenderHeight;
 
 
  For I:=0 to self.fAttachments.Count-1 do
@@ -22174,15 +22373,8 @@ begin
   End else
      ImagePropsOK := False;
 
-  if fLinker.fRenderTarget=RT_FRAME then
-  Begin
-    fImageWidth        := fLinker.SwapChain.ImageWidth  * fLinker.FrameResolution;
-    fImageHeight       := fLinker.SwapChain.ImageHeight * fLinker.FrameResolution;
-  End else
-  Begin
-    fImageWidth        := fLinker.SwapChain.ImageWidth;
-    fImageHeight       := fLinker.SwapChain.ImageHeight;
-  End;
+  fImageWidth  := fLinker.RenderWidth;
+  fImageHeight := fLinker.RenderHeight;
 
 
   Case fImageMode of
@@ -22504,6 +22696,29 @@ begin
 
   End;
 
+  If fImageMode in [imColour, imFrame, imDepth, imDepthStencil, imMSAA] then
+    SetUpViewLayers;
+
+end;
+
+procedure TvgResourceImageBuffer.SetUpViewLayers;
+begin
+  //Stereo draws both eyes at once, each into its own layer.
+  fArrayLayers      := fLinker.ViewCount;
+  fBaseArrayLayer   := 0;
+  fCountArrayLayers := fLinker.ViewCount;
+  If fArrayLayers > 1 then
+    fImageViewType := VK_IMAGE_VIEW_TYPE_2D_ARRAY
+  else
+    fImageViewType := VK_IMAGE_VIEW_TYPE_2D;
+
+  If (fImageMode = imMSAA) and fLinker.ResolvesStereoItself then
+  Begin
+    //Read after the pass, so it must be a real image, not a transient one.
+    fUsage := (fUsage or TVkImageUsageFlags(VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) and
+              not TVkImageUsageFlags(VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT);
+    fMemoryProperty := TvkFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  End;
 end;
 
 procedure TvgResourceImageBuffer.SetUsage(const Value: TvgImageUsageFlagBits);
@@ -23523,6 +23738,7 @@ begin
   End;
 
   fLinkRenderLock := False;
+  fStereoActive   := False;
 
   Result := Inherited;
   CustomAssert(Result,Format('%s : inherited state change failed',[self.ClassName]),self);
@@ -23566,6 +23782,9 @@ begin
 
     CustomAssert(assigned(fSwapChain) , 'Internal Swap Chain not created.',Self);
     If not assigned(fSwapChain) then Exit(False);   //release-safe guard
+
+    //stereo is taken up here, with nothing built yet
+    LatchStereo;
 
     UpdateWindowSize;
     UpdateConnections;
@@ -23704,6 +23923,129 @@ begin
       fRenderer.SetLinker(Self);
   End;
 
+end;
+
+function TvgLinker.GetRenderTarget: TvgRenderPassTarget;
+begin
+  //Streaming stores what was set, not what stereo makes of it.
+  If fStereoActive and not (csWriting in ComponentState) then
+    Result := RT_FRAME
+  else
+    Result := fRenderTarget;
+end;
+
+procedure TvgLinker.LatchStereo;
+begin
+  fStereoActive       := False;
+  fActiveStereoLayout := fStereoLayout;
+  If not fStereo then exit;
+
+  If assigned(fScreenDevice) and fScreenDevice.MultiviewEnabled then
+  Begin
+    fStereoActive     := True;
+    fStereoResolveFix := assigned(fScreenDevice.PhysicalDevice) and
+                         assigned(fScreenDevice.PhysicalDevice.VulkanPhysicalDevice) and
+                         (fScreenDevice.PhysicalDevice.VulkanPhysicalDevice.Properties.vendorID = $8086);
+  End else
+    AddMsgToList('Stereo is not available: the device does not have the multiview feature (Vulkan 1.1).');
+end;
+
+procedure TvgLinker.StereoSettingChanged;
+begin
+  If (fState = vgcsActive) and not fStateChanging then
+  Begin
+    FlagSwapChainRebuild;
+    TriggerWindowRepaint;
+  End;
+end;
+
+procedure TvgLinker.SetStereo(const Value: Boolean);
+begin
+  If fStereo = Value then exit;
+  fStereo := Value;
+  StereoSettingChanged;
+end;
+
+procedure TvgLinker.SetStereoLayout(const Value: TvgStereoLayout);
+begin
+  If fStereoLayout = Value then exit;
+  fStereoLayout := Value;
+  If fStereo then
+    StereoSettingChanged;
+end;
+
+function TvgLinker.ViewCount: Integer;
+begin
+  If fStereoActive then Result := 2 else Result := 1;
+end;
+
+function TvgLinker.ViewMask: TvkUint32;
+begin
+  If fStereoActive then Result := 3 else Result := 0;
+end;
+
+function TvgLinker.ResolvesStereoItself: Boolean;
+begin
+  Result := fStereoActive and fStereoResolveFix and
+            assigned(fRenderer) and assigned(fRenderer.RenderPass) and fRenderer.RenderPass.IsMSAAOn;
+end;
+
+function TvgLinker.ViewWidth: TvkUint32;
+begin
+  Result := fSwapChain.ImageWidth;
+  If fStereoActive and (fActiveStereoLayout <> slTopBottom) and (Result > 1) then
+    Result := Result div 2;
+end;
+
+function TvgLinker.ViewHeight: TvkUint32;
+begin
+  Result := fSwapChain.ImageHeight;
+  If fStereoActive and (fActiveStereoLayout = slTopBottom) and (Result > 1) then
+    Result := Result div 2;
+end;
+
+function TvgLinker.RenderWidth: TvkUint32;
+begin
+  Result := ViewWidth;
+  If RenderTarget = RT_FRAME then
+    Result := Result * fFrameResolution;
+end;
+
+function TvgLinker.RenderHeight: TvkUint32;
+begin
+  Result := ViewHeight;
+  If RenderTarget = RT_FRAME then
+    Result := Result * fFrameResolution;
+end;
+
+procedure TvgLinker.GetViewRect(aView: Integer; out aX, aY, aWidth, aHeight: Integer);
+begin
+  aX      := 0;
+  aY      := 0;
+  aWidth  := Integer(fSwapChain.ImageWidth);
+  aHeight := Integer(fSwapChain.ImageHeight);
+  If not fStereoActive then exit;
+
+  //The second half takes the odd pixel, so the two always fill the window.
+  If fActiveStereoLayout = slTopBottom then
+  Begin
+    If aView = 0 then
+      aHeight := aHeight div 2
+    else
+    Begin
+      aY      := aHeight div 2;
+      aHeight := aHeight - aY;
+    End;
+  End else
+  Begin
+    If aView = 0 then
+      aWidth := aWidth div 2
+    else
+    Begin
+      aX     := aWidth div 2;
+      aWidth := aWidth - aX;
+    End;
+  End;
 end;
 
 procedure TvgLinker.SetRenderTarget(const Value: TvgRenderPassTarget);
@@ -23913,6 +24255,9 @@ begin
  //REBUILD
     If fSurface.state=vgcsInactive then
        fSurface.ApplyState(vgcsActive);
+
+    //stereo is taken up here, with nothing built yet
+    LatchStereo;
 
     UpdateWindowSize;
     UpdateConnections;
@@ -25553,6 +25898,7 @@ begin
 
   L := fFrameImageCommandBufferPool.CommandCount;
   if L=0 then exit;
+  if fLinker.StereoActive then exit;   //two images, composed by RecordPresentBlit
 
   //Fixed Data records
 
@@ -25888,7 +26234,9 @@ Procedure TvgFrame.RecordPresentBlit(aCommandBuffer : TvgCommandBuffer;
 var
   Barrier    : TVkImageMemoryBarrier;
   VK_ImageSub: TVkImageSubresourceRange;
-  BlitRegion : TVkImageBlit;
+  BlitRegions: array[0..1] of TVkImageBlit;
+  Views, V   : Integer;
+  X, Y, W, H : Integer;
   SrcImage,
   DstImage   : TVkImage;
 begin
@@ -25906,6 +26254,7 @@ begin
 
   SrcImage := fFrameImageBuffer.FrameBufferAttachment.Image.Handle;
   DstImage := fLinker.SwapChain.VulkanSwapChain.Images[fImageIndex].Handle;
+  Views    := fLinker.ViewCount;
 
   FillChar(VK_ImageSub, SizeOf(VK_ImageSub), 0);
   VK_ImageSub.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
@@ -25934,6 +26283,7 @@ begin
 
   //-- offscreen image -> transfer source -------------------------------------
   Barrier.image         := SrcImage;
+  Barrier.subresourceRange.layerCount := Views;
   Barrier.oldLayout     := VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   Barrier.newLayout     := VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
   Barrier.srcAccessMask := TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
@@ -25945,29 +26295,27 @@ begin
     0, 0, nil, 0, nil, 1, @Barrier);
 
   //-- blit, downsampling from FrameResolution to the swapchain size ----------
-  FillChar(BlitRegion, SizeOf(BlitRegion), 0);
+  //One region per view: the whole window, or each eye's layer into its half.
+  FillChar(BlitRegions, SizeOf(BlitRegions), 0);
+  for V := 0 to Views - 1 do
+  Begin
+    fLinker.GetViewRect(V, X, Y, W, H);
 
-  BlitRegion.srcSubresource.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
-  BlitRegion.srcSubresource.mipLevel       := 0;
-  BlitRegion.srcSubresource.baseArrayLayer := 0;
-  BlitRegion.srcSubresource.layerCount     := 1;
-  BlitRegion.srcOffsets[0] := TVkOffset3D.Create(0, 0, 0);
-  BlitRegion.srcOffsets[1] := TVkOffset3D.Create(fLinker.SwapChain.ImageWidth  * fLinker.FrameResolution,
-                                                 fLinker.SwapChain.ImageHeight * fLinker.FrameResolution,
-                                                 1);
+    BlitRegions[V].srcSubresource.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
+    BlitRegions[V].srcSubresource.baseArrayLayer := V;
+    BlitRegions[V].srcSubresource.layerCount     := 1;
+    BlitRegions[V].srcOffsets[0] := TVkOffset3D.Create(0, 0, 0);
+    BlitRegions[V].srcOffsets[1] := TVkOffset3D.Create(fLinker.RenderWidth, fLinker.RenderHeight, 1);
 
-  BlitRegion.dstSubresource.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
-  BlitRegion.dstSubresource.mipLevel       := 0;
-  BlitRegion.dstSubresource.baseArrayLayer := 0;
-  BlitRegion.dstSubresource.layerCount     := 1;
-  BlitRegion.dstOffsets[0] := TVkOffset3D.Create(0, 0, 0);
-  BlitRegion.dstOffsets[1] := TVkOffset3D.Create(fLinker.SwapChain.ImageWidth,
-                                                 fLinker.SwapChain.ImageHeight,
-                                                 1);
+    BlitRegions[V].dstSubresource.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
+    BlitRegions[V].dstSubresource.layerCount     := 1;
+    BlitRegions[V].dstOffsets[0] := TVkOffset3D.Create(X, Y, 0);
+    BlitRegions[V].dstOffsets[1] := TVkOffset3D.Create(X + W, Y + H, 1);
+  End;
 
   aCommandBuffer.CmdBlitImage(SrcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                               DstImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                              1, @BlitRegion, VK_FILTER_LINEAR);
+                              Views, @BlitRegions[0], VK_FILTER_LINEAR);
 
   //-- offscreen image back to colour attachment, ready for the next render ---
   Barrier.image         := SrcImage;
@@ -25983,6 +26331,7 @@ begin
 
   //-- swapchain image -> present layout -------------------------------------
   //Skipped when a HUD overlay will blit onto TRANSFER_DST next.
+  Barrier.subresourceRange.layerCount := 1;
   if aFinishToPresent then
   Begin
     Barrier.image         := DstImage;
@@ -26156,12 +26505,14 @@ var
   CopyRegion : TVkBufferImageCopy;
   HUDImage   : TVkImage;
   DstImage   : TVkImage;
-  SwapW, SwapH: Integer;
   PanelW, PanelH, DestX, DestY: Integer;
   CX, CY, SrcX0, SrcY0, DstX0, DstY0, DstX1, DstY1: Integer;
   SrcStage   : TVkPipelineStageFlags;
   SrcAccess  : TVkAccessFlags;
   PanelDrawn : Boolean;
+  View       : Integer;
+  ViewX, ViewY, ViewW, ViewH : Integer;
+  CurX, CurY : Integer;
 
   // Orders one set of blits into the swapchain image after the previous
   // one.  Two blits touching the same pixels with nothing between them are a
@@ -26324,8 +26675,6 @@ begin
 
   HUDImage := fUIImageBuffer.Image.Handle;
   DstImage := fLinker.SwapChain.VulkanSwapChain.Images[fImageIndex].Handle;
-  SwapW := fLinker.SwapChain.ImageWidth;
-  SwapH := fLinker.SwapChain.ImageHeight;
 
   FillChar(VK_ImageSub, SizeOf(VK_ImageSub), 0);
   VK_ImageSub.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
@@ -26408,53 +26757,79 @@ begin
     0, 0, nil, 0, nil, 1, @Barrier);
   fHUDImageLayout := VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 
-  DestX  := HUD_PANEL_MARGIN;
-  DestY  := HUD_PANEL_MARGIN;
-  PanelW := HUD_PANEL_WIDTH;
-  PanelH := ContentH;
-  if DestX + PanelW > SwapW then
-    PanelW := SwapW - DestX;
-  if DestY + PanelH > SwapH then
-    PanelH := SwapH - DestY;
-  PanelDrawn := (PanelW > 0) and (PanelH > 0);
-  if PanelDrawn then
+  // Once per view: in stereo each eye gets the panel and the crosshair at the
+  // same place in its own half - zero parallax, at the depth of the screen.
+  PanelDrawn := False;
+  for View := 0 to fLinker.ViewCount - 1 do
   begin
-    if Info.PanelOpaque then
-      BlitRect(0, 0, PanelW, PanelH, DestX, DestY, DestX + PanelW, DestY + PanelH)
-    else
-      BlitOpaqueSpans(0, 0, PanelW, PanelH, DestX, DestY);
+    fLinker.GetViewRect(View, ViewX, ViewY, ViewW, ViewH);
+    DestX  := ViewX + HUD_PANEL_MARGIN;
+    DestY  := ViewY + HUD_PANEL_MARGIN;
+    PanelW := HUD_PANEL_WIDTH;
+    PanelH := ContentH;
+    if DestX + PanelW > ViewX + ViewW then
+      PanelW := ViewX + ViewW - DestX;
+    if DestY + PanelH > ViewY + ViewH then
+      PanelH := ViewY + ViewH - DestY;
+    if (PanelW > 0) and (PanelH > 0) then
+    begin
+      PanelDrawn := True;
+      if Info.PanelOpaque then
+        BlitRect(0, 0, PanelW, PanelH, DestX, DestY, DestX + PanelW, DestY + PanelH)
+      else
+        BlitOpaqueSpans(0, 0, PanelW, PanelH, DestX, DestY);
+    end;
   end;
 
-  CX := Info.CursorX - (HUD_CROSSHAIR_CELL div 2);
-  CY := Info.CursorY - (HUD_CROSSHAIR_CELL div 2);
-  SrcX0 := 0;
-  SrcY0 := HUD_PANEL_HEIGHT;
-  DstX0 := CX;
-  DstY0 := CY;
-  DstX1 := CX + HUD_CROSSHAIR_CELL;
-  DstY1 := CY + HUD_CROSSHAIR_CELL;
-  if DstX0 < 0 then
+  // Where the cursor is within the view it is over.
+  CurX := Info.CursorX;
+  CurY := Info.CursorY;
+  for View := 1 to fLinker.ViewCount - 1 do
   begin
-    SrcX0 := SrcX0 - DstX0;
-    DstX0 := 0;
+    fLinker.GetViewRect(View, ViewX, ViewY, ViewW, ViewH);
+    if (Info.CursorX >= ViewX) and (Info.CursorY >= ViewY) then
+    begin
+      CurX := Info.CursorX - ViewX;
+      CurY := Info.CursorY - ViewY;
+    end;
   end;
-  if DstY0 < 0 then
+
+  for View := 0 to fLinker.ViewCount - 1 do
   begin
-    SrcY0 := SrcY0 - DstY0;
-    DstY0 := 0;
-  end;
-  if DstX1 > SwapW then
-    DstX1 := SwapW;
-  if DstY1 > SwapH then
-    DstY1 := SwapH;
-  // Always span-composited: the crosshair has no opaque backing in either
-  // mode, and at 13x13 its handful of runs cost one batched blit.
-  if (DstX1 > DstX0) and (DstY1 > DstY0) then
-  begin
-    // The crosshair can sit on top of the panel: order the two blits.
-    if PanelDrawn then
-      SwapImageTransferWriteBarrier;
-    BlitOpaqueSpans(SrcX0, SrcY0, DstX1 - DstX0, DstY1 - DstY0, DstX0, DstY0);
+    fLinker.GetViewRect(View, ViewX, ViewY, ViewW, ViewH);
+    CX := ViewX + CurX - (HUD_CROSSHAIR_CELL div 2);
+    CY := ViewY + CurY - (HUD_CROSSHAIR_CELL div 2);
+    SrcX0 := 0;
+    SrcY0 := HUD_PANEL_HEIGHT;
+    DstX0 := CX;
+    DstY0 := CY;
+    DstX1 := CX + HUD_CROSSHAIR_CELL;
+    DstY1 := CY + HUD_CROSSHAIR_CELL;
+    if DstX0 < ViewX then
+    begin
+      SrcX0 := SrcX0 + (ViewX - DstX0);
+      DstX0 := ViewX;
+    end;
+    if DstY0 < ViewY then
+    begin
+      SrcY0 := SrcY0 + (ViewY - DstY0);
+      DstY0 := ViewY;
+    end;
+    if DstX1 > ViewX + ViewW then
+      DstX1 := ViewX + ViewW;
+    if DstY1 > ViewY + ViewH then
+      DstY1 := ViewY + ViewH;
+    // Always span-composited: the crosshair has no opaque backing in either
+    // mode, and at 13x13 its handful of runs cost one batched blit.
+    if (DstX1 > DstX0) and (DstY1 > DstY0) then
+    begin
+      // The crosshair can sit on top of a panel: order the two sets of blits,
+      // once - one view's blits never touch another's.
+      if PanelDrawn then
+        SwapImageTransferWriteBarrier;
+      PanelDrawn := False;
+      BlitOpaqueSpans(SrcX0, SrcY0, DstX1 - DstX0, DstY1 - DstY0, DstX0, DstY0);
+    end;
   end;
 
   Barrier.image         := DstImage;
@@ -26774,8 +27149,8 @@ begin
     fFrameImageBuffer.Linker      := fLinker;
     fFrameImageBuffer.ImageMode   := imFrame;
 
-    fFrameImageBuffer.ImageWidth    := fLinker.SwapChain.ImageWidth  * fLinker.FrameResolution;
-    fFrameImageBuffer.ImageHeight   := fLinker.SwapChain.ImageHeight * fLinker.FrameResolution;
+    fFrameImageBuffer.ImageWidth    := fLinker.RenderWidth;
+    fFrameImageBuffer.ImageHeight   := fLinker.RenderHeight;
     fFrameImageBuffer.Format        := GetVGFormat(fLinker.ImageFormat); //OK
     fFrameImageBuffer.Samples       := COUNT_01_BIT;
     fFrameImageBuffer.ImageTiling   := TL_OPTIMAL;
@@ -26783,6 +27158,9 @@ begin
     fFrameImageBuffer.SharingMode   := SM_EXCLUSIVE;
     fFrameImageBuffer.InitialLayout := IMAGE_UNDEFINED;                              //IMPORTANT
     fFrameImageBuffer.FinalLayout   := COLOR_ATTACHMENT_OPTIMAL;                     //IMPORTANT
+    fFrameImageBuffer.SetUpViewLayers;
+    if fLinker.ResolvesStereoItself then
+      fFrameImageBuffer.Usage := [IU_COLOR_ATTACHMENT_BIT, IU_TRANSFER_SRC_BIT, IU_TRANSFER_DST_BIT];
 
     fFrameImageBuffer.Active        := True;
 
@@ -30797,7 +31175,8 @@ begin
   If fRenderer.UseDynamicRendering then
   Begin
     fRenderer.RenderPass.GetDynamicRenderingFormats(ColorFmt, DepthFmt, StencilFmt, Samples);
-    fCurrentGraphicCommandBuffer.BeginRecordingSecondaryDynamic(ColorFmt, DepthFmt, StencilFmt, Samples);
+    fCurrentGraphicCommandBuffer.BeginRecordingSecondaryDynamic(ColorFmt, DepthFmt, StencilFmt, Samples,
+                                                                fRenderer.Linker.ViewMask);
   End else
     fCurrentGraphicCommandBuffer.BeginRecordingSecondary(fRenderer.Renderpass.RenderPassHandle,
                                                         SPI,

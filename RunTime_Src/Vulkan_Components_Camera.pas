@@ -187,6 +187,27 @@ type
   // Which eye of a stereo pair.
   TvgEye = (eyLeft, eyRight);
 
+  // One eye of a stereo pair, for a frame.
+  TvgEyeView = record
+    View, Proj : TpvMatrix4x4D;   // local to the origin asked for
+    Eye        : TpvVector3D;     // world
+    function ViewProjection : TpvMatrix4x4D;   // Proj applied after View
+  end;
+
+  { Supplies the stereo pair's views instead of the camera and its Stereo
+    settings - a headset runtime, with a tracked head and its own lenses.
+    See TvgScene.StereoViewSource. }
+  IvgStereoViewSource = interface
+    ['{5E0C2B7A-93D1-4C46-8F3B-61A7D2E4905C}']
+    // False: use the camera this frame.
+    function  StereoActive: Boolean;
+    // aAspect is one eye's width / height.
+    procedure GetEyeViews(aAspect: Double; const aOrigin: TpvVector3D;
+                          out aLeft, aRight: TvgEyeView);
+    // A volume, local to aOrigin, holding everything either eye can see.
+    function  GetStereoCullVolume(aAspect: Double; const aOrigin: TpvVector3D): TvgFrustrumPlanes;
+  end;
+
   { Stereo pair settings, owned by a TvgCamera (TvgCamera.Stereo).
 
     The eyes sit either side of the camera's Position along RightVector, with
@@ -196,10 +217,12 @@ type
     no parallax (they appear at the screen), nearer ones come out of it,
     further ones go behind it.
 
-    The camera's eye functions (EyePosition, GetEyeViewMatrixForOrigin, ...)
-    always use these values; Enabled only says whether the renderer should
-    draw a stereo pair.  An orthographic camera has no parallax: its eye
-    functions return the mono matrices. }
+    Whether a window shows a stereo pair at all is TvgLinker.Stereo.  Enabled
+    is this camera's own say: False gives both eyes the mono view, flat, while
+    the window stays split.  The eye functions (EyePosition,
+    GetEyeViewMatrixForOrigin, ...) use these values whatever Enabled says.
+    An orthographic camera has no parallax: its eye functions return the mono
+    matrices. }
   TvgStereoSettings = class(TPersistent)
   private
     fEnabled       : Boolean;
@@ -224,8 +247,8 @@ type
     // After any property changes.  TvgCamera uses it to bump its Revision.
     property OnChange: TNotifyEvent read fOnChange write fOnChange;
   published
-    // Draw a stereo pair.  The eye maths work whatever this says.
-    property Enabled       : Boolean read fEnabled       write SetEnabled default False;
+    // False: a stereo window shows this camera's mono view to both eyes.
+    property Enabled       : Boolean read fEnabled       write SetEnabled default True;
     { Distance between the eyes in SCENE units (0.064 = 64 mm for a scene in
       metres).  0 gives two identical eyes.  Negative values are made 0. }
     property EyeSeparation : Double  read fEyeSeparation write SetEyeSeparation
@@ -1077,11 +1100,20 @@ begin
   Inc(FRevision);
 end;
 
+{ TvgEyeView }
+
+function TvgEyeView.ViewProjection: TpvMatrix4x4D;
+begin
+  // Proj * View, spelled View * Proj - see TvgCamera.RecalculateViewProjectionMatrix.
+  Result := View * Proj;
+end;
+
 { TvgStereoSettings }
 
 constructor TvgStereoSettings.Create;
 begin
   inherited Create;
+  fEnabled       := True;
   fEyeSeparation := STEREO_DEFAULT_SEPARATION;
   fConvergence   := STEREO_DEFAULT_CONVERGENCE;
 end;

@@ -519,6 +519,7 @@ type
     fSceneData   : TObjectList<TvgObjectStore>;
     fCameras     : TvgCameraManager;
     fWorldOrigin : TpvVector3D;
+    fStereoViewSource : IvgStereoViewSource;
     fLights      : TList<TvgLight>;
     fExtensions  : TObjectList<TvgSceneExtension>;
 
@@ -770,6 +771,11 @@ type
    // See the note above TvgScene.  Refused while the scene holds data.
    Property WorldOrigin : TpvVector3D read fWorldOrigin write SetWorldOrigin;
 
+   { Where a stereo window's two views come from (see TvgLinker.Stereo).  nil,
+     the default: the active camera and its Stereo settings.  Main thread;
+     held while assigned. }
+   Property StereoViewSource : IvgStereoViewSource read fStereoViewSource write fStereoViewSource;
+
    { Takes ownership of aExtension (see TvgSceneExtension); nil or one
      already here is ignored.  FindExtension: the first of class aClass (or
      a descendant), nil for none.  Main thread. }
@@ -890,6 +896,8 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     Procedure ValidateLightsDescriptor;
 
     procedure SetViewProjectMatrix(aFrameIndex : TvkUint32; const aMat  : TpvMatrix4x4D); Override;
+    procedure SetStereoViewProjectMatrices(aFrameIndex : TvkUint32; const aFirst, aSecond : TpvMatrix4x4D); Override;
+    procedure WriteViewProjections(aFrameIndex : TvkUint32; const aFirst, aSecond : TpvMatrix4x4D);
     procedure SetLightData(aFrameIndex : TvkUint32; const aLights : TArray<TvgLightGPUData>); Override;
 
 
@@ -2915,6 +2923,13 @@ begin
           smImageBuffer   : FragName := FragName + 'PickImage';
         end;
     End;
+    // A window drawing a stereo pair wants the variant that picks each eye's
+    // view-projection.  Without one the store still draws, the first eye's
+    // view in both halves.
+    If (VertName <> '') and assigned(GP.Renderer) and assigned(GP.Renderer.Linker) and
+       GP.Renderer.Linker.StereoActive and
+       (vgFindShaderFile(VertName + 'Stereo_vert.spv') <> '') then
+      VertName := VertName + 'Stereo';
     CustomAssert(GP.BuildShaderNames(VertName, fShaderBaseGeomName, FragName),  'Shader file names not assigned', GP);
 
     GP.UseShaders         := fUseShaders;        // new property, not hardcoded [PS_VERTEX, PS_FRAGMENT]
@@ -3947,6 +3962,10 @@ Procedure TvgScene.PrepareFrameGlobalData(aTarget : IvgGlobalDataTarget; aFrameI
 var
   Cam       : TvgCamera;
   Aspect    : Single;
+  Stereo    : IvgStereoDataTarget;
+  Pair      : array[TvgEye] of TpvMatrix4x4D;
+  Eyes      : array[TvgEye] of TvgEyeView;
+  Planes    : TvgFrustrumPlanes;
   GPULights : TArray<TvgLightGPUData>;
   I         : Integer;
   LodView   : TvgLodView;
@@ -3973,14 +3992,42 @@ begin
   // The vertices are relative to WorldOrigin, so the matrix is too: it maps
   // local coordinates to clip space, with the origin added in double here
   // on the CPU.  The GPU never sees a survey-sized number.
-  aTarget.SetViewProjectMatrix(aFrameIndex,  Cam.GetViewProjectionMatrixForAspect(Aspect, fWorldOrigin));
+  //
+  // A stereo window gets one per eye, and a cull volume holding both.  The
+  // level-of-detail view below stays the camera's own, midway between the
+  // eyes, so both see the same levels.
+  if Supports(aTarget, IvgStereoDataTarget, Stereo) and Stereo.DrawsStereo and
+     Assigned(fStereoViewSource) and fStereoViewSource.StereoActive then
+  begin
+    fStereoViewSource.GetEyeViews(Aspect, fWorldOrigin, Eyes[eyLeft], Eyes[eyRight]);
+    Pair[eyLeft]  := Eyes[eyLeft].ViewProjection;
+    Pair[eyRight] := Eyes[eyRight].ViewProjection;
+    Planes        := fStereoViewSource.GetStereoCullVolume(Aspect, fWorldOrigin);
+  end
+  else if Assigned(Stereo) and Stereo.DrawsStereo and Cam.Stereo.Enabled then
+  begin
+    Pair[eyLeft]  := Cam.GetEyeViewProjectionMatrixForAspect(eyLeft,  Aspect, fWorldOrigin);
+    Pair[eyRight] := Cam.GetEyeViewProjectionMatrixForAspect(eyRight, Aspect, fWorldOrigin);
+    Planes        := Cam.GetStereoFrustumPlanesForAspect(Aspect, fWorldOrigin);
+  end
+  else
+    Stereo := nil;    // one view
+
+  if not Assigned(Stereo) then
+    aTarget.SetViewProjectMatrix(aFrameIndex,  Cam.GetViewProjectionMatrixForAspect(Aspect, fWorldOrigin))
+  else if Cam.Stereo.SwapEyes then
+    Stereo.SetStereoViewProjectMatrices(aFrameIndex, Pair[eyRight], Pair[eyLeft])
+  else
+    Stereo.SetStereoViewProjectMatrices(aFrameIndex, Pair[eyLeft], Pair[eyRight]);
 
   // Cull volume for this renderer, from the SAME aspect the VP above uses.
   // Building it from any other aspect - the camera's own stored FAspectRatio,
   // say - would cull geometry that this renderer is about to draw on screen.
   // Same origin too: the planes come out in local coordinates, which is the
   // space the data stores build their float32 bounds in.
-  aTarget.SetFrustumPlanes( Cam.GetFrustumPlanesForAspect(Aspect, fWorldOrigin) );
+  if not Assigned(Stereo) then
+    Planes := Cam.GetFrustumPlanesForAspect(Aspect, fWorldOrigin);
+  aTarget.SetFrustumPlanes(Planes);
 
   // Level-of-detail view: the same camera, local like the planes.  The
   // projection's Y scale - the aspect never changes it - per half viewport
@@ -5227,6 +5274,10 @@ end;
 function TvgToolManager.GetViewportAspectRatio: Double;
   Var W, H : Integer;
 begin
+  If Assigned(fRenderer) and Assigned(fRenderer.Linker) and
+     fRenderer.Linker.StereoActive then
+    Result := fRenderer.GetViewportAspect     // one eye's, not the window's
+  else
   If GetViewportSize(W, H) and (H > 0) then
     Result := W / H
   else
@@ -6271,11 +6322,13 @@ begin
   else
     DA.FrameCount := MaxFramesInFlight;
 
-  // AddMatrix fills every frame slot with the identity.
+  // AddMatrix fills every frame slot with the identity.  Always two - one per
+  // eye of a stereo pair - so nothing has to be rebuilt when stereo is
+  // switched.  Mono shaders declare one matrix and read the first.
   if DA is TvgDescriptorArray_UBO_4x4MatrixD then
-    TvgDescriptorArray_UBO_4x4MatrixD(DA).AddMatrix
+    TvgDescriptorArray_UBO_4x4MatrixD(DA).AddMatrix(2)
   else if DA is TvgDescriptorArray_UBO_4x4MatrixS then
-    TvgDescriptorArray_UBO_4x4MatrixS(DA).AddMatrix;
+    TvgDescriptorArray_UBO_4x4MatrixS(DA).AddMatrix(2);
 
   DA.SetUploadFlags;
 end;
@@ -6365,6 +6418,19 @@ begin
 end;
 
 procedure TvgRenderEngine.SetViewProjectMatrix(aFrameIndex: TvkUint32; const aMat: TpvMatrix4x4D);
+begin
+  // Both eyes: a stereo window without a stereo view this frame (no parallax,
+  // or a camera with Stereo.Enabled False) shows the same image twice.
+  WriteViewProjections(aFrameIndex, aMat, aMat);
+end;
+
+procedure TvgRenderEngine.SetStereoViewProjectMatrices(aFrameIndex: TvkUint32;
+  const aFirst, aSecond: TpvMatrix4x4D);
+begin
+  WriteViewProjections(aFrameIndex, aFirst, aSecond);
+end;
+
+procedure TvgRenderEngine.WriteViewProjections(aFrameIndex: TvkUint32; const aFirst, aSecond: TpvMatrix4x4D);
 var
   DI   : TvgDescriptorItem;
 begin
@@ -6379,9 +6445,15 @@ begin
   // Whichever precision ValidateViewProjectionDescriptor chose.  The mat4
   // path narrows here and nowhere earlier.
   if DI.Descriptor is TvgDescriptorArray_UBO_4x4MatrixD then
-    TvgDescriptorArray_UBO_4x4MatrixD(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 0, aMat)
+  begin
+    TvgDescriptorArray_UBO_4x4MatrixD(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 0, aFirst);
+    TvgDescriptorArray_UBO_4x4MatrixD(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 1, aSecond);
+  end
   else if DI.Descriptor is TvgDescriptorArray_UBO_4x4MatrixS then
-    TvgDescriptorArray_UBO_4x4MatrixS(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 0, aMat)
+  begin
+    TvgDescriptorArray_UBO_4x4MatrixS(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 0, aFirst);
+    TvgDescriptorArray_UBO_4x4MatrixS(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 1, aSecond);
+  end
   else
     exit;
 
