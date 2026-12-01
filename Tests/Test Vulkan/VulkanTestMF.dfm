@@ -386,7 +386,10 @@ object TestVulkan: TTestVulkan
         'Off'
         'Side by side'
         'SBS half'
-        'Top/bottom')
+        'Top/bottom'
+        'Red/cyan'
+        'Headset v1'
+        'Headset v2')
     end
     object StereoDepthEd: TEdit
       Left = 164

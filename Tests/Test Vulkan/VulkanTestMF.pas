@@ -28,6 +28,7 @@ uses
   Vulkan_Loader_OBJ,
   Vulkan_SkyBox,
   Vulkan_FirstPerson,
+  Vulkan_StereoViewer,
   VulkanTestDM;
 
 type
@@ -1019,7 +1020,14 @@ begin
     1 : fLinker.StereoLayout := slSideBySideFull;
     2 : fLinker.StereoLayout := slSideBySideHalf;
     3 : fLinker.StereoLayout := slTopBottom;
+    4 : fLinker.StereoLayout := slAnaglyph;
+    5 : fLinker.ViewerProfile.Preset := vpCardboardV1;
+    6 : fLinker.ViewerProfile.Preset := vpCardboardV2;
   end;
+  If StereoCB.ItemIndex in [5, 6] then
+    fLinker.StereoDisplay := sdHeadsetViewer
+  else
+    fLinker.StereoDisplay := sdPlain;
   fLinker.Stereo := StereoCB.ItemIndex > 0;
 
   If fLinker.Active then

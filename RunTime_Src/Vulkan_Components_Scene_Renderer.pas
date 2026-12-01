@@ -41,6 +41,7 @@ uses
   Vulkan_Components_Descriptors,
   Vulkan_Components_DataStore,
   Vulkan_Components_Camera,
+  Vulkan_StereoViewer,
   Vulkan_Components_Light,
   Vulkan_WorldAxes,
   Vulkan_Components_PointerValidation,
@@ -776,6 +777,12 @@ type
      held while assigned. }
    Property StereoViewSource : IvgStereoViewSource read fStereoViewSource write fStereoViewSource;
 
+   { The two views aTarget draws, layer 0's first, local to WorldOrigin, and
+     the cull volume holding both.  False when it draws one view: not a stereo
+     target, no camera, or a camera with Stereo.Enabled False. }
+   Function GetStereoViews(const aTarget: IvgGlobalDataTarget; out aFirst, aSecond: TvgEyeView;
+                           out aPlanes: TvgFrustrumPlanes): Boolean;
+
    { Takes ownership of aExtension (see TvgSceneExtension); nil or one
      already here is ignored.  FindExtension: the first of class aClass (or
      a descendant), nil for none.  Main thread. }
@@ -904,7 +911,10 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
 
  Public
 
+    { The object drawn at a window position, from the picking target; the
+      second at a position in one view's viewport (TvgLinker.WindowToView). }
     Function GetObjectAtLocation(aFrameIndex : TvkUint32; Shift: TShiftState; X, Y: Integer):TvgObject;  Virtual;
+    Function GetObjectInView(aFrameIndex : TvkUint32; Shift: TShiftState; aView: Integer; X, Y: Double):TvgObject;
 
     function GetHUDCamera: TvgCamera; Override;
 
@@ -1132,6 +1142,8 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     function  ProjectionPrims(aProj: TvgObjectProjection; aObject: TvgObject): Integer;
     procedure ClearProjections;
     function  MakeProjector(out aP: TvgScreenProjector): Boolean;
+    // The view the mouse is in, when the window draws two (see fInputView).
+    function  GetInputEye(out aEye: TvgEyeView): Boolean;
 
     function  GetSelectionCount: Integer;
     function  GetSelection(Index: Integer): TvgObject;
@@ -2930,6 +2942,12 @@ begin
        GP.Renderer.Linker.StereoActive and
        (vgFindShaderFile(VertName + 'Stereo_vert.spv') <> '') then
       VertName := VertName + 'Stereo';
+    // And a fragment shader that picks has to keep the eyes apart: without
+    // its variant both write over the first eye's part of the target.
+    If (FragName <> '') and assigned(GP.Renderer) and assigned(GP.Renderer.Linker) and
+       GP.Renderer.Linker.StereoActive and GP.SelectON and
+       (vgFindShaderFile(FragName + 'Stereo_frag.spv') <> '') then
+      FragName := FragName + 'Stereo';
     CustomAssert(GP.BuildShaderNames(VertName, fShaderBaseGeomName, FragName),  'Shader file names not assigned', GP);
 
     GP.UseShaders         := fUseShaders;        // new property, not hardcoded [PS_VERTEX, PS_FRAGMENT]
@@ -3957,15 +3975,87 @@ begin
 
 end;
 
+function TvgScene.GetStereoViews(const aTarget: IvgGlobalDataTarget; out aFirst, aSecond: TvgEyeView;
+  out aPlanes: TvgFrustrumPlanes): Boolean;
+var
+  Cam    : TvgCamera;
+  Stereo : IvgStereoDataTarget;
+  Aspect : Double;
+  T1, T2 : TvgEyeTangents;
+  E1, E2 : TvgEye;
+begin
+  Result := False;
+  if not Supports(aTarget, IvgStereoDataTarget, Stereo) or not Stereo.DrawsStereo then Exit;
+  if not Assigned(fCameras) then Exit;
+  Cam := fCameras.GetActiveCamera;
+  if not Assigned(Cam) then Exit;
+
+  Aspect := aTarget.GetViewportAspect;
+  // Layer 0 is always the first half of the window; SwapEyes puts the other
+  // eye in it.
+  E1 := eyLeft;
+  E2 := eyRight;
+  if Cam.Stereo.SwapEyes then
+  begin
+    E1 := eyRight;
+    E2 := eyLeft;
+  end;
+
+  if Assigned(fStereoViewSource) and fStereoViewSource.StereoActive then
+  begin
+    if Cam.Stereo.SwapEyes then
+      fStereoViewSource.GetEyeViews(Aspect, fWorldOrigin, aSecond, aFirst)
+    else
+      fStereoViewSource.GetEyeViews(Aspect, fWorldOrigin, aFirst, aSecond);
+    aPlanes := fStereoViewSource.GetStereoCullVolume(Aspect, fWorldOrigin);
+    Exit(True);
+  end;
+
+  // Behind lenses even a flat view has to be drawn for them.
+  if Stereo.GetLensTangents(T1, T2) then
+  begin
+    aFirst.Proj  := Cam.GetEyeProjectionMatrixForTangents(T1);
+    aSecond.Proj := Cam.GetEyeProjectionMatrixForTangents(T2);
+    if Cam.Stereo.Enabled then
+    begin
+      aFirst.View  := Cam.GetEyeViewMatrixForOrigin(E1, fWorldOrigin);
+      aSecond.View := Cam.GetEyeViewMatrixForOrigin(E2, fWorldOrigin);
+      aFirst.Eye   := Cam.EyePosition(E1);
+      aSecond.Eye  := Cam.EyePosition(E2);
+    end
+    else
+    begin
+      aFirst.View  := Cam.GetViewMatrixForOrigin(fWorldOrigin);
+      aSecond.View := aFirst.View;
+      aFirst.Eye   := Cam.Position;
+      aSecond.Eye  := Cam.Position;
+    end;
+    aPlanes := Cam.GetStereoFrustumPlanesForTangents(T1, T2, fWorldOrigin);
+    Exit(True);
+  end;
+
+  if not Cam.Stereo.Enabled then Exit;
+  aFirst.View  := Cam.GetEyeViewMatrixForOrigin(E1, fWorldOrigin);
+  aFirst.Proj  := Cam.GetEyeProjectionMatrixForAspect(E1, Aspect);
+  aFirst.Eye   := Cam.EyePosition(E1);
+  aSecond.View := Cam.GetEyeViewMatrixForOrigin(E2, fWorldOrigin);
+  aSecond.Proj := Cam.GetEyeProjectionMatrixForAspect(E2, Aspect);
+  aSecond.Eye  := Cam.EyePosition(E2);
+  aPlanes := Cam.GetStereoFrustumPlanesForAspect(Aspect, fWorldOrigin);
+  Result  := True;
+end;
+
 Procedure TvgScene.PrepareFrameGlobalData(aTarget : IvgGlobalDataTarget; aFrameIndex : TvkUint32);
 
 var
   Cam       : TvgCamera;
   Aspect    : Single;
-  Stereo    : IvgStereoDataTarget;
-  Pair      : array[TvgEye] of TpvMatrix4x4D;
-  Eyes      : array[TvgEye] of TvgEyeView;
+  First     : TvgEyeView;
+  Second    : TvgEyeView;
   Planes    : TvgFrustrumPlanes;
+  Lens1     : TvgEyeTangents;
+  Lens2     : TvgEyeTangents;
+  Stereo    : IvgStereoDataTarget;
   GPULights : TArray<TvgLightGPUData>;
   I         : Integer;
   LodView   : TvgLodView;
@@ -3996,37 +4086,20 @@ begin
   // A stereo window gets one per eye, and a cull volume holding both.  The
   // level-of-detail view below stays the camera's own, midway between the
   // eyes, so both see the same levels.
-  if Supports(aTarget, IvgStereoDataTarget, Stereo) and Stereo.DrawsStereo and
-     Assigned(fStereoViewSource) and fStereoViewSource.StereoActive then
-  begin
-    fStereoViewSource.GetEyeViews(Aspect, fWorldOrigin, Eyes[eyLeft], Eyes[eyRight]);
-    Pair[eyLeft]  := Eyes[eyLeft].ViewProjection;
-    Pair[eyRight] := Eyes[eyRight].ViewProjection;
-    Planes        := fStereoViewSource.GetStereoCullVolume(Aspect, fWorldOrigin);
-  end
-  else if Assigned(Stereo) and Stereo.DrawsStereo and Cam.Stereo.Enabled then
-  begin
-    Pair[eyLeft]  := Cam.GetEyeViewProjectionMatrixForAspect(eyLeft,  Aspect, fWorldOrigin);
-    Pair[eyRight] := Cam.GetEyeViewProjectionMatrixForAspect(eyRight, Aspect, fWorldOrigin);
-    Planes        := Cam.GetStereoFrustumPlanesForAspect(Aspect, fWorldOrigin);
-  end
+  if GetStereoViews(aTarget, First, Second, Planes) then
+    (aTarget as IvgStereoDataTarget).SetStereoViewProjectMatrices(aFrameIndex,
+      First.ViewProjection, Second.ViewProjection)
   else
-    Stereo := nil;    // one view
-
-  if not Assigned(Stereo) then
-    aTarget.SetViewProjectMatrix(aFrameIndex,  Cam.GetViewProjectionMatrixForAspect(Aspect, fWorldOrigin))
-  else if Cam.Stereo.SwapEyes then
-    Stereo.SetStereoViewProjectMatrices(aFrameIndex, Pair[eyRight], Pair[eyLeft])
-  else
-    Stereo.SetStereoViewProjectMatrices(aFrameIndex, Pair[eyLeft], Pair[eyRight]);
+  begin
+    aTarget.SetViewProjectMatrix(aFrameIndex,  Cam.GetViewProjectionMatrixForAspect(Aspect, fWorldOrigin));
+    Planes := Cam.GetFrustumPlanesForAspect(Aspect, fWorldOrigin);
+  end;
 
   // Cull volume for this renderer, from the SAME aspect the VP above uses.
   // Building it from any other aspect - the camera's own stored FAspectRatio,
   // say - would cull geometry that this renderer is about to draw on screen.
   // Same origin too: the planes come out in local coordinates, which is the
   // space the data stores build their float32 bounds in.
-  if not Assigned(Stereo) then
-    Planes := Cam.GetFrustumPlanesForAspect(Aspect, fWorldOrigin);
   aTarget.SetFrustumPlanes(Planes);
 
   // Level-of-detail view: the same camera, local like the planes.  The
@@ -4044,6 +4117,10 @@ begin
   end
   else
     LodView.PixelScale := 1 / Tan(DegToRad(Cam.FieldOfView) / 2);
+  // Lenses set the field of view instead.
+  if not LodView.Ortho and Supports(aTarget, IvgStereoDataTarget, Stereo) and
+     Stereo.GetLensTangents(Lens1, Lens2) and (Lens1.Height > 0) then
+    LodView.PixelScale := 2 / Lens1.Height;
   aTarget.SetLodView(LodView);
 
   // Lights are already world-space (see TvgLight); narrowed to GPU layout
@@ -4833,6 +4910,7 @@ function TvgToolManager.MakeProjector(out aP: TvgScreenProjector): Boolean;
 var
   Cam  : TvgCamera;
   W, H : Integer;
+  Eye  : TvgEyeView;
 begin
   Result := False;
   aP.W := 0; aP.H := 0;
@@ -4841,12 +4919,39 @@ begin
   if not Assigned(Cam) then Exit;
   if not GetViewportSize(W, H) or (W <= 0) or (H <= 0) then Exit;
 
-  aP.W      := W;
-  aP.H      := H;
-  aP.VP     := Cam.GetViewProjectionMatrixForAspect(W / H, fScene.WorldOrigin);
-  aP.Fwd    := Cam.ForwardVector.Normalize;
-  aP.DepthC := aP.Fwd.Dot(fScene.WorldOrigin - Cam.Position);
+  aP.W := W;
+  aP.H := H;
+  if GetInputEye(Eye) then
+  begin
+    aP.VP     := Eye.ViewProjection;
+    // The view's own axis and eye: its third row is minus the direction.
+    aP.Fwd    := TpvVector3D.Create(-Eye.View.RawComponents[0, 2], -Eye.View.RawComponents[1, 2],
+                                    -Eye.View.RawComponents[2, 2]).Normalize;
+    aP.DepthC := -Eye.View.RawComponents[3, 2];
+  end
+  else
+  begin
+    aP.VP     := Cam.GetViewProjectionMatrixForAspect(W / H, fScene.WorldOrigin);
+    aP.Fwd    := Cam.ForwardVector.Normalize;
+    aP.DepthC := aP.Fwd.Dot(fScene.WorldOrigin - Cam.Position);
+  end;
   Result := True;
+end;
+
+function TvgToolManager.GetInputEye(out aEye: TvgEyeView): Boolean;
+var
+  A, B   : TvgEyeView;
+  Planes : TvgFrustrumPlanes;
+  Target : IvgGlobalDataTarget;
+begin
+  Result := Assigned(fScene) and Assigned(fRenderer) and Assigned(fLinker) and fLinker.StereoActive and
+            Supports(fRenderer, IvgGlobalDataTarget, Target) and
+            fScene.GetStereoViews(Target, A, B, Planes);
+  if not Result then Exit;
+  if fInputView = 0 then
+    aEye := A
+  else
+    aEye := B;
 end;
 
 function TvgToolManager.WorldToScreen(const aWorld: TpvVector3D; out aX, aY: Double): Boolean;
@@ -5394,6 +5499,7 @@ function TvgToolManager.ScreenRayHitsPlane(aX, aY: Integer;
     Cam   : TvgCamera;
     Ray   : TpvVector3D;
     Orig  : TpvVector3D;
+    Eye   : TvgEyeView;
     W, H  : Integer;
     Denom : Double;
     T     : Double;
@@ -5409,7 +5515,13 @@ begin
 
   // The ray's own origin, not Cam.Position: for an orthographic camera every
   // pixel's ray starts somewhere different.
-  Ray := Cam.ScreenToWorldRay(aX, aY, W, H, Orig);
+  if GetInputEye(Eye) then
+  begin
+    Eye.Ray(aX / W, aY / H, Orig, Ray);
+    Orig := Orig + fScene.WorldOrigin;
+  end
+  else
+    Ray := Cam.ScreenToWorldRay(aX, aY, W, H, Orig);
 
   // Ray�plane intersection:  t = dot(planePoint - rayOrigin, planeNormal)
   //                              / dot(ray, planeNormal)
@@ -5548,7 +5660,10 @@ begin
   If (X < 0) or (Y < 0) or (X >= W) or (Y >= H) then exit;
 
   // Query the object-ID storage image at this pixel
-  Obj := fRenderer.GetObjectAtLocation(aFrameIndex, Shift, X, Y);
+  if fLinker.StereoActive then
+    Obj := fRenderer.GetObjectInView(aFrameIndex, Shift, fInputView, X, Y)
+  else
+    Obj := fRenderer.GetObjectAtLocation(aFrameIndex, Shift, X, Y);
 
   If Assigned(Obj) then
   Begin
@@ -6106,10 +6221,44 @@ end;
 
 function TvgRenderEngine.GetObjectAtLocation(aFrameIndex: TvkUint32; Shift: TShiftState; X, Y: Integer): TvgObject;
 var
+  View   : Integer;
+  PX, PY : Double;
+begin
+  View := 0;
+  PX   := X;
+  PY   := Y;
+  if Assigned(fLinker) then
+  begin
+    View := fLinker.ViewAt(X, Y);
+    fLinker.WindowToView(View, X, Y, PX, PY);
+  end;
+  Result := GetObjectInView(aFrameIndex, Shift, View, PX, PY);
+end;
+
+function TvgRenderEngine.GetObjectInView(aFrameIndex: TvkUint32; Shift: TShiftState; aView: Integer;
+                                         X, Y: Double): TvgObject;
+var
   Candidate: TObject;
   SampleX, SampleY: Integer;
       ObjectAddress: UInt64;
 
+
+  // The picking target's pixel: the middle of the window pixel's share of the
+  // view's image, and the views one under the other.
+  Function FindSample : Boolean;
+    Var W, H : Integer;
+  Begin
+    SampleX := 0;
+    SampleY := 0;
+    Result  := Assigned(fLinker);
+    If not Result then exit;
+    fLinker.GetViewportSize(W, H);
+    Result := (W > 0) and (H > 0) and (X >= 0) and (Y >= 0) and (X < W) and (Y < H);
+    If not Result then exit;
+    SampleX := Min(Trunc((X + 0.5) * fLinker.RenderWidth / W),  Integer(fLinker.RenderWidth) - 1);
+    SampleY := Min(Trunc((Y + 0.5) * fLinker.RenderHeight / H), Integer(fLinker.RenderHeight) - 1) +
+               aView * Integer(fLinker.RenderHeight);
+  End;
 
   Procedure HandleImageLookup;
   Var
@@ -6119,15 +6268,7 @@ var
   Begin
        CustomAssert(Assigned(fObjectIDImage), 'Object Select image NOT created', self);
 
-       if Assigned(fLinker) and (fLinker.RenderTarget = RT_FRAME) then
-       begin
-         SampleX := (X * Integer(fLinker.FrameResolution)) + (Integer(fLinker.FrameResolution) div 2);
-         SampleY := (Y * Integer(fLinker.FrameResolution)) + (Integer(fLinker.FrameResolution) div 2);
-       end else
-       Begin
-         SampleX := X;
-         SampleY := Y ;
-       End;
+       If not FindSample then exit;
 
        DD := fObjectIDImage.StorageImageData[0];    //MUST be zero
        if not Assigned(DD) or
@@ -6146,15 +6287,7 @@ var
   Begin
        CustomAssert(Assigned(fObjectIDBuffer), 'Object Select BUFFER NOT created', self);
 
-       if Assigned(fLinker) and (fLinker.RenderTarget = RT_FRAME) then
-       begin
-         SampleX := (X * Integer(fLinker.FrameResolution)) + (Integer(fLinker.FrameResolution) div 2);
-         SampleY := (Y * Integer(fLinker.FrameResolution)) + (Integer(fLinker.FrameResolution) div 2);
-       end else
-       Begin
-         SampleX := X;
-         SampleY := Y ;
-       End;
+       If not FindSample then exit;
 
        DD := TvgDescriptorData_SB_2UI(fObjectIDBuffer.SB_Descriptor[0]);    //MUST be zero
        if Assigned(DD) and

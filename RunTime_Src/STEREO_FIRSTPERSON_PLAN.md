@@ -15,11 +15,41 @@ for the triangulation's local coordinates and `CreateForScene`).
 (`TvgCamera.Stereo`), `TvgEye`, `EyePosition`,
 `GetEyeViewMatrixForOrigin`, `GetEyeProjectionMatrixForAspect`,
 `GetEyeViewProjectionMatrixForAspect`, `GetStereoFrustumPlanesForAspect`, and
-the stereo tests in `CameraTest`. **S1–S4 implemented** on branch
-`feature/stereo-s1-s4`: `TvgLinker.Stereo` / `StereoLayout` (side by side
+the stereo tests in `CameraTest`. **S1–S4 on main** (PR #53): `TvgLinker.Stereo` / `StereoLayout` (side by side
 full, side by side half, top/bottom), `TvgScene.StereoViewSource`, multiview
 on both render paths, stereo shader variants, the composite and the HUD per
-half, `StereoTest`, and a Stereo list in the sample. The rest is still plan.
+half, `StereoTest`, and a Stereo list in the sample. **S5–S8 implemented** on
+branch `feature/stereo-s5-s8`, with the PRO changes on PRO branch
+`feature/stereo`. What remains: a real phone (an Android window, and head
+pose from its gyroscope in PRO) and PRO's OpenXR.
+
+*S5–S8 as built:*
+- **Input (S5):** `TvgBaseToolManager` turns each mouse position into the view
+  under it (`TvgLinker.ViewAt` / `WindowToView`) before anything else sees it,
+  and `GetViewportSize` is that view's. So tools, picking and rays work in one
+  view and need not know there are two; PRO's edit tools needed no change. A
+  drag stays in the view it began in. Rays and projections come from that
+  view's own matrices (`TvgScene.GetStereoViews`), a view source's included.
+- **GPU picking:** the target holds every view's image, one under the other
+  (`PickWidth` x `PickHeight`), whatever the layout. The screen-size push
+  constant is now one view's image, which also corrects storage-buffer picking
+  with a `FrameResolution` above 1.
+- **Headset (S6–S7):** `TvgLinker.StereoDisplay` and `ViewerProfile`
+  (`Vulkan_StereoViewer`: Cardboard v1 and v2 presets). The eye's field of view
+  is what the lens shows of the window. Differences from A9: the physical
+  screen is `ScreenWidth` (0.122 m, a phone) rather than read from the DPI, so
+  a desktop window shows what a phone would; and eye separation stays the
+  camera's, in scene units, since a lens distance in metres means nothing in
+  other units.
+- The composite (`Vulkan_StereoComposite`) is a render pass of its own, so it
+  is the same for both render paths. Without its shaders the window falls back
+  to plain side by side, with a message.
+- The headset's HUD is drawn into the eye images, centred, because a lens does
+  not show the corners; so with it on an unchanged scene is drawn again rather
+  than reused.
+- **Anaglyph (S8)** is a layout, `slAnaglyph`: red is the left eye's
+  brightness, not its red, so a blue or green object does not vanish from it.
+  The mouse works in the left eye's view.
 
 *S1–S4 as built:*
 - **The switch is `TvgLinker.Stereo`** and can be changed while running: it
@@ -40,12 +70,8 @@ half, `StereoTest`, and a Stereo list in the sample. The rest is still plan.
   paths; the second eye is black, with no validation message. On Intel, with
   MSAA, the renderer resolves layer 1 itself
   (`TvgLinker.ResolvesStereoItself`). NVIDIA does it correctly.
-- **Not done yet:** picking, edit tools and mouse rays still treat the window
-  as one view (S5). Stores whose vertex shader has no `Stereo` variant - the
-  edit layers here, and PRO's generated, glTF and particle shaders - show the
-  first eye's view in both halves, so they sit at the wrong depth. PRO's
-  comm-thread renderer sizes its classic render pass from the swapchain and
-  needs `RenderWidth` / `RenderHeight` before it can draw stereo.
+- A store whose vertex shader has no `Stereo` variant shows the first eye's
+  view in both halves, so it sits at the wrong depth.
 
 *S0 as built, where it differs from A2:* the stereo cull volume is **not** "left
 plane from the left eye, right plane from the right eye". The two eyes' left

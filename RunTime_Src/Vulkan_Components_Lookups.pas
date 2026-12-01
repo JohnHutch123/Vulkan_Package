@@ -947,12 +947,16 @@ Type
                             into its half; the display stretches it back: 3D
                             TVs and projectors.
          slTopBottom      - the same, squeezed into the top (left eye) and
-                            bottom halves. }
+                            bottom halves.
+         slAnaglyph       - both eyes over the whole window, for red/cyan
+                            glasses: the left eye's brightness in red, the
+                            right eye's green and blue. }
      TvgStereoLayout =
      (
       slSideBySideFull,
       slSideBySideHalf,
-      slTopBottom
+      slTopBottom,
+      slAnaglyph
      );
 
      TvgImageLayout=
