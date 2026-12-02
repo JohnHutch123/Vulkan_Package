@@ -66,16 +66,31 @@ Each prebuilt shader is a single `.vert` / `.frag` source whose variants are
 | vertex | - | `<Name>_vert.spv` | float view-projection |
 | vertex | `VG_DOUBLE` | `<Name>Double_vert.spv` | the renderer's `ShaderUseDouble` |
 | vertex | `VG_INSTANCED` | `<Name>Inst_vert.spv`, `<Name>InstDouble_vert.spv` | the store's instances carry `idtMatrix` (`call :VertInst`) |
+| vertex | `VG_STEREO` | `<any of the above>Stereo_vert.spv` | the window draws a stereo pair (`TvgLinker.Stereo`): both eyes' view-projections, picked by `gl_ViewIndex` |
 | fragment | - | `<Name>_frag.spv` | the pipeline is not selectable |
 | fragment | `VG_PICK` | `<Name>Pick_frag.spv` | `SelectMode = smStorageBuffer` (object IDs to the storage buffer, screen size push constant at offset 0) |
 | fragment | `VG_PICK_IMAGE` | `<Name>PickImage_frag.spv` | `SelectMode = smImageBuffer` (object IDs to the `rg32ui` image) |
+| fragment | either, `VG_STEREO` | `<Name>PickStereo_frag.spv`, `<Name>PickImageStereo_frag.spv` | picking in a stereo window: the second eye's part of the target is under the first's |
 
 A store picks the variant itself when `TvgObjectStore.PrebuiltShaderVariants`
 is True: `BaseVertName` / `BaseFragName` are the `<Name>`, and the pipeline
 gets the suffix matching its renderer. With it False (the default) the names
 are used as they are - for shaders generated for one pipeline.
 
-To add a shader, write its source with the same three switches and add one
+The `Stereo` suffix is the exception: any store's vertex shader gets it, when
+the window is in stereo and the file exists (and a picking fragment shader
+likewise). Without the file the store still draws, the first eye's view in
+both halves, and picks in the first half only.
+
+`EditLinesStereo_vert` and `EditPreviewStereo_vert` have no GLSL source, as
+their mono originals have none: they are the originals with the matrix made an
+array indexed by `gl_ViewIndex`. `TvgShaderBuilder` (PRO) writes both kinds.
+
+`StereoComposite.vert` with `StereoDistort.frag` or `StereoAnaglyph.frag` puts
+the eyes together in the window (`Vulkan_StereoComposite`), for headset lenses
+and red/cyan glasses. They are not store shaders.
+
+To add a shader, write its source with the same switches and add one
 line per stage to the bat:
 
 ```

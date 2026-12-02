@@ -1,7 +1,13 @@
 # PasVulkan dependency
 
 This package is built on [PasVulkan](https://github.com/BeRo1985/pasvulkan), checked out next to this repo
-as a folder named `Vulkan` beside this repo (for example `D:\Vulkan` next to `D:\Vulkan_Package`). The `.dproj` search paths and `VulkanPkgR290`'s `contains` list use relative paths to it (`..\..\Vulkan\...`), so any drive or parent folder works.
+as `D:\Vulkan` by default. The `.dproj` search paths use `$(PASVULKAN_DIR)` from `Dependencies.props`.
+
+**To get it, run `SetupDependencies.bat`.** It clones PasVulkan at the pinned commit with the five
+externals the packages compile, and applies the patches. It also checks for the Vulkan SDK and
+installs it if needed. The pin lives in `dependencies.json`; see
+[Tools/Deps/README.md](Tools/Deps/README.md). The history below explains how the pin and the
+patches came about.
 
 ## Version
 
@@ -59,6 +65,10 @@ The runtime units use only six PasVulkan units directly: `Vulkan`, `PasVulkan.Ty
    another unit. Find out why before adding it to `contains`: fix 3 was found this way.
    The one expected exception is `PasVulkan.Android` on Android64, which `PasVulkan.Framework` uses only there.
 3. Restore the project `.res` files the builds rewrite (`git checkout -- "Delphi */*.res"`).
+4. Run `Tools\VulkanEnumCheck` against the new `Vulkan.pas`. It lists Vulkan enum values that the short
+   published types in `Vulkan_Components_Lookups.pas` (`TvgBorderColor`, `TvgFormat`, ...) do not have yet,
+   and `VK_` names the unit uses that are gone. `-update` adds the new values to the types and to their
+   `GetVK`/`GetVG` functions. See [Tools/VulkanEnumCheck/README.md](Tools/VulkanEnumCheck/README.md).
 
 ## Android64
 

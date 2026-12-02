@@ -4,12 +4,21 @@
 // direction go to OBJ.frag for its SHADING modes; the tangent frame is
 // retained for normal maps, not used yet.
 // Variants (Shader Compile.bat): -DVG_DOUBLE for a double view-projection;
-// -DVG_INSTANCED for a store whose instances also carry idtMatrix (OBJInst*).
+// -DVG_INSTANCED for a store whose instances also carry idtMatrix (OBJInst*);
+// -DVG_STEREO for a window drawing a stereo pair (the two eyes' matrices).
 #ifdef VG_DOUBLE
 #extension GL_ARB_gpu_shader_fp64 : require
-layout(set = 0, binding = 0, std140) uniform ViewProjection { dmat4 matrix; } vp;
+#define VG_MAT dmat4
 #else
-layout(set = 0, binding = 0, std140) uniform ViewProjection { mat4 matrix; } vp;
+#define VG_MAT mat4
+#endif
+#ifdef VG_STEREO
+#extension GL_EXT_multiview : require
+layout(set = 0, binding = 0, std140) uniform ViewProjection { VG_MAT matrix[2]; } vp;
+#define VG_VP vp.matrix[gl_ViewIndex]
+#else
+layout(set = 0, binding = 0, std140) uniform ViewProjection { VG_MAT matrix; } vp;
+#define VG_VP vp.matrix
 #endif
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec4 inColor;
@@ -37,9 +46,9 @@ void main() {
     vec4 position = vec4(inPosition, 1.0);
 #endif
 #ifdef VG_DOUBLE
-    gl_Position = vec4(vp.matrix * dvec4(position));
+    gl_Position = vec4(VG_VP * dvec4(position));
 #else
-    gl_Position = vp.matrix * position;
+    gl_Position = VG_VP * position;
 #endif
     gl_PointSize = 1.0;
     color = inColor;
@@ -50,7 +59,7 @@ void main() {
     // Headlight: along the view direction.  A perspective matrix's w row is
     // depth along it; an orthographic one's w row is (0 0 0 1), but its z row
     // is.  The fragment shader lights both sides, so the sign does not matter.
-    mat4 m = mat4(vp.matrix);
+    mat4 m = mat4(VG_VP);
     vec3 view = vec3(m[0][3], m[1][3], m[2][3]);
     if (dot(view, view) < 1e-20) view = vec3(m[0][2], m[1][2], m[2][2]);
 #ifdef VG_INSTANCED

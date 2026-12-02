@@ -41,10 +41,12 @@ uses
   Vulkan_Components_Descriptors,
   Vulkan_Components_DataStore,
   Vulkan_Components_Camera,
+  Vulkan_StereoViewer,
   Vulkan_Components_Light,
   Vulkan_WorldAxes,
   Vulkan_Components_PointerValidation,
-  Vulkan_PixelInfo;
+  Vulkan_PixelInfo,
+  Vulkan_FirstPerson;
 
 const
   // How far from TvgScene.WorldOrigin a vertex can be while float32 still
@@ -53,7 +55,15 @@ const
   // back wrong.  TvgObject.SetVertexWorldPosition asserts it.
   VG_LOCAL_COORD_LIMIT = 16384.0;
 
+  // TvgToolManager.NavigationMode values - declared in Vulkan_FirstPerson,
+  // repeated here (with the type below) so code using this unit needs no other.
+  nmOrbit = Vulkan_FirstPerson.nmOrbit;
+  nmFly   = Vulkan_FirstPerson.nmFly;
+  nmWalk  = Vulkan_FirstPerson.nmWalk;
+
 type
+  TvgNavigationMode = Vulkan_FirstPerson.TvgNavigationMode;
+
   EvgSceneEditException = class(Exception);
 
   // What an edit layer holds - see TvgScene.GetEditStore.
@@ -457,6 +467,10 @@ type
     procedure ObjectGone(aObject: TvgObject); virtual;
     // Every store has gone (ClearScene, so Load_Begin too).
     procedure SceneCleared; virtual;
+    // The scene is ready again after its stores were freed: a load has
+    // finished (Load_End), or ClearScene was called on its own.  Whatever the
+    // extension keeps in the scene can be put back, with AddDataStoreLive.
+    procedure SceneReady; virtual;
     // Every store of this scene is about to be moved into aTarget
     // (vgAppendSceneFile), before any of them leaves: carry over what goes
     // with them.  The objects then leave this scene (ObjectGone).
@@ -506,6 +520,7 @@ type
     fSceneData   : TObjectList<TvgObjectStore>;
     fCameras     : TvgCameraManager;
     fWorldOrigin : TpvVector3D;
+    fStereoViewSource : IvgStereoViewSource;
     fLights      : TList<TvgLight>;
     fExtensions  : TObjectList<TvgSceneExtension>;
 
@@ -530,6 +545,7 @@ type
     fEditPointSize    : Single;
     fEditShaderPrefix : String;
     fDeferLiveActivation : Boolean;
+    fLoadBeginning       : Boolean;   // inside Load_Begin
 
     fPreviewStore     : TvgObjectStore;
     fPreviewObj       : TvgObject;
@@ -548,6 +564,7 @@ type
     // cannot be made now (scene state) or the scene is being destroyed.
     Function EnsurePreview: Boolean;
 
+    Procedure NotifySceneReady;
     Procedure RegisterObject(aObject: TvgObject);
     Procedure UnregisterObject(aObject: TvgObject);
     Procedure RegisterStoreObjects(aDataStore: TvgObjectStore);
@@ -698,6 +715,11 @@ type
 
    Procedure ClearScene; Override;
 
+   // Load_End, and a ClearScene outside a load, end by telling every
+   // extension (TvgSceneExtension.SceneReady).
+   Function  Load_Begin: Boolean; Override;
+   Procedure Load_End; Override;
+
  //virtual abstract from BaseScene
    Procedure ConnectDataToRenderer(aRenderEngine : TvgBaseRenderEngine);Override;
    //Called when connecting a RenderEngine
@@ -749,6 +771,17 @@ type
 
    // See the note above TvgScene.  Refused while the scene holds data.
    Property WorldOrigin : TpvVector3D read fWorldOrigin write SetWorldOrigin;
+
+   { Where a stereo window's two views come from (see TvgLinker.Stereo).  nil,
+     the default: the active camera and its Stereo settings.  Main thread;
+     held while assigned. }
+   Property StereoViewSource : IvgStereoViewSource read fStereoViewSource write fStereoViewSource;
+
+   { The two views aTarget draws, layer 0's first, local to WorldOrigin, and
+     the cull volume holding both.  False when it draws one view: not a stereo
+     target, no camera, or a camera with Stereo.Enabled False. }
+   Function GetStereoViews(const aTarget: IvgGlobalDataTarget; out aFirst, aSecond: TvgEyeView;
+                           out aPlanes: TvgFrustrumPlanes): Boolean;
 
    { Takes ownership of aExtension (see TvgSceneExtension); nil or one
      already here is ignored.  FindExtension: the first of class aClass (or
@@ -870,13 +903,18 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     Procedure ValidateLightsDescriptor;
 
     procedure SetViewProjectMatrix(aFrameIndex : TvkUint32; const aMat  : TpvMatrix4x4D); Override;
+    procedure SetStereoViewProjectMatrices(aFrameIndex : TvkUint32; const aFirst, aSecond : TpvMatrix4x4D); Override;
+    procedure WriteViewProjections(aFrameIndex : TvkUint32; const aFirst, aSecond : TpvMatrix4x4D);
     procedure SetLightData(aFrameIndex : TvkUint32; const aLights : TArray<TvgLightGPUData>); Override;
 
 
 
  Public
 
+    { The object drawn at a window position, from the picking target; the
+      second at a position in one view's viewport (TvgLinker.WindowToView). }
     Function GetObjectAtLocation(aFrameIndex : TvkUint32; Shift: TShiftState; X, Y: Integer):TvgObject;  Virtual;
+    Function GetObjectInView(aFrameIndex : TvkUint32; Shift: TShiftState; aView: Integer; X, Y: Double):TvgObject;
 
     function GetHUDCamera: TvgCamera; Override;
 
@@ -1002,8 +1040,10 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
   //  SceneCleared when the scene's data goes.
   // -----------------------------------------------------------------------
 
-  TvgToolManager = class(TvgBaseToolManager)
+  TvgToolManager = class(TvgBaseToolManager, IvgFirstPersonHost)
   private
+    procedure SetNavigationMode(const Value: TvgNavigationMode);
+    procedure SetFirstPerson(const Value: TvgFirstPersonController);
     procedure SetScene(const Value: TvgScene);
     procedure SetActionMode(const Value: TvgToolActionMode);
     procedure SetOrbitButton(const Value: TvgMouseButton);
@@ -1029,6 +1069,14 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     fDollySensitivity : Single;        // Default: 1.0
 
     fMouseState    : TvgMouseState;
+
+    // First-person navigation (Vulkan_FirstPerson)
+    fNavigationMode : TvgNavigationMode;
+    fFirstPerson    : TvgFirstPersonController;
+    fGround         : IvgGroundProvider;   // set by the application
+    fSceneGround    : IvgGroundProvider;   // built from the scene (AutoGround)
+    fSceneGroundKey : UInt64;              // the scene data it was built from
+    fAutoGround     : Boolean;
 
     // Object editing state
     fSelectedObject   : TvgObject;
@@ -1059,6 +1107,22 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     // code with them - Undo, Redo, DeleteSelection.
     procedure BeginInput; Override;
     procedure EndInput;   Override;
+
+    // IvgFirstPersonHost
+    function  FirstPersonCamera: TvgCamera;
+    function  FirstPersonSceneSize: Double;
+    function  FirstPersonGround: IvgGroundProvider;
+    procedure FirstPersonMoved;
+    // A fingerprint of the stores and objects BuildSceneGround reads.
+    function  SceneGroundKey: UInt64;
+    procedure SetGround(const Value: IvgGroundProvider);
+
+    // Keys and focus for first-person movement; nothing in nmOrbit.
+    function  DoNavigationKey(var Key: Word; Shift: TShiftState; aDown: Boolean): Boolean; Override;
+    procedure DoFocusLost; Override;
+    // A drag in nmFly: the orbit button looks, the dolly button moves.
+    procedure DispatchFlyGesture(Shift: TShiftState; aDeltaX, aDeltaY: Single);
+
     // Ends an input bracket's scene update early - the scene is changing.
     procedure ReleaseInputScene;
 
@@ -1078,6 +1142,8 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     function  ProjectionPrims(aProj: TvgObjectProjection; aObject: TvgObject): Integer;
     procedure ClearProjections;
     function  MakeProjector(out aP: TvgScreenProjector): Boolean;
+    // The view the mouse is in, when the window draws two (see fInputView).
+    function  GetInputEye(out aEye: TvgEyeView): Boolean;
 
     function  GetSelectionCount: Integer;
     function  GetSelection(Index: Integer): TvgObject;
@@ -1218,6 +1284,17 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     // The camera the tool manager works with: the scene's active one.
     property ActiveCamera : TvgCamera read GetActiveCamera;
 
+    { The surface nmWalk follows: a TvgMeshGround of the application's
+      choosing, a Delaunay surface (PRO), anything implementing
+      IvgGroundProvider.  nil (the default) with AutoGround uses the scene's
+      own triangles. }
+    property Ground : IvgGroundProvider read fGround write SetGround;
+
+    { A TvgMeshGround of every visible triangle object in the scene's data
+      stores (those in GetDataBounds), in world coordinates, with the package
+      up axis (vgWorldUp).  nil when there is none. }
+    function  BuildSceneGround: IvgGroundProvider;
+
     // --- Zoom to all data ----------------------------------------------
     // Moves the active camera so every object in the scene is on screen,
     // fitted to this tool manager's current viewport.  Not gestures - call
@@ -1263,6 +1340,24 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     property OrbitButton   : TvgMouseButton     read fOrbitButton  write SetOrbitButton  default vgmbLeft;
     property PanButton     : TvgMouseButton     read fPanButton    write SetPanButton    default vgmbMiddle;
     property DollyButton   : TvgMouseButton     read fDollyButton  write SetDollyButton  default vgmbRight;
+
+    { nmOrbit: the orbit/pan/dolly gestures above.  nmFly: first person -
+      W A S D / arrows move, Q E / Page Up Down go down and up, Shift runs,
+      Ctrl slows; the orbit button drag looks about the eye, the dolly
+      button drag moves forward, the wheel changes speed.  Keys reach the
+      tool manager while the render window has focus (click it).  Switching
+      keeps the camera where it is: orbit then turns about the point the
+      fly view was looking at. }
+    { nmWalk: the same controls on foot - the eye stays FirstPerson.EyeHeight
+      over the ground (see Ground / AutoGround), stairs up to StepHeight are
+      climbed, surfaces steeper than MaxSlope refused; Q E do nothing.
+      Switching to nmWalk drops the eye onto the ground below it. }
+    property NavigationMode : TvgNavigationMode read fNavigationMode write SetNavigationMode default nmOrbit;
+    // Speeds, look and walking settings for nmFly / nmWalk.
+    property FirstPerson    : TvgFirstPersonController read fFirstPerson write SetFirstPerson;
+    { True: with no Ground set, nmWalk walks on every visible triangle in the
+      scene's data (BuildSceneGround), rebuilt when that data changes. }
+    property AutoGround     : Boolean read fAutoGround write fAutoGround default True;
     // Dolly-button drag speed, relative to the distance to the camera target
     // so it feels the same whatever the model size.  At 1.0 (and the default
     // MouseSensitivity) about 175 pixels of drag halves or doubles that
@@ -1317,6 +1412,9 @@ function  vgFindRenderEngine(const aName: string): TvgRenderEngineClass;
 
 
 implementation
+
+uses
+  Vulkan_MeshGround;
 
 var
   gRenderEngines : TList<TvgRenderEngineInfo> = nil;
@@ -2837,6 +2935,19 @@ begin
           smImageBuffer   : FragName := FragName + 'PickImage';
         end;
     End;
+    // A window drawing a stereo pair wants the variant that picks each eye's
+    // view-projection.  Without one the store still draws, the first eye's
+    // view in both halves.
+    If (VertName <> '') and assigned(GP.Renderer) and assigned(GP.Renderer.Linker) and
+       GP.Renderer.Linker.StereoActive and
+       (vgFindShaderFile(VertName + 'Stereo_vert.spv') <> '') then
+      VertName := VertName + 'Stereo';
+    // And a fragment shader that picks has to keep the eyes apart: without
+    // its variant both write over the first eye's part of the target.
+    If (FragName <> '') and assigned(GP.Renderer) and assigned(GP.Renderer.Linker) and
+       GP.Renderer.Linker.StereoActive and GP.SelectON and
+       (vgFindShaderFile(FragName + 'Stereo_frag.spv') <> '') then
+      FragName := FragName + 'Stereo';
     CustomAssert(GP.BuildShaderNames(VertName, fShaderBaseGeomName, FragName),  'Shader file names not assigned', GP);
 
     GP.UseShaders         := fUseShaders;        // new property, not hardcoded [PS_VERTEX, PS_FRAGMENT]
@@ -3182,6 +3293,10 @@ procedure TvgSceneExtension.SceneCleared;
 begin
 end;
 
+procedure TvgSceneExtension.SceneReady;
+begin
+end;
+
 procedure TvgSceneExtension.MoveTo(aTarget: TvgScene);
 begin
 end;
@@ -3397,6 +3512,32 @@ begin
 
 end;
 
+Function TvgScene.Load_Begin: Boolean;
+begin
+  // Its ClearScene is the start of a load: the extensions hear SceneReady
+  // from Load_End instead.
+  fLoadBeginning := True;
+  try
+    Result := inherited;
+  finally
+    fLoadBeginning := False;
+  end;
+end;
+
+procedure TvgScene.Load_End;
+begin
+  inherited;
+  NotifySceneReady;
+end;
+
+Procedure TvgScene.NotifySceneReady;
+  Var I : Integer;
+begin
+  If not assigned(fExtensions) then exit;
+  For I := 0 to fExtensions.Count - 1 do
+    fExtensions[I].SceneReady;
+end;
+
 // CORRECTED ClearScene implementation
 
 procedure TvgScene.ClearScene;
@@ -3466,6 +3607,10 @@ begin
            R.TriggerWindowRepaint;
       End;
     end;
+
+  // Cleared on its own, not as the start of a load: ready again already.
+  If not fLoadBeginning then
+    NotifySceneReady;
 
 end;
 
@@ -3830,11 +3975,87 @@ begin
 
 end;
 
+function TvgScene.GetStereoViews(const aTarget: IvgGlobalDataTarget; out aFirst, aSecond: TvgEyeView;
+  out aPlanes: TvgFrustrumPlanes): Boolean;
+var
+  Cam    : TvgCamera;
+  Stereo : IvgStereoDataTarget;
+  Aspect : Double;
+  T1, T2 : TvgEyeTangents;
+  E1, E2 : TvgEye;
+begin
+  Result := False;
+  if not Supports(aTarget, IvgStereoDataTarget, Stereo) or not Stereo.DrawsStereo then Exit;
+  if not Assigned(fCameras) then Exit;
+  Cam := fCameras.GetActiveCamera;
+  if not Assigned(Cam) then Exit;
+
+  Aspect := aTarget.GetViewportAspect;
+  // Layer 0 is always the first half of the window; SwapEyes puts the other
+  // eye in it.
+  E1 := eyLeft;
+  E2 := eyRight;
+  if Cam.Stereo.SwapEyes then
+  begin
+    E1 := eyRight;
+    E2 := eyLeft;
+  end;
+
+  if Assigned(fStereoViewSource) and fStereoViewSource.StereoActive then
+  begin
+    if Cam.Stereo.SwapEyes then
+      fStereoViewSource.GetEyeViews(Aspect, fWorldOrigin, aSecond, aFirst)
+    else
+      fStereoViewSource.GetEyeViews(Aspect, fWorldOrigin, aFirst, aSecond);
+    aPlanes := fStereoViewSource.GetStereoCullVolume(Aspect, fWorldOrigin);
+    Exit(True);
+  end;
+
+  // Behind lenses even a flat view has to be drawn for them.
+  if Stereo.GetLensTangents(T1, T2) then
+  begin
+    aFirst.Proj  := Cam.GetEyeProjectionMatrixForTangents(T1);
+    aSecond.Proj := Cam.GetEyeProjectionMatrixForTangents(T2);
+    if Cam.Stereo.Enabled then
+    begin
+      aFirst.View  := Cam.GetEyeViewMatrixForOrigin(E1, fWorldOrigin);
+      aSecond.View := Cam.GetEyeViewMatrixForOrigin(E2, fWorldOrigin);
+      aFirst.Eye   := Cam.EyePosition(E1);
+      aSecond.Eye  := Cam.EyePosition(E2);
+    end
+    else
+    begin
+      aFirst.View  := Cam.GetViewMatrixForOrigin(fWorldOrigin);
+      aSecond.View := aFirst.View;
+      aFirst.Eye   := Cam.Position;
+      aSecond.Eye  := Cam.Position;
+    end;
+    aPlanes := Cam.GetStereoFrustumPlanesForTangents(T1, T2, fWorldOrigin);
+    Exit(True);
+  end;
+
+  if not Cam.Stereo.Enabled then Exit;
+  aFirst.View  := Cam.GetEyeViewMatrixForOrigin(E1, fWorldOrigin);
+  aFirst.Proj  := Cam.GetEyeProjectionMatrixForAspect(E1, Aspect);
+  aFirst.Eye   := Cam.EyePosition(E1);
+  aSecond.View := Cam.GetEyeViewMatrixForOrigin(E2, fWorldOrigin);
+  aSecond.Proj := Cam.GetEyeProjectionMatrixForAspect(E2, Aspect);
+  aSecond.Eye  := Cam.EyePosition(E2);
+  aPlanes := Cam.GetStereoFrustumPlanesForAspect(Aspect, fWorldOrigin);
+  Result  := True;
+end;
+
 Procedure TvgScene.PrepareFrameGlobalData(aTarget : IvgGlobalDataTarget; aFrameIndex : TvkUint32);
 
 var
   Cam       : TvgCamera;
   Aspect    : Single;
+  First     : TvgEyeView;
+  Second    : TvgEyeView;
+  Planes    : TvgFrustrumPlanes;
+  Lens1     : TvgEyeTangents;
+  Lens2     : TvgEyeTangents;
+  Stereo    : IvgStereoDataTarget;
   GPULights : TArray<TvgLightGPUData>;
   I         : Integer;
   LodView   : TvgLodView;
@@ -3861,14 +4082,25 @@ begin
   // The vertices are relative to WorldOrigin, so the matrix is too: it maps
   // local coordinates to clip space, with the origin added in double here
   // on the CPU.  The GPU never sees a survey-sized number.
-  aTarget.SetViewProjectMatrix(aFrameIndex,  Cam.GetViewProjectionMatrixForAspect(Aspect, fWorldOrigin));
+  //
+  // A stereo window gets one per eye, and a cull volume holding both.  The
+  // level-of-detail view below stays the camera's own, midway between the
+  // eyes, so both see the same levels.
+  if GetStereoViews(aTarget, First, Second, Planes) then
+    (aTarget as IvgStereoDataTarget).SetStereoViewProjectMatrices(aFrameIndex,
+      First.ViewProjection, Second.ViewProjection)
+  else
+  begin
+    aTarget.SetViewProjectMatrix(aFrameIndex,  Cam.GetViewProjectionMatrixForAspect(Aspect, fWorldOrigin));
+    Planes := Cam.GetFrustumPlanesForAspect(Aspect, fWorldOrigin);
+  end;
 
   // Cull volume for this renderer, from the SAME aspect the VP above uses.
   // Building it from any other aspect - the camera's own stored FAspectRatio,
   // say - would cull geometry that this renderer is about to draw on screen.
   // Same origin too: the planes come out in local coordinates, which is the
   // space the data stores build their float32 bounds in.
-  aTarget.SetFrustumPlanes( Cam.GetFrustumPlanesForAspect(Aspect, fWorldOrigin) );
+  aTarget.SetFrustumPlanes(Planes);
 
   // Level-of-detail view: the same camera, local like the planes.  The
   // projection's Y scale - the aspect never changes it - per half viewport
@@ -3885,6 +4117,10 @@ begin
   end
   else
     LodView.PixelScale := 1 / Tan(DegToRad(Cam.FieldOfView) / 2);
+  // Lenses set the field of view instead.
+  if not LodView.Ortho and Supports(aTarget, IvgStereoDataTarget, Stereo) and
+     Stereo.GetLensTangents(Lens1, Lens2) and (Lens1.Height > 0) then
+    LodView.PixelScale := 2 / Lens1.Height;
   aTarget.SetLodView(LodView);
 
   // Lights are already world-space (see TvgLight); narrowed to GPU layout
@@ -4066,10 +4302,17 @@ begin
   fSelection      := TList<TvgObject>.Create;
   fPickRadius     := 6;
   fProjections    := TObjectDictionary<TvgObject, TvgObjectProjection>.Create([doOwnsValues]);
+  fNavigationMode := nmOrbit;
+  fAutoGround     := True;
+  fFirstPerson    := TvgFirstPersonController.Create(Self);
 end;
 
 destructor TvgToolManager.Destroy;
 begin
+  // First: its tick thread must not call back into a half-destroyed self.
+  FreeAndNil(fFirstPerson);
+  fGround      := nil;
+  fSceneGround := nil;
   fSelectedObject := nil;   // not owned
   FreeAndNil(fSelection);
   FreeAndNil(fProjections);
@@ -4222,6 +4465,205 @@ begin
   inherited;
   Result := True;
   ClearSelection;
+  If Assigned(fFirstPerson) then
+    fFirstPerson.ReleaseAll;
+end;
+
+// ---------------------------------------------------------------------------
+//  First-person navigation
+// ---------------------------------------------------------------------------
+
+procedure TvgToolManager.SetNavigationMode(const Value: TvgNavigationMode);
+begin
+  If fNavigationMode = Value then exit;
+  If Assigned(fFirstPerson) then
+    fFirstPerson.ReleaseAll;
+  fNavigationMode := Value;
+
+  // Not while loading from the DFM: there is no camera or data yet, and the
+  // walk would start (BeginWalk) from wherever the camera happens to be.
+  If Assigned(fFirstPerson) and not (csLoading in ComponentState) then
+    Case Value of
+      nmFly  : fFirstPerson.Mode := nmFly;
+      nmWalk : Begin
+                 // Start from the scene as it is now, not a stale ground.
+                 fSceneGround := nil;
+                 // Re-entering walk from walk-via-fly must re-find the ground.
+                 If fFirstPerson.Mode = nmWalk then
+                   fFirstPerson.BeginWalk
+                 else
+                   fFirstPerson.Mode := nmWalk;
+               End;
+    End;
+end;
+
+procedure TvgToolManager.SetGround(const Value: IvgGroundProvider);
+begin
+  fGround := Value;
+  If (fNavigationMode = nmWalk) and Assigned(fFirstPerson) then
+    fFirstPerson.BeginWalk;
+end;
+
+function TvgToolManager.SceneGroundKey: UInt64;
+  Var I, J, Vis : Integer;
+      Store     : TvgObjectStore;
+      Obj       : TvgObject;
+
+  procedure Mix(aValue: UInt64);
+  Begin
+    // FNV-1a over the 8 bytes, enough to notice any change.
+    Result := (Result xor aValue) * UInt64(1099511628211);
+  End;
+
+begin
+  Result := UInt64(14695981039346656037);
+  If not Assigned(fScene) or not Assigned(fScene.SceneData) then exit;
+  For I := 0 to fScene.SceneData.Count - 1 do
+  Begin
+    Store := fScene.SceneData.Items[I];
+    If not Assigned(Store) or not Store.fInDataBounds then Continue;
+    Mix(UInt64(NativeUInt(Store)));
+    Mix(Store.ChangeStamp);
+    // Showing or hiding an object does not touch the data's stamp.
+    Vis := 0;
+    If Assigned(Store.fObjects) then
+      For J := 0 to Store.fObjects.Count - 1 do
+      Begin
+        Obj := Store.fObjects.Items[J];
+        If Assigned(Obj) and Obj.VisibleON then
+          Inc(Vis);
+      End;
+    Mix(UInt64(Vis));
+  End;
+end;
+
+function TvgToolManager.BuildSceneGround: IvgGroundProvider;
+  Var I, J    : Integer;
+      Store   : TvgObjectStore;
+      Obj     : TvgObject;
+      Prims   : TArray<Integer>;
+      Verts   : TArray<TpvVector3D>;
+      MG      : TvgMeshGround;
+begin
+  Result := nil;
+  If not Assigned(fScene) or not Assigned(fScene.SceneData) then exit;
+
+  MG := TvgMeshGround.Create(vgWorldUp);
+  Result := MG;    // the interface owns it from here
+  For I := 0 to fScene.SceneData.Count - 1 do
+  Begin
+    Store := fScene.SceneData.Items[I];
+    // The stores GetDataBounds counts: data, not helpers (the sky, previews).
+    If not Assigned(Store) or not Store.fInDataBounds then Continue;
+    If not Assigned(Store.fObjects) then Continue;
+    If not Store.IsVertexTypeSet(vdtPosition) then Continue;
+
+    For J := 0 to Store.fObjects.Count - 1 do
+    Begin
+      Obj := Store.fObjects.Items[J];
+      If not Assigned(Obj) or (Obj.fObjIndex < 0) or not Obj.VisibleON then Continue;
+      If Store.IsObjectDeleted(Obj.fObjIndex) then Continue;
+      If Store.GetObjectVertexCount(Obj.fObjIndex) = 0 then Continue;
+      // Triangles only: points and lines are not ground.
+      If Obj.GetPrimitives(Prims) <> 3 then Continue;
+      Verts := Obj.GetVertexWorldPositions;
+      MG.AddMesh(Verts, Prims);
+    End;
+  End;
+
+  If MG.TriangleCount = 0 then
+    Result := nil;
+end;
+
+function TvgToolManager.FirstPersonGround: IvgGroundProvider;
+  Var Key : UInt64;
+begin
+  Result := fGround;
+  If Assigned(Result) or not fAutoGround then exit;
+
+  // Rebuilt only when the scene's data has changed since.
+  Key := SceneGroundKey;
+  If not Assigned(fSceneGround) or (Key <> fSceneGroundKey) then
+  Begin
+    fSceneGround    := BuildSceneGround;
+    fSceneGroundKey := Key;
+  End;
+  Result := fSceneGround;
+end;
+
+procedure TvgToolManager.SetFirstPerson(const Value: TvgFirstPersonController);
+begin
+  If Assigned(Value) and Assigned(fFirstPerson) then
+    fFirstPerson.Assign(Value);
+end;
+
+function TvgToolManager.FirstPersonCamera: TvgCamera;
+begin
+  Result := GetActiveCamera;
+end;
+
+function TvgToolManager.FirstPersonSceneSize: Double;
+  Var BMin, BMax : TpvVector3D;
+begin
+  Result := 0;
+  If Assigned(fScene) and fScene.GetDataBounds(BMin, BMax) then
+    Result := (BMax - BMin).Length;
+end;
+
+procedure TvgToolManager.FirstPersonMoved;
+begin
+  ViewChanged;
+  // Rendering is on demand: a key-driven move has no mouse event to redraw it.
+  If Assigned(fLinker) then
+    fLinker.TriggerDraw;
+end;
+
+function TvgToolManager.DoNavigationKey(var Key: Word; Shift: TShiftState; aDown: Boolean): Boolean;
+begin
+  Result := False;
+  If not (fNavigationMode in [nmFly, nmWalk]) or not Assigned(fFirstPerson) then exit;
+  // Alt combinations belong to the form (menus).
+  If ssAlt in Shift then exit;
+
+  // A mode streamed in from a DFM skipped the controller (csLoading).
+  If fFirstPerson.Mode <> fNavigationMode then
+    fFirstPerson.Mode := fNavigationMode;
+
+  If aDown then
+    Result := fFirstPerson.KeyDown(Key, Shift)
+  else
+    Result := fFirstPerson.KeyUp(Key, Shift);
+end;
+
+procedure TvgToolManager.DoFocusLost;
+begin
+  If Assigned(fFirstPerson) then
+    fFirstPerson.ReleaseAll;
+end;
+
+procedure TvgToolManager.DispatchFlyGesture(Shift: TShiftState; aDeltaX, aDeltaY: Single);
+begin
+  If not Assigned(fFirstPerson) then exit;
+
+  // The pan button pans, as in orbit mode - flying only: a pan would lift
+  // a walker off the ground.
+  If fPanButton in fMouseButtons then
+  Begin
+    If fNavigationMode = nmFly then
+      DoCameraPan(aDeltaX, aDeltaY);
+    exit;
+  End;
+
+  // Dolly button: forward/back.  aDeltaY is (scaled) pixels, dragging up
+  // negative; a pixel moves a hundredth of a second's travel.
+  If fDollyButton in fMouseButtons then
+  Begin
+    fFirstPerson.MoveForward(-aDeltaY * 0.01 * fFirstPerson.EffectiveSpeed);
+    exit;
+  End;
+
+  If fOrbitButton in fMouseButtons then
+    fFirstPerson.Look(aDeltaX, aDeltaY);
 end;
 
 // ---------------------------------------------------------------------------
@@ -4468,6 +4910,7 @@ function TvgToolManager.MakeProjector(out aP: TvgScreenProjector): Boolean;
 var
   Cam  : TvgCamera;
   W, H : Integer;
+  Eye  : TvgEyeView;
 begin
   Result := False;
   aP.W := 0; aP.H := 0;
@@ -4476,12 +4919,39 @@ begin
   if not Assigned(Cam) then Exit;
   if not GetViewportSize(W, H) or (W <= 0) or (H <= 0) then Exit;
 
-  aP.W      := W;
-  aP.H      := H;
-  aP.VP     := Cam.GetViewProjectionMatrixForAspect(W / H, fScene.WorldOrigin);
-  aP.Fwd    := Cam.ForwardVector.Normalize;
-  aP.DepthC := aP.Fwd.Dot(fScene.WorldOrigin - Cam.Position);
+  aP.W := W;
+  aP.H := H;
+  if GetInputEye(Eye) then
+  begin
+    aP.VP     := Eye.ViewProjection;
+    // The view's own axis and eye: its third row is minus the direction.
+    aP.Fwd    := TpvVector3D.Create(-Eye.View.RawComponents[0, 2], -Eye.View.RawComponents[1, 2],
+                                    -Eye.View.RawComponents[2, 2]).Normalize;
+    aP.DepthC := -Eye.View.RawComponents[3, 2];
+  end
+  else
+  begin
+    aP.VP     := Cam.GetViewProjectionMatrixForAspect(W / H, fScene.WorldOrigin);
+    aP.Fwd    := Cam.ForwardVector.Normalize;
+    aP.DepthC := aP.Fwd.Dot(fScene.WorldOrigin - Cam.Position);
+  end;
   Result := True;
+end;
+
+function TvgToolManager.GetInputEye(out aEye: TvgEyeView): Boolean;
+var
+  A, B   : TvgEyeView;
+  Planes : TvgFrustrumPlanes;
+  Target : IvgGlobalDataTarget;
+begin
+  Result := Assigned(fScene) and Assigned(fRenderer) and Assigned(fLinker) and fLinker.StereoActive and
+            Supports(fRenderer, IvgGlobalDataTarget, Target) and
+            fScene.GetStereoViews(Target, A, B, Planes);
+  if not Result then Exit;
+  if fInputView = 0 then
+    aEye := A
+  else
+    aEye := B;
 end;
 
 function TvgToolManager.WorldToScreen(const aWorld: TpvVector3D; out aX, aY: Double): Boolean;
@@ -4909,6 +5379,10 @@ end;
 function TvgToolManager.GetViewportAspectRatio: Double;
   Var W, H : Integer;
 begin
+  If Assigned(fRenderer) and Assigned(fRenderer.Linker) and
+     fRenderer.Linker.StereoActive then
+    Result := fRenderer.GetViewportAspect     // one eye's, not the window's
+  else
   If GetViewportSize(W, H) and (H > 0) then
     Result := W / H
   else
@@ -5025,6 +5499,7 @@ function TvgToolManager.ScreenRayHitsPlane(aX, aY: Integer;
     Cam   : TvgCamera;
     Ray   : TpvVector3D;
     Orig  : TpvVector3D;
+    Eye   : TvgEyeView;
     W, H  : Integer;
     Denom : Double;
     T     : Double;
@@ -5040,7 +5515,13 @@ begin
 
   // The ray's own origin, not Cam.Position: for an orthographic camera every
   // pixel's ray starts somewhere different.
-  Ray := Cam.ScreenToWorldRay(aX, aY, W, H, Orig);
+  if GetInputEye(Eye) then
+  begin
+    Eye.Ray(aX / W, aY / H, Orig, Ray);
+    Orig := Orig + fScene.WorldOrigin;
+  end
+  else
+    Ray := Cam.ScreenToWorldRay(aX, aY, W, H, Orig);
 
   // Ray�plane intersection:  t = dot(planePoint - rayOrigin, planeNormal)
   //                              / dot(ray, planeNormal)
@@ -5081,6 +5562,12 @@ end;
 procedure TvgToolManager.DispatchCameraGesture(Shift: TShiftState;
                                                 aDeltaX, aDeltaY: Single);
 begin
+  If fNavigationMode in [nmFly, nmWalk] then
+  Begin
+    DispatchFlyGesture(Shift, aDeltaX, aDeltaY);
+    exit;
+  End;
+
   // Shift+button or middle button ? pan
   If (fPanButton in fMouseButtons) or
      ((fOrbitButton in fMouseButtons) and (ssShift in Shift)) then
@@ -5173,7 +5660,10 @@ begin
   If (X < 0) or (Y < 0) or (X >= W) or (Y >= H) then exit;
 
   // Query the object-ID storage image at this pixel
-  Obj := fRenderer.GetObjectAtLocation(aFrameIndex, Shift, X, Y);
+  if fLinker.StereoActive then
+    Obj := fRenderer.GetObjectInView(aFrameIndex, Shift, fInputView, X, Y)
+  else
+    Obj := fRenderer.GetObjectAtLocation(aFrameIndex, Shift, X, Y);
 
   If Assigned(Obj) then
   Begin
@@ -5409,6 +5899,14 @@ begin
   // it); otherwise the wheel zooms, whatever the mode.
   If ToolMouseWheel(Shift, WheelDelta) then
     exit;
+
+  // Flying or walking, the wheel sets the speed: zooming towards a target
+  // means nothing when the view turns about the eye.
+  If (fNavigationMode in [nmFly, nmWalk]) and Assigned(fFirstPerson) then
+  Begin
+    fFirstPerson.Wheel(WheelDelta);
+    exit;
+  End;
 
   DoCameraZoom(WheelDelta);
   ViewChanged;
@@ -5723,10 +6221,44 @@ end;
 
 function TvgRenderEngine.GetObjectAtLocation(aFrameIndex: TvkUint32; Shift: TShiftState; X, Y: Integer): TvgObject;
 var
+  View   : Integer;
+  PX, PY : Double;
+begin
+  View := 0;
+  PX   := X;
+  PY   := Y;
+  if Assigned(fLinker) then
+  begin
+    View := fLinker.ViewAt(X, Y);
+    fLinker.WindowToView(View, X, Y, PX, PY);
+  end;
+  Result := GetObjectInView(aFrameIndex, Shift, View, PX, PY);
+end;
+
+function TvgRenderEngine.GetObjectInView(aFrameIndex: TvkUint32; Shift: TShiftState; aView: Integer;
+                                         X, Y: Double): TvgObject;
+var
   Candidate: TObject;
   SampleX, SampleY: Integer;
       ObjectAddress: UInt64;
 
+
+  // The picking target's pixel: the middle of the window pixel's share of the
+  // view's image, and the views one under the other.
+  Function FindSample : Boolean;
+    Var W, H : Integer;
+  Begin
+    SampleX := 0;
+    SampleY := 0;
+    Result  := Assigned(fLinker);
+    If not Result then exit;
+    fLinker.GetViewportSize(W, H);
+    Result := (W > 0) and (H > 0) and (X >= 0) and (Y >= 0) and (X < W) and (Y < H);
+    If not Result then exit;
+    SampleX := Min(Trunc((X + 0.5) * fLinker.RenderWidth / W),  Integer(fLinker.RenderWidth) - 1);
+    SampleY := Min(Trunc((Y + 0.5) * fLinker.RenderHeight / H), Integer(fLinker.RenderHeight) - 1) +
+               aView * Integer(fLinker.RenderHeight);
+  End;
 
   Procedure HandleImageLookup;
   Var
@@ -5736,15 +6268,7 @@ var
   Begin
        CustomAssert(Assigned(fObjectIDImage), 'Object Select image NOT created', self);
 
-       if Assigned(fLinker) and (fLinker.RenderTarget = RT_FRAME) then
-       begin
-         SampleX := (X * Integer(fLinker.FrameResolution)) + (Integer(fLinker.FrameResolution) div 2);
-         SampleY := (Y * Integer(fLinker.FrameResolution)) + (Integer(fLinker.FrameResolution) div 2);
-       end else
-       Begin
-         SampleX := X;
-         SampleY := Y ;
-       End;
+       If not FindSample then exit;
 
        DD := fObjectIDImage.StorageImageData[0];    //MUST be zero
        if not Assigned(DD) or
@@ -5763,15 +6287,7 @@ var
   Begin
        CustomAssert(Assigned(fObjectIDBuffer), 'Object Select BUFFER NOT created', self);
 
-       if Assigned(fLinker) and (fLinker.RenderTarget = RT_FRAME) then
-       begin
-         SampleX := (X * Integer(fLinker.FrameResolution)) + (Integer(fLinker.FrameResolution) div 2);
-         SampleY := (Y * Integer(fLinker.FrameResolution)) + (Integer(fLinker.FrameResolution) div 2);
-       end else
-       Begin
-         SampleX := X;
-         SampleY := Y ;
-       End;
+       If not FindSample then exit;
 
        DD := TvgDescriptorData_SB_2UI(fObjectIDBuffer.SB_Descriptor[0]);    //MUST be zero
        if Assigned(DD) and
@@ -5939,11 +6455,13 @@ begin
   else
     DA.FrameCount := MaxFramesInFlight;
 
-  // AddMatrix fills every frame slot with the identity.
+  // AddMatrix fills every frame slot with the identity.  Always two - one per
+  // eye of a stereo pair - so nothing has to be rebuilt when stereo is
+  // switched.  Mono shaders declare one matrix and read the first.
   if DA is TvgDescriptorArray_UBO_4x4MatrixD then
-    TvgDescriptorArray_UBO_4x4MatrixD(DA).AddMatrix
+    TvgDescriptorArray_UBO_4x4MatrixD(DA).AddMatrix(2)
   else if DA is TvgDescriptorArray_UBO_4x4MatrixS then
-    TvgDescriptorArray_UBO_4x4MatrixS(DA).AddMatrix;
+    TvgDescriptorArray_UBO_4x4MatrixS(DA).AddMatrix(2);
 
   DA.SetUploadFlags;
 end;
@@ -6033,6 +6551,19 @@ begin
 end;
 
 procedure TvgRenderEngine.SetViewProjectMatrix(aFrameIndex: TvkUint32; const aMat: TpvMatrix4x4D);
+begin
+  // Both eyes: a stereo window without a stereo view this frame (no parallax,
+  // or a camera with Stereo.Enabled False) shows the same image twice.
+  WriteViewProjections(aFrameIndex, aMat, aMat);
+end;
+
+procedure TvgRenderEngine.SetStereoViewProjectMatrices(aFrameIndex: TvkUint32;
+  const aFirst, aSecond: TpvMatrix4x4D);
+begin
+  WriteViewProjections(aFrameIndex, aFirst, aSecond);
+end;
+
+procedure TvgRenderEngine.WriteViewProjections(aFrameIndex: TvkUint32; const aFirst, aSecond: TpvMatrix4x4D);
 var
   DI   : TvgDescriptorItem;
 begin
@@ -6047,9 +6578,15 @@ begin
   // Whichever precision ValidateViewProjectionDescriptor chose.  The mat4
   // path narrows here and nowhere earlier.
   if DI.Descriptor is TvgDescriptorArray_UBO_4x4MatrixD then
-    TvgDescriptorArray_UBO_4x4MatrixD(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 0, aMat)
+  begin
+    TvgDescriptorArray_UBO_4x4MatrixD(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 0, aFirst);
+    TvgDescriptorArray_UBO_4x4MatrixD(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 1, aSecond);
+  end
   else if DI.Descriptor is TvgDescriptorArray_UBO_4x4MatrixS then
-    TvgDescriptorArray_UBO_4x4MatrixS(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 0, aMat)
+  begin
+    TvgDescriptorArray_UBO_4x4MatrixS(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 0, aFirst);
+    TvgDescriptorArray_UBO_4x4MatrixS(DI.Descriptor).UpdateMatrixValues(0, aFrameIndex, 1, aSecond);
+  end
   else
     exit;
 

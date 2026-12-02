@@ -130,6 +130,10 @@ File: `RunTime_Src/Vulkan_WindowSDL2.pas`.
   The single-thread render engine `TvgRenderEngine_Single` and its packages.
 - `/home/runner/work/Vulkan_Package/Vulkan_Package/Tests`  
   Console `.dpr` tests (no external test framework), run by `RunTests.bat`.
+- `/home/runner/work/Vulkan_Package/Vulkan_Package/Tools/VulkanEnumCheck`  
+  Console tool run after a PasVulkan update: checks the short published enums in
+  `Vulkan_Components_Lookups.pas` against `Vulkan.pas` and can add new values
+  (see its [README](Tools/VulkanEnumCheck/README.md)).
 - `/home/runner/work/Vulkan_Package/Vulkan_Package/Delphi 12`, `Delphi 13`, `Delphi XE8`  
   Version-specific Delphi package/project files (`.dpk`, `.dproj`, `.groupproj`).
 
@@ -168,3 +172,20 @@ The public runtime includes a load-only OBJ loader. See [OBJ loader](RunTime_Src
 ### STL loading and saving
 
 STL files (binary or ASCII) load into a scene and a scene saves as STL. The file format unit also works on its own, without Vulkan. See [STL loading and saving](RunTime_Src/STL_LOADER.md).
+
+### Sky (`vgSkyBox`)
+
+`vgSkyBox(Scene).Visible := True` (`Vulkan_SkyBox`) draws a sky behind the scene: a day panorama with
+clouds and a night one with stars and the Milky Way, both generated, blended by the sun's height, with
+twilight, the sun and a moon with the right phase. `Mode` is `skmAuto` (follows the clock), `skmDay` or
+`skmNight`; the sun and moon are placed for `Latitude`/`Longitude` and the system time, or a `DateTime`
+of your own, or by hand with `SetSunPosition`. Call `Refresh` from a timer to keep up with the clock.
+
+The sky is at infinity rather than a box of some size, so it fits a scene of any extent and needs no
+resizing as the scene grows or shrinks. It works in both axis conventions, survives `ClearScene` and
+scene loads, and stays out of zoom-to-all and picking. An orthographic camera looks the same way at
+every pixel, so there it is the one colour of the sky in that direction. It needs a depth buffer. `DayTextureFile`/`NightTextureFile` take equirectangular images of your own.
+
+The sky's up is the package's axis convention; `UpAxis` (`skuWorld`, `skuYUp`, `skuZUp`) sets it by hand
+for a model whose own up axis is the other one. Follow it with `AlignCamera`, which turns the camera to
+the sky's up; on its own a turned sky is seen side-on.

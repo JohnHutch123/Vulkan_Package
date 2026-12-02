@@ -26,35 +26,59 @@ uses
   Vulkan_Components_Camera,
   Vulkan_SceneLoaders,
   Vulkan_Loader_OBJ,
+  Vulkan_SkyBox,
+  Vulkan_FirstPerson,
+  Vulkan_StereoViewer,
   VulkanTestDM;
 
 type
   TTestVulkan = class(TForm)
+    StatusBar1: TStatusBar;
+    OpenDialog1: TOpenDialog;
+    SkyTimer: TTimer;
+    Button1: TButton;
     Button2: TButton;
     Button3: TButton;
-    StatusBar1: TStatusBar;
+    Button4: TButton;
+    Button5: TButton;
+    BitBtn1: TBitBtn;
     BitBtn2: TBitBtn;
     WType: TRadioGroup;
     ValidationCB: TCheckBox;
     Button6: TButton;
     Button7: TButton;
-    Button8: TButton;
     LoadFileBtn: TButton;
+    Button8: TButton;
     DeviceSel: TRadioGroup;
     TestRB: TRadioGroup;
     DBCB: TCheckBox;
     MSAACB: TCheckBox;
     SelectionCB: TCheckBox;
     ThreadC: TEdit;
-    MessagesTxt: TMemo;
     SceneResetCB: TCheckBox;
     RenderTargetRB: TRadioGroup;
     RenderPathRB: TRadioGroup;
     RotateCB: TCheckBox;
     Button10: TButton;
-    OpenDialog1: TOpenDialog;
     BitBtn3: TBitBtn;
     TestRead: TRadioGroup;
+    SkyRB: TRadioGroup;
+    SkyUpRB: TRadioGroup;
+    NavRB: TRadioGroup;
+    MessagesTxt: TMemo;
+    Panel1: TPanel;
+    FPBox: TGroupBox;
+    SpeedLbl: TLabel;
+    EyeLbl: TLabel;
+    StepLbl: TLabel;
+    SpeedEd: TEdit;
+    EyeEd: TEdit;
+    StepEd: TEdit;
+    FloatCB: TCheckBox;
+    StereoLbl: TLabel;
+    StereoDepthLbl: TLabel;
+    StereoCB: TComboBox;
+    StereoDepthEd: TEdit;
 
     procedure Button1Click(Sender: TObject);
     procedure Button2Click(Sender: TObject);
@@ -76,6 +100,11 @@ type
     procedure FormCreate(Sender: TObject);
     procedure BitBtn3Click(Sender: TObject);
     procedure Panel1MouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    procedure SkyRBClick(Sender: TObject);
+    procedure SkyTimerTimer(Sender: TObject);
+    procedure NavRBClick(Sender: TObject);
+    procedure FPSettingsChange(Sender: TObject);
+    procedure StereoChange(Sender: TObject);
   private
     { Private declarations }
     fInstance : TvgInstance;
@@ -92,6 +121,13 @@ type
     fMSAASample : TvgSampleCountFlagBits;
 
     fEditShadersReady : Boolean;
+
+    // Fly mode: the eye's position and the speed, in the status bar.
+    procedure FlyMoved(Sender: TObject);
+    // Walk: a step was refused - shown after the position.
+    procedure FlyBlocked(Sender: TObject);
+    // The First person box from the controller, without firing its OnChange.
+    procedure ShowFPSettings;
 
     // Pushes the Delaunay group's controls into fDelaunay: layer visibility
     // (a layer ticked for the first time is built), Z or W, and the interval.
@@ -519,6 +555,7 @@ begin
           fVCLWin        := TvgWindowVCL.Create(self) ;
 
           fVCLWin.Parent := Self;
+          fVCLWin.Align :=alClient;
           fVCLWin.Top    := 40;
           fVCLWin.Left   := 500;
           fVCLWin.Width  := 600;
@@ -583,6 +620,13 @@ begin
      fToolManager.Scene := fScene;
      fToolManager.Renderer := fRenderer;
      fToolManager.ActionMode := TAM_CAMERA_ORBIT;
+     fToolManager.FirstPerson.OnMoved := FlyMoved;
+     fToolManager.FirstPerson.OnBlocked := FlyBlocked;
+     ShowFPSettings;
+
+    SkyRBClick(nil);    // the sky already chosen, for the new scene
+    NavRBClick(nil);    // the navigation already chosen
+    StereoChange(nil);  // and stereo
 
     MessagesTxt.Lines.add('Build Instance complete');
 end;
@@ -807,6 +851,10 @@ begin
       Scene.Cameras.AddCamera('Main',Camera) ;
     End;
 
+    // A new camera has the package's up: the sky's, if that was chosen.
+    If assigned(Camera) and assigned(vgSkyBox(Scene, False)) then
+      vgSkyBox(Scene, False).AlignCamera(Camera);
+
     If assigned(Camera) and Scene.GetDataBounds(BMin, BMax) then
     Begin
       Aspect := 1;
@@ -821,6 +869,11 @@ begin
   If assigned(fToolManager) then
 
   MessagesTxt.Lines.Add('Scene file loaded: ' + OpenDialog1.FileName);
+
+  // Fit one eye's view, and stereo to the new view's distance.
+  If assigned(fLinker) and fLinker.StereoActive and assigned(fToolManager) then
+    fToolManager.ZoomAll;
+  StereoChange(nil);
 end;
 
 procedure TTestVulkan.Button8Click(Sender: TObject);
@@ -875,6 +928,199 @@ end;
 procedure TTestVulkan.Panel1MouseMove(Sender: TObject; Shift: TShiftState; X,  Y: Integer);
 begin
   //
+end;
+
+procedure TTestVulkan.SkyRBClick(Sender: TObject);
+  Var Sky : TvgSkyBox;
+begin
+  If not assigned(fScene) then exit;
+
+  // The sky is the scene's: it survives Load Scene and Clear Scene, and is
+  // behind whatever they leave.  It needs the depth buffer (Depth Buffer ON).
+  Sky := vgSkyBox(fScene);
+  Case SkyRB.ItemIndex of
+    1 : Sky.Mode := skmAuto;
+    2 : Sky.Mode := skmDay;
+    3 : Sky.Mode := skmNight;
+  End;
+  // For a model whose up axis is not the package's: Z up turns the sky's
+  // ground to the XY plane.  The camera is turned with it, or the turned sky
+  // would be seen side-on.
+  Case SkyUpRB.ItemIndex of
+    1 : Sky.UpAxis := skuYUp;
+    2 : Sky.UpAxis := skuZUp;
+  else
+    Sky.UpAxis := skuWorld;
+  End;
+  Sky.AlignCamera;
+  Sky.Visible := SkyRB.ItemIndex > 0;
+
+  If Sky.Visible then
+    MessagesTxt.Lines.Add(Format('Sky: sun azimuth %.1f elevation %.1f, day factor %.2f',
+                                 [Sky.SunAzimuth, Sky.SunElevation, Sky.DayFactor]));
+end;
+
+procedure TTestVulkan.NavRBClick(Sender: TObject);
+begin
+  If not assigned(fToolManager) then exit;
+
+  If NavRB.ItemIndex in [1, 2] then
+  Begin
+    If NavRB.ItemIndex = 2 then
+      fToolManager.NavigationMode := nmWalk
+    else
+      fToolManager.NavigationMode := nmFly;
+    // Keys reach the tool manager only while the 3D view has focus.
+    If assigned(fVCLWin) and fVCLWin.CanFocus then
+      fVCLWin.SetFocus;
+    If NavRB.ItemIndex = 2 then
+    Begin
+      MessagesTxt.Lines.Add(Format('Walk: eye %.2f over the surface, steps up to %.2f, slopes to %.0f deg.',
+                                   [fToolManager.FirstPerson.EyeHeight,
+                                    fToolManager.FirstPerson.StepHeight,
+                                    fToolManager.FirstPerson.MaxSlope]));
+      If not fToolManager.FirstPerson.Grounded then
+        MessagesTxt.Lines.Add('     No surface under the eye: walking keeps the height.');
+    End
+    else
+      MessagesTxt.Lines.Add('Fly: Q E down/up.');
+    MessagesTxt.Lines.Add('     W A S D / arrows move, Shift run, Ctrl slow,');
+    MessagesTxt.Lines.Add('     left drag looks, right drag moves, wheel sets speed.');
+    MessagesTxt.Lines.Add('     Click the 3D view first if the keys do nothing.');
+    MessagesTxt.Lines.Add('     Speed, eye and step height: the First person box.');
+    FlyMoved(nil);
+  End
+  else
+  Begin
+    fToolManager.NavigationMode := nmOrbit;
+    StatusBar1.Panels[0].Text := '';
+  End;
+end;
+
+procedure TTestVulkan.StereoChange(Sender: TObject);
+  Var Cam     : TvgCamera;
+      Percent : Double;
+begin
+  If not assigned(fLinker) then exit;
+
+  // What the view looks at goes at the depth of the screen, and the eyes are
+  // a share of that distance apart, so it suits a model of any size.
+  If assigned(fToolManager) then
+  Begin
+    Cam := fToolManager.ActiveCamera;
+    If assigned(Cam) and (Cam.Distance > 0) and
+       TryStrToFloat(StereoDepthEd.Text, Percent) and (Percent >= 0) then
+    Begin
+      Cam.Stereo.Convergence   := Cam.Distance;
+      Cam.Stereo.EyeSeparation := Cam.Distance * Percent / 100;
+    End;
+  End;
+
+  Case StereoCB.ItemIndex of
+    1 : fLinker.StereoLayout := slSideBySideFull;
+    2 : fLinker.StereoLayout := slSideBySideHalf;
+    3 : fLinker.StereoLayout := slTopBottom;
+    4 : fLinker.StereoLayout := slAnaglyph;
+    5 : fLinker.ViewerProfile.Preset := vpCardboardV1;
+    6 : fLinker.ViewerProfile.Preset := vpCardboardV2;
+  end;
+  If StereoCB.ItemIndex in [5, 6] then
+    fLinker.StereoDisplay := sdHeadsetViewer
+  else
+    fLinker.StereoDisplay := sdPlain;
+  fLinker.Stereo := StereoCB.ItemIndex > 0;
+
+  If fLinker.Active then
+  Begin
+    fLinker.TriggerDraw;
+    If fLinker.Stereo and not fLinker.StereoActive then
+      MessagesTxt.Lines.Add('Stereo: this GPU does not have multiview.');
+  End;
+end;
+
+procedure TTestVulkan.FlyMoved(Sender: TObject);
+  Var Cam : TvgCamera;
+      P   : TpvVector3D;
+begin
+  If not assigned(fToolManager) then exit;
+  Cam := fToolManager.ActiveCamera;
+  If not assigned(Cam) then exit;
+  P := Cam.Position;
+  StatusBar1.Panels[0].Text := Format('Eye %.3f, %.3f, %.3f   speed %.3g /s',
+                                      [P.x, P.y, P.z, fToolManager.FirstPerson.EffectiveSpeed]);
+  If fToolManager.NavigationMode = nmWalk then
+    If fToolManager.FirstPerson.Grounded then
+      StatusBar1.Panels[0].Text := StatusBar1.Panels[0].Text +
+        Format('   on ground at %.3f', [fToolManager.FirstPerson.GroundHeight])
+    else
+      StatusBar1.Panels[0].Text := StatusBar1.Panels[0].Text + '   no ground (floating)';
+end;
+
+procedure TTestVulkan.FlyBlocked(Sender: TObject);
+  Const BLOCKED = '   blocked: too steep, too high or the edge';
+begin
+  // OnMoved does not fire for a refused step, so the readout still shows
+  // where the eye is; add why it did not move, once.
+  If Pos(BLOCKED, StatusBar1.Panels[0].Text) = 0 then
+    StatusBar1.Panels[0].Text := StatusBar1.Panels[0].Text + BLOCKED;
+end;
+
+procedure TTestVulkan.ShowFPSettings;
+  Var FP : TvgFirstPersonController;
+      Ev : TNotifyEvent;
+begin
+  If not assigned(fToolManager) then exit;
+  FP := fToolManager.FirstPerson;
+  Ev := SpeedEd.OnChange;
+  SpeedEd.OnChange := nil;
+  EyeEd.OnChange   := nil;
+  StepEd.OnChange  := nil;
+  FloatCB.OnClick  := nil;
+  try
+    SpeedEd.Text    := FloatToStr(FP.Speed);
+    EyeEd.Text      := FloatToStr(FP.EyeHeight);
+    StepEd.Text     := FloatToStr(FP.StepHeight);
+    FloatCB.Checked := FP.EdgeBehaviour = ebFloat;
+  finally
+    SpeedEd.OnChange := Ev;
+    EyeEd.OnChange   := Ev;
+    StepEd.OnChange  := Ev;
+    FloatCB.OnClick  := Ev;
+  end;
+end;
+
+procedure TTestVulkan.FPSettingsChange(Sender: TObject);
+  Var FP : TvgFirstPersonController;
+      V  : Double;
+begin
+  If not assigned(fToolManager) then exit;
+  FP := fToolManager.FirstPerson;
+  // A half-typed number (empty, '-', '1.') is skipped until it parses.
+  If (Sender = SpeedEd) and TryStrToFloat(SpeedEd.Text, V) and (V >= 0) then
+  Begin
+    FP.Speed      := V;
+    FP.SpeedScale := 1;   // the typed speed is the speed, not wheel-scaled
+  End
+  else If (Sender = EyeEd) and TryStrToFloat(EyeEd.Text, V) and (V > 0) then
+    FP.EyeHeight := V     // standing in walk mode, the eye moves now
+  else If (Sender = StepEd) and TryStrToFloat(StepEd.Text, V) and (V >= 0) then
+    FP.StepHeight := V
+  else If Sender = FloatCB then
+    If FloatCB.Checked then
+      FP.EdgeBehaviour := ebFloat
+    else
+      FP.EdgeBehaviour := ebStop;
+  If fToolManager.NavigationMode <> nmOrbit then
+    FlyMoved(nil);
+end;
+
+procedure TTestVulkan.SkyTimerTimer(Sender: TObject);
+  Var Sky : TvgSkyBox;
+begin
+  // Once a minute: the sun has moved a quarter of a degree.
+  Sky := vgSkyBox(fScene, False);
+  If assigned(Sky) and Sky.Visible then
+    Sky.Refresh;
 end;
 
 procedure TTestVulkan.vgWindowLink1RenderPassBuild(Sender: TvgRenderPass);
