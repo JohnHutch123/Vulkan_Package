@@ -238,6 +238,7 @@ type
     FIndexCount         : Integer;
     FIndexCapacity      : Integer;
     FIndexType          : TIndexType;
+    FUseBaseVertex: Boolean;
 
     FNumFrames         : Integer;
     FDataDirty         : TArray<Boolean>;
@@ -773,6 +774,9 @@ type
     property TotalVertexCount   : Integer read FVertexCount;
     property TotalInstanceCount : Integer read FInstanceCount;
     property TotalIndexCount    : Integer read FIndexCount;
+    // Enable for shaders that accept store-relative gl_VertexIndex / gl_BaseVertex.
+    // The default keeps object-relative shader indices for existing materials.
+    property UseBaseVertex: Boolean read FUseBaseVertex write FUseBaseVertex;
 
     { Elements of each array no live object owns (see Compact). }
     property VertexWaste   : Integer read FVertexWaste;
@@ -4310,7 +4314,8 @@ var
   FI: Integer;
   Obj: TvgVulkanObjectRecord;
   VertexBuffer, InstanceBuffer, IndexBuffer: TpvVulkanBuffer;
-  VertexOffset : TVkDeviceSize;
+  BaseVertex, LastVertexStart, LastInstanceStart: Integer;
+  IndexBound: Boolean;
   IndexTypeVk: TVkIndexType;
   Buffers: array[0..1] of TVkBuffer;
   Offsets: array[0..1] of TVkDeviceSize;
@@ -4396,6 +4401,9 @@ begin
     
     FLastCulledCount := 0;
     FLastLodSkippedCount := 0;
+    LastVertexStart := -1;
+    LastInstanceStart := -1;
+    IndexBound := False;
 
     for I := 0 to FDataObjects.Count - 1 do
     begin
@@ -4476,40 +4484,40 @@ begin
                                         ColorOffset, SizeOf(Obj.ColorOverride),
                                         @Obj.ColorOverride);
 
-      // Bind vertex and instance buffers
+      BaseVertex := 0;
+      if FUseBaseVertex then BaseVertex := Obj.VertexStart;
       BufferCount := 0;
-
-      Buffers[BufferCount] := VertexBuffer.Handle;
-      Offsets[BufferCount] := TVkDeviceSize(Obj.VertexStart) * FVertexStride;
-      Inc(BufferCount);
-
-      if Obj.HasInstances then
+      if LastVertexStart <> Obj.VertexStart - BaseVertex then
       begin
-        Buffers[BufferCount] := InstanceBuffer.Handle;
-        Offsets[BufferCount] := TVkDeviceSize(Obj.InstanceStart) * FInstanceStride;
-        Inc(BufferCount);
+        LastVertexStart := Obj.VertexStart - BaseVertex;
+        Buffers[0] := VertexBuffer.Handle;
+        Offsets[0] := TVkDeviceSize(LastVertexStart) * FVertexStride;
+        BufferCount := 1;
       end;
-
-      aCommandBuffer.CmdBindVertexBuffers(0, BufferCount, @Buffers[0], @Offsets[0]);
-
-      // Bind index buffer if present
-      if (Obj.IndexCount > 0) then
+      if Obj.HasInstances and (LastInstanceStart <> Obj.InstanceStart) then
       begin
-        VertexOffset := TVkDeviceSize(Obj.IndexStart) * GetIndexElementSize(FIndexType);
-        aCommandBuffer.CmdBindIndexBuffer(IndexBuffer.Handle, VertexOffset, IndexTypeVk);
+        LastInstanceStart := Obj.InstanceStart;
+        Buffers[BufferCount] := InstanceBuffer.Handle;
+        Offsets[BufferCount] := TVkDeviceSize(LastInstanceStart) * FInstanceStride;
+        if BufferCount = 0 then
+          aCommandBuffer.CmdBindVertexBuffers(1, 1, @Buffers[0], @Offsets[0])
+        else Inc(BufferCount);
+      end;
+      if BufferCount > 0 then
+        aCommandBuffer.CmdBindVertexBuffers(0, BufferCount, @Buffers[0], @Offsets[0]);
 
-        // Indexed draw
-        aCommandBuffer.CmdDrawIndexed(Obj.IndexCount,
-                                      Max(1, Obj.InstanceCount),
-                                      0, 0, 0);
+      if Obj.IndexCount > 0 then
+      begin
+        if not IndexBound then
+        begin
+          aCommandBuffer.CmdBindIndexBuffer(IndexBuffer.Handle, 0, IndexTypeVk);
+          IndexBound := True;
+        end;
+        aCommandBuffer.CmdDrawIndexed(Obj.IndexCount, Max(1, Obj.InstanceCount),
+                                      Obj.IndexStart, BaseVertex, 0);
       end
       else
-      begin
-        // Non-indexed draw
-        aCommandBuffer.CmdDraw( Obj.VertexCount,
-                                Max(1, Obj.InstanceCount),
-                                0, 0);
-      end;
+        aCommandBuffer.CmdDraw(Obj.VertexCount, Max(1, Obj.InstanceCount), BaseVertex, 0);
 
       Inc(CommandCount);
     end;

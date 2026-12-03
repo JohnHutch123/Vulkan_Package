@@ -3468,6 +3468,7 @@ end;
 
 procedure TvgDescriptor_PerFrame_Texture.InvalidateForUpload;
 begin
+  ClearFrameWrites;
   // Deliberately does NOT deactivate. The texture is built from the loaded
   // source, not from per frame data, so tearing it down here left an active
   // object holding a nil / half built TpvVulkanTexture - which is exactly what
