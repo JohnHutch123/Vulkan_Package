@@ -2724,6 +2724,7 @@ TvgBaseComponent = class(TComponent)
 
   TvgSwapChain = class(TvgBaseComponent)
   Private
+    fRebuildAfterPresent: Boolean;
 
     function GetSurface: TvgSurface;
     procedure SetSurface(const Value: TvgSurface);
@@ -2910,8 +2911,31 @@ TvgBaseComponent = class(TComponent)
   TvgCommandBufferEvent = Procedure(const aCommandBuffer:TvgCommandBuffer)  of Object;
 
 
+  // Attach the same chain to dispatches that share writable state across queues.
+  // Its semaphore pair advances only after a successful queue submission.
+  IvgSubmissionChain = interface
+    function PreviousSignal: TVkSemaphore;
+    function NextSignal: TVkSemaphore;
+    procedure Advance;
+  end;
+
+  TvgSubmissionChain = class(TInterfacedObject, IvgSubmissionChain)
+  private
+    fSignals: array[0..1] of TpvVulkanSemaphore;
+    fNext: Integer;
+    fStarted: Boolean;
+  public
+    constructor Create(aDevice: TpvVulkanDevice);
+    destructor Destroy; override;
+    function PreviousSignal: TVkSemaphore;
+    function NextSignal: TVkSemaphore;
+    procedure Advance;
+  end;
+
   TvgCommandBuffer = class(TvgBaseObject)
   private
+    procedure SubmitChained(aQueue: TpvVulkanQueue; aWaitStage: TVkPipelineStageFlags;
+      aWait, aSignal: TpvVulkanSemaphore; aFence: TpvVulkanFence);
     function GetCommandBufferLevel: TvgCommandBufferLevel;
 
     procedure SetCommandBufferLevel(const Value: TvgCommandBufferLevel);
@@ -2924,6 +2948,8 @@ TvgBaseComponent = class(TComponent)
     fVulkanCommandBuffer : TpvVulkanCommandBuffer ;
     fBufferFence         : TpvVulkanFence;
     fFenceSet            : Boolean;
+    fUnfencedQueue       : TpvVulkanQueue;
+    fChains: TArray<IvgSubmissionChain>;
     fIsSingleUse         : Boolean;
 
     fCommandLevel        : TvgCommandBufferLevel;
@@ -2978,6 +3004,7 @@ TvgBaseComponent = class(TComponent)
                             const aSignalSemaphore:TpvVulkanSemaphore;
                             const aUseFence:boolean;
                             const aDoWaitAndResetFence:boolean);
+     procedure OrderSubmission(const aChain: IvgSubmissionChain);
      Function WaitOnFence : Boolean;
      procedure Reset;
 
@@ -11591,39 +11618,25 @@ end;
 { TvgSwapChain }
 
 function TvgSwapChain.AcquireNextImage(ImageAvailable:TpvVulkanSemaphore; aFence:TpvVulkanFence)   : Boolean;
-  Var VR:TVkResult;
+var
+  VR: TVkResult;
 begin
-  Result:=False;
-  If not assigned(fVulkanSwapChain) then exit;
-
-  Try
-
-    VR := fVulkanSwapChain.AcquireNextImage(ImageAvailable, aFence, 100000000);   //check time out
-
-    If VR=VK_SUCCESS then
-    Begin
-      Result:=True;
-    end else
-    Begin
-      //need to rebuild soon but next image has beeen aquired.
-      If assigned(fLinker) then
-         fLinker.FlagSwapChainRebuild   ;
-    End;
-
-  Except
-
-    On E:EpvVulkanResultException do
-    Begin
-      VR:=E.ResultCode;
-      If VR<VK_SUCCESS then
-      Begin
-        //need to rebuild now
-        If assigned(fLinker) then
-           fLinker.FlagSwapChainRebuild   ;
-        Result := AcquireNextImage(ImageAvailable, aFence);
-      End;
-    End;
-  End;
+  Result := False;
+  if not Assigned(fVulkanSwapChain) then Exit;
+  try
+    VR := fVulkanSwapChain.AcquireNextImage(ImageAvailable, aFence, 100000000);
+  except
+    on E: EpvVulkanResultException do
+    begin
+      if E.ResultCode <> VK_ERROR_OUT_OF_DATE_KHR then raise;
+      VR := E.ResultCode;
+    end;
+  end;
+  // A suboptimal acquisition still owns the image and signals the semaphore.
+  fRebuildAfterPresent := VR = VK_SUBOPTIMAL_KHR;
+  Result := (VR = VK_SUCCESS) or fRebuildAfterPresent;
+  if (VR = VK_ERROR_OUT_OF_DATE_KHR) and Assigned(fLinker) then
+    fLinker.FlagSwapChainRebuild;
 end;
 
 procedure TvgSwapChain.BuildALLImagesColorSpaces;
@@ -12083,44 +12096,25 @@ begin
 end;
 
 function TvgSwapChain.QueuePresent(const aQueue: TpvVulkanQueue; RenderingFinishedSemaphore:TpvVulkanSemaphore): Boolean;
-  Var VR:TVkResult;
+var
+  VR: TVkResult;
 begin
-  Result:=False;
-
-  If not assigned(fVulkanSwapChain) then exit;
-  If not assigned(aQueue) then exit;
-
-  Try
+  Result := False;
+  if not Assigned(fVulkanSwapChain) or not Assigned(aQueue) then Exit;
+  try
     VR := fVulkanSwapChain.QueuePresent(aQueue, RenderingFinishedSemaphore);
-
-    If VR=VK_SUCCESS then
-    Begin
-      Result:=True;
-    end else
-    Begin
-      If assigned(fLinker) then
-         fLinker.FlagSwapChainRebuild   ;
-     // else
-      //need to rebuild soon but next image has beeen aquired.
-      // fRebuildNeeded := True;
-    End;
-
-  Except
-    On E:EpvVulkanResultException do
-    Begin
-      VR:=E.ResultCode;
-      If VR<VK_SUCCESS then
-      Begin
-        //need to rebuild now
-        If assigned(fLinker) then
-           fLinker.FlagSwapChainRebuild   ;
-
-        If RecreateSwapChain then
-           VR := fVulkanSwapChain.QueuePresent(aQueue,Nil);
-        Result:=(VR=VK_SUCCESS);
-      End;
-    End;
-  End;
+  except
+    on E: EpvVulkanResultException do
+    begin
+      if E.ResultCode <> VK_ERROR_OUT_OF_DATE_KHR then raise;
+      VR := E.ResultCode;
+    end;
+  end;
+  Result := (VR = VK_SUCCESS) or (VR = VK_SUBOPTIMAL_KHR);
+  if Assigned(fLinker) and (fRebuildAfterPresent or (VR = VK_SUBOPTIMAL_KHR) or
+                             (VR = VK_ERROR_OUT_OF_DATE_KHR)) then
+    fLinker.FlagSwapChainRebuild;
+  fRebuildAfterPresent := False;
 end;
 
 procedure TvgSwapChain.ReadData(Reader: TReader);
@@ -14732,6 +14726,9 @@ begin
   CustomAssert(assigned(fLogicalDevice),'No Logical Device',self);
   CustomAssert(assigned(fLogicalDevice.VulkanDevice),'No VULKAN Logical Device',self);
 
+  for Cmd in fBuffers do
+    if Assigned(Cmd) and (Cmd.BufferState = cbsPending) then Cmd.WaitOnFence;
+
   if assigned(fVulkanCommandPool) and assigned(fLogicalDevice.VulkanDevice) then
      fLogicalDevice.VulkanDevice.commands.ResetCommandPool(fLogicalDevice.VulkanDevice.Handle,
                                                            fVulkanCommandPool.Handle,
@@ -14870,7 +14867,10 @@ begin
   CustomAssert(IsValidHandle,'BeginRecording: Vulkan command buffer handle not valid');
   CustomAssert(fCommandLevel=CB_PRIMARY ,'Command Buffer is NOT Primary');
 
-  fVulkanCommandBuffer.BeginRecording(aFlags) ;
+  fChains := nil;
+  fVulkanCommandBuffer.BeginRecording(aFlags);
+  fIsSingleUse := (BU_ONE_TIME_SUBMIT_BIT in GetUseFlags) or
+    ((aFlags and TVkCommandBufferUsageFlags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)) <> 0);
 
   fCommandCount := 0;
   fBufferState := cbsRecording;
@@ -14882,7 +14882,9 @@ begin
   CustomAssert(IsValidHandle,'BeginRecordingPrimary: Vulkan command buffer handle not valid');
   CustomAssert(fCommandLevel=CB_PRIMARY ,'Command Buffer is NOT Primary');
 
-  fVulkanCommandBuffer.BeginRecordingPrimary ;
+  fChains := nil;
+  fVulkanCommandBuffer.BeginRecordingPrimary;
+  fIsSingleUse := BU_ONE_TIME_SUBMIT_BIT in GetUseFlags;
 
   fCommandCount := 0;
   fBufferState := cbsRecording;
@@ -15712,6 +15714,111 @@ begin
 end;
 
 
+var
+  SubmissionChainLock: TCriticalSection;
+
+constructor TvgSubmissionChain.Create(aDevice: TpvVulkanDevice);
+begin
+  inherited Create;
+  fSignals[0] := TpvVulkanSemaphore.Create(aDevice, 0);
+  fSignals[1] := TpvVulkanSemaphore.Create(aDevice, 0);
+end;
+
+destructor TvgSubmissionChain.Destroy;
+begin
+  fSignals[1].Free;
+  fSignals[0].Free;
+  inherited;
+end;
+
+function TvgSubmissionChain.PreviousSignal: TVkSemaphore;
+begin
+  if fStarted then Result := fSignals[1 - fNext].Handle
+  else Result := VK_NULL_HANDLE;
+end;
+
+function TvgSubmissionChain.NextSignal: TVkSemaphore;
+begin
+  Result := fSignals[fNext].Handle;
+end;
+
+procedure TvgSubmissionChain.Advance;
+begin
+  fStarted := True;
+  fNext := 1 - fNext;
+end;
+
+procedure TvgCommandBuffer.OrderSubmission(const aChain: IvgSubmissionChain);
+var
+  Chain: IvgSubmissionChain;
+begin
+  RequireState([cbsRecording], 'OrderSubmission requires a recording command');
+  if fCommandLevel <> CB_PRIMARY then
+    raise EvgVulkanException.Create('OrderSubmission requires a primary command');
+  if not Assigned(aChain) then raise EArgumentNilException.Create('aChain');
+  for Chain in fChains do
+    if Chain = aChain then Exit;
+  fChains := fChains + [aChain];
+end;
+
+procedure TvgCommandBuffer.SubmitChained(aQueue: TpvVulkanQueue; aWaitStage: TVkPipelineStageFlags;
+  aWait, aSignal: TpvVulkanSemaphore; aFence: TpvVulkanFence);
+var
+  Info: TVkSubmitInfo;
+  Command: TVkCommandBuffer;
+  Waits, Signals: TArray<TVkSemaphore>;
+  Stages: TArray<TVkPipelineStageFlags>;
+  Chain: IvgSubmissionChain;
+  Previous: TVkSemaphore;
+  W, S: Integer;
+begin
+  W := 0;
+  S := 0;
+  SetLength(Waits, Length(fChains) + 1);
+  SetLength(Stages, Length(Waits));
+  SetLength(Signals, Length(Waits));
+  if Assigned(aWait) then
+  begin
+    Waits[W] := aWait.Handle;
+    Stages[W] := aWaitStage;
+    Inc(W);
+  end;
+  if Assigned(aSignal) then
+  begin
+    Signals[S] := aSignal.Handle;
+    Inc(S);
+  end;
+  SubmissionChainLock.Enter;
+  try
+    for Chain in fChains do
+    begin
+      Previous := Chain.PreviousSignal;
+      if Previous <> VK_NULL_HANDLE then
+      begin
+        Waits[W] := Previous;
+        Stages[W] := TVkPipelineStageFlags(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        Inc(W);
+      end;
+      Signals[S] := Chain.NextSignal;
+      Inc(S);
+    end;
+    Command := fVulkanCommandBuffer.Handle;
+    Info := Default(TVkSubmitInfo);
+    Info.sType := VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    Info.commandBufferCount := 1;
+    Info.pCommandBuffers := @Command;
+    Info.waitSemaphoreCount := W;
+    Info.pWaitSemaphores := @Waits[0];
+    Info.pWaitDstStageMask := @Stages[0];
+    Info.signalSemaphoreCount := S;
+    Info.pSignalSemaphores := @Signals[0];
+    aQueue.Submit(1, @Info, aFence);
+    for Chain in fChains do Chain.Advance;
+  finally
+    SubmissionChainLock.Leave;
+  end;
+end;
+
 procedure TvgCommandBuffer.ExecuteCommand(const aQueue: TpvVulkanQueue;
   const aWaitDstStageFlags: TVkPipelineStageFlags;
   const aWaitSemaphore:TpvVulkanSemaphore;
@@ -15719,95 +15826,27 @@ procedure TvgCommandBuffer.ExecuteCommand(const aQueue: TpvVulkanQueue;
   const aUseFence: boolean;
   const aDoWaitAndResetFence: boolean);
 
- // Var SingleUse : Boolean;
-
+var
+  Fence: TpvVulkanFence;
 begin
-  if (fCommandLevel <> CB_PRIMARY) then exit;  //cant execute a secondary commend
-
-
+  if fCommandLevel <> CB_PRIMARY then Exit;
   RequireState([cbsExecutable], 'Command requires EXECUTABLE state');
-  CustomAssert(IsValidHandle,'ExecuteCommand: Vulkan command buffer handle not valid');
+  Fence := nil;
+  if aUseFence then
+  begin
+    Fence := fBufferFence;
+    if not Assigned(Fence) then raise EvgVulkanException.Create('Missing submission fence');
+  end;
 
-
-            fVulkanCommandBuffer.Execute(aQueue,
-                                         aWaitDstStageFlags,
-                                         aWaitSemaphore,
-                                         aSignalSemaphore,
-                                         fBufferFence,
-                                         aDoWaitAndResetFence); //if a fence provided then wait on fence OR not
-
-  If fIsSingleUse then
-    fBufferState := cbsInvalid
+  if Length(fChains) > 0 then
+    SubmitChained(aQueue, aWaitDstStageFlags, aWaitSemaphore, aSignalSemaphore, Fence)
   else
-  if aUseFence and (not aDoWaitAndResetFence) then
-  Begin
-    //Submitted without blocking, so the GPU may still be reading this buffer.
-    //Record that, so PrepareForRecording waits on the fence before the buffer
-    //is reused.  Without this WaitOnFence exits immediately on fFenceSet and
-    //the buffer could be re-recorded while still executing.
-    fBufferState := cbsPending;
-    fFenceSet    := True;
-  End;
-
- (*
-
-  if not assigned(fVulkanCommandBuffer) then exit;
-  if (fVulkanCommandBuffer.Handle=VK_NULL_HANDLE) then exit;
-  if NOT assigned(fBufferFence) then exit;
-
-
-  SingleUse := IsSingleUseCommand;
-
-  if (fBufferState=BS_PENDING) then
-    SetBufferState(BS_EXECUTABLE);
-
-
-  if (fBufferState=BS_EXECUTABLE) then
-  Begin
-    Try
-       if aUseFence then
-       Begin
-
-            fVulkanCommandBuffer.Execute(aQueue,
-                                         aWaitDstStageFlags,
-                                         aWaitSemaphore,
-                                         aSignalSemaphore,
-                                         fBufferFence,
-                                         aDoWaitAndResetFence); //if a fence provided then wait on fence OR not
-
-            if SingleUse then
-                SetBufferState(BS_INVALID)
-            else
-            if not aDoWaitAndResetFence then
-            Begin
-                SetBufferState(BS_PENDING);   //waiting to finish
-                fFenceSet := True;
-            end;
-
-      end else
-      Begin
-            fVulkanCommandBuffer.Execute(aQueue,
-                                         aWaitDstStageFlags,
-                                         aWaitSemaphore,
-                                         aSignalSemaphore,
-                                         nil,
-                                         False); //if a fence provided then wait on fence OR not
-
-            if SingleUse then
-                SetBufferState(BS_INVALID)
-            else
-            Begin
-                //SetBufferState(BS_PENDING);   //waiting to finish
-                fFenceSet := False;
-            end;
-      End;
-    Except
-      SetBufferState(BS_INVALID);
-    End;
-  End ;
- // else
- //   CustomAssert((fBufferState = BS_RECORDING) ,'Not valid Buffer State');
-  *)
+    fVulkanCommandBuffer.Execute(aQueue, aWaitDstStageFlags, aWaitSemaphore,
+                               aSignalSemaphore, Fence, False);
+  fFenceSet := Assigned(Fence);
+  if not fFenceSet then fUnfencedQueue := aQueue;
+  fBufferState := cbsPending;
+  if aDoWaitAndResetFence then WaitOnFence;
 end;
 
 function TvgCommandBuffer.GetCommandBufferLevel: TvgCommandBufferLevel;
@@ -15942,6 +15981,8 @@ end;
 
 procedure TvgCommandBuffer.SetDisabled;
 begin
+  if fBufferState = cbsPending then WaitOnFence;
+  fChains := nil;
   Inherited;
 
   If assigned(fVulkanCommandBuffer) then
@@ -16008,50 +16049,22 @@ if fBufferState <> cbsRECORDING then
 end;
 
 function TvgCommandBuffer.WaitOnFence: Boolean;
- // Var VR:TvkResult;
 begin
-  Result:=True;
-
-  if not fFenceSet then
-      Exit;
-
-  if not assigned(fBufferFence) then exit;
-
-  fBufferFence.WaitFor;    //Still waiting
-  fBufferFence.Reset ;
-
-
-  fFenceSet := False;
-
-  if fBufferState =  cbsPending then
-     fBufferState := cbsExecutable;
-
-
- (*
-  If not fFenceSet then exit;
-
-  if fCommandLevel<>CB_PRIMARY then exit;     //must be a PRIMARY command
-
-  if not assigned(fBufferFence) then exit;
-
-  fBufferFence.WaitFor;    //Still waiting
-  fBufferFence.Reset ;
-
-  fFenceSet := False;
-
- *)
-(*
-  VR := fBufferFence.GetStatus;
-  case VR of
-      VK_SUCCESS :    fBufferFence.Reset ;     //OK
-      VK_NOT_READY :Begin
-                      fBufferFence.WaitFor;    //Still waiting
-                      fBufferFence.Reset ;
-                    End;
-    else                                      //something is wrong
-      Result := False;
+  Result := True;
+  if fFenceSet then
+  begin
+    fBufferFence.WaitFor;
+    fBufferFence.Reset;
+    fFenceSet := False;
+  end
+  else if Assigned(fUnfencedQueue) then
+  begin
+    fUnfencedQueue.WaitIdle;
+    fUnfencedQueue := nil;
   end;
-  *)
+  if fBufferState = cbsPending then
+    if fIsSingleUse then fBufferState := cbsInvalid
+    else fBufferState := cbsExecutable;
 end;
 
 { TvgGraphicsPipeline }
@@ -26359,6 +26372,8 @@ begin
 end;
 
 procedure TvgFrame.StartFramePrepare;
+var
+  Acquired: Boolean;
 begin
   CustomAssert((fState=vgcsActive) ,'Frame not active' ,Self);
 
@@ -26402,16 +26417,17 @@ begin
   //  ends, which is what lets the offscreen blit go into the same command
   //  buffer as the render - see RecordPresentBlit.
   //--------------------------------------------------------------------------
-  If not fLinker.SwapChain.AcquireNextImage(fImageAvailableSemaphore, nil) then
-  Begin
-    //Acquire failed (usually an out-of-date swapchain; AcquireNextImage has
-    //already flagged the rebuild).  Release BOTH locks - leaving them set
-    //leaves the linker permanently unable to start another frame, which
-    //presents as a frozen picture with no error.
-    fFrameRenderLock := False;
-    fLinker.VulkanPaint_Cancel;
-    exit;
-  End;
+  Acquired := False;
+  try
+    Acquired := fLinker.SwapChain.AcquireNextImage(fImageAvailableSemaphore, nil);
+  finally
+    if not Acquired then
+    begin
+      fFrameRenderLock := False;
+      fLinker.VulkanPaint_Cancel;
+    end;
+  end;
+  if not Acquired then Exit;
 
   fImageIndex := fLinker.SwapChain.CurrentImageIndex;
 
@@ -29842,7 +29858,6 @@ var
   DD: TvgDescriptorData;
   DF: TvgDescriptorPerFrameData;
   NeedsReflush: Boolean;
-  NeedsWrite: array of Boolean;
   WriteCount: TvkUint32;
 
   //True when THIS frame's descriptor set does not yet carry the payload of the
@@ -29864,7 +29879,7 @@ var
       LDF := LDD.FrameData[aFrameIndex];
       If not assigned(LDF) then Continue;
 
-      If LDF.UploadNeeded or (not LDF.IsFrameWritten(aFrameIndex)) then
+      If not LDF.IsFrameWritten(aFrameIndex) then
         Exit(True);
     End;
   end;
@@ -29889,18 +29904,6 @@ begin
       SD.Active := True;
   end;
 
-  // Snapshot BEFORE uploading : the upload itself clears UploadNeeded, so
-  // testing it afterwards would skip the very write it was asking for.
-  SetLength(NeedsWrite, fDescriptorCol.Count);
-  for I := 0 to fDescriptorCol.Count - 1 do
-  begin
-    SD := fDescriptorCol.Items[I];
-    if Assigned(SD) then
-      NeedsWrite[I] := FrameNeedsWrite(SD.Descriptor)
-    else
-      NeedsWrite[I] := False;
-  end;
-
   for I := 0 to fDescriptorCol.Count - 1 do
   begin
     SD := fDescriptorCol.Items[I];
@@ -29920,8 +29923,6 @@ begin
 
     for I := 0 to fDescriptorCol.Count - 1 do
     begin
-      if not NeedsWrite[I] then Continue;
-
       SD := fDescriptorCol.Items[I];
 
       if Assigned(SD) then
@@ -29929,7 +29930,7 @@ begin
       else
         D := nil;
 
-      If assigned(D) and (D.active) then
+      If assigned(D) and D.Active and FrameNeedsWrite(D) then
       Begin
         WriteCount := D.GetDescriptorCountForWrite(aFrameIndex);
 
@@ -34138,15 +34139,12 @@ begin
 
   fUploadNeeded := Value;
 
-  If Value then
-  Begin
-    ClearFrameWrites;    //payload changed - every frame needs re-writing
-    InvalidateForUpload;
-  End;
+  if Value then InvalidateForUpload;
 end;
 
 procedure TvgDescriptorPerFrameData.InvalidateForUpload;
 begin
+  ClearFrameWrites;
   // Default : the Vulkan resource is rebuilt from the current data on the next
   // activation (see the buffer descendants, which size the buffer in SetEnabled).
   SetActiveState(False);
@@ -34177,6 +34175,7 @@ end;
 
 Initialization
 
+  SubmissionChainLock := TCriticalSection.Create;
   gShaderFileCache     := TDictionary<String, String>.Create;
   gShaderFileCacheLock := TCriticalSection.Create;
 
@@ -34194,7 +34193,8 @@ Initialization
 
 Finalization
    FreeAndNil(gShaderFileCache);
-   FreeAndNil(gShaderFileCacheLock);
+   FreeAndNil(SubmissionChainLock);
+  FreeAndNil(gShaderFileCacheLock);
 
    If assigned(DescriptorTypeList) then
      FreeAndNil(DescriptorTypeList);

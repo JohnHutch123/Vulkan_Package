@@ -632,7 +632,7 @@ begin
   else
     // ccCompute
     DstStage := TVkPipelineStageFlags(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    DstAcc   := TVkAccessFlags(VK_ACCESS_SHADER_READ_BIT);
+    DstAcc   := TVkAccessFlags(VK_ACCESS_SHADER_READ_BIT) or TVkAccessFlags(VK_ACCESS_SHADER_WRITE_BIT);
   end;
 
   FillChar(Barrier, SizeOf(Barrier), 0);
