@@ -2,7 +2,7 @@
     <PropertyGroup>
         <ProjectGuid>{356DDF75-3DBC-443F-89E9-544B2ADABEB1}</ProjectGuid>
         <MainSource>VulkanPkg_VCLD370.dpk</MainSource>
-        <ProjectVersion>20.4</ProjectVersion>
+        <ProjectVersion>20.5</ProjectVersion>
         <FrameworkType>VCL</FrameworkType>
         <Base>True</Base>
         <Config Condition="'$(Config)'==''">Release</Config>
