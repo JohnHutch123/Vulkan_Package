@@ -1,12 +1,13 @@
 ﻿<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <Import Project="..\Dependencies.props"/>
     <PropertyGroup>
         <ProjectGuid>{37D3E49B-B817-4763-A03E-8750D5EA3819}</ProjectGuid>
-        <ProjectVersion>20.4</ProjectVersion>
+        <ProjectVersion>20.5</ProjectVersion>
         <FrameworkType>VCL</FrameworkType>
         <MainSource>VulcanTest.dpr</MainSource>
         <Base>True</Base>
         <Config Condition="'$(Config)'==''">Debug</Config>
-        <Platform Condition="'$(Platform)'==''">Win32</Platform>
+        <Platform Condition="'$(Platform)'==''">Win64</Platform>
         <TargetedPlatforms>3</TargetedPlatforms>
         <AppType>Application</AppType>
         <ProjectName Condition="'$(ProjectName)'==''">VulcanTest</ProjectName>
@@ -46,11 +47,17 @@
         <CfgParent>Base</CfgParent>
         <Base>true</Base>
     </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='Win32' and '$(Cfg_2)'=='true') or '$(Cfg_2_Win32)'!=''">
+        <Cfg_2_Win32>true</Cfg_2_Win32>
+        <CfgParent>Cfg_2</CfgParent>
+        <Cfg_2>true</Cfg_2>
+        <Base>true</Base>
+    </PropertyGroup>
     <PropertyGroup Condition="'$(Base)'!=''">
-        <DCC_UnitSearchPath>$(BDS)\Source\DUnit\src;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+        <DCC_UnitSearchPath>$(BDS)\Source\DUnit\src;D:\X1\FastMM5;..\RunTime_Src;..\Samples\Renderers;$(PASVULKAN_DIR)\src;$(PASVULKAN_DIR)\externals\pucu\src;$(PASVULKAN_DIR)\externals\pasgltf\src;$(PASVULKAN_DIR)\externals\pasjson\src;$(PASVULKAN_DIR)\externals\pasmp\src;$(PASVULKAN_DIR)\externals\pasdblstrutils\src;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <Icon_MainIcon>$(BDS)\bin\delphi_PROJECTICON.ico</Icon_MainIcon>
         <SanitizedProjectName>VulcanTest</SanitizedProjectName>
-        <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;$(DCC_Namespace)</DCC_Namespace>
+        <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;PasVulkan;$(DCC_Namespace)</DCC_Namespace>
         <DCC_DcuOutput>.\$(Platform)\$(Config)</DCC_DcuOutput>
         <DCC_ExeOutput>.\$(Platform)\$(Config)</DCC_ExeOutput>
         <DCC_E>false</DCC_E>
@@ -58,15 +65,16 @@
         <DCC_S>false</DCC_S>
         <DCC_F>false</DCC_F>
         <DCC_K>false</DCC_K>
+        <VerInfo_Locale>3081</VerInfo_Locale>
+        <VerInfo_Keys>CompanyName=;FileVersion=1.0.0.0;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductVersion=1.0.0.0;Comments=;ProgramID=com.embarcadero.$(MSBuildProjectName);FileDescription=$(MSBuildProjectName);ProductName=$(MSBuildProjectName)</VerInfo_Keys>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base_Win32)'!=''">
         <DCC_UsePackage>dxBarRS22;dxSpreadSheetConditionalFormattingDialogsRS22;HistoryFilesR;dxRibbonCustomizationFormRS22;FireDACPgDriver;dxFlowChartAdvancedCustomizeFormRS22;dxGaugeControlRS22;dxFireDACEMFRS22;dxPScxVGridLnkRS22;Hydra_FMX_D22;DBXInterBaseDriver;DataSnapServer;DataSnapCommon;TSSCoreDXE8;dxWizardControlRS22;DbxCommonDriver;vclimg;dbxcds;dxServerModeRS22;DatasnapConnectorsFreePascal;appanalytics;dxEMFRS22;dxADOEMFRS22;dxHttpIndyRequestRS22;vcldb;dxSpreadSheetCoreRS22;dxGDIPlusRS22;CustomIPTransport;Hydra_VCL_D22;dsnap;IndyIPServer;dacfmx220;IndyCore;CloudService;FmxTeeUI;FireDACIBDriver;BetterADO22;ECLPackd22;JvRuntimeDesign;dxPScxPivotGridLnkRS22;vclSvComV8D22;dxComnRS22;OmniThreadLibraryRuntime;cxPivotGridChartRS22;dsnapxml;dxSpellCheckerRS22;dxPScxPCProdRS22;FireDACDb2Driver;dxPScxGridLnkRS22;dxorgcRS22;dxBarExtItemsRS22;dxRibbonRS22;TSSUIDXE8;dxCoreRS22;dxPSdxGaugeControlLnkRS22;cxVerticalGridRS22;frx22;bindcompfmx;dxSkinsCoreRS22;dxSpreadSheetRS22;FireDACODBCDriver;RESTBackendComponents;cxSchedulerRS22;dbrtl;odacvcl220;FireDACCommon;bindcomp;inetdb;cxExportRS22;dxPSDBTeeChartRS22;sdac220;dxPSdxMapControlLnkRS22;DBXOdbcDriver;vclFireDAC;madDisAsm_;sdacvcl220;xmlrtl;dxPSdxDBOCLnkRS22;FireDACCommonDriver;soaprtl;bindengine;vclactnband;FMXTee;dxCloudServiceLibraryRS22;dxOrgChartAdvancedCustomizeFormRS22;bindcompvcl;dxBarExtDBItemsRS22;dxSpreadSheetCoreConditionalFormattingDialogsRS22;Jcl;vclie;dxPSdxDBTVLnkRS22;madExcept_;dxRichEditControlCoreRS22;dxPsPrVwAdvRS22;FireDACMSSQLDriver;DBXInformixDriver;Intraweb;dxPScxExtCommonRS22;DataSnapServerMidas;dsnapcon;DBXFirebirdDriver;dxMapControlRS22;inet;dxPSPrVwRibbonRS22;dxmdsRS22;FireDACMySQLDriver;soapmidas;vclx;dxSpreadSheetReportDesignerRS22;DBXSybaseASADriver;DVPrintSuite22R;dxDockingRS22;RESTComponents;dxTabbedMDIRS22;dxdborRS22;dbexpress;dxPScxTLLnkRS22;IndyIPClient;dxRichEditCoreRS22;FireDACTDataDriver;RemObjects_WebBroker_D22;FireDACSqliteDriver;FireDACDSDriver;DBXSqliteDriver;fmx;dxPSdxFCLnkRS22;IndySystem;TeeDB;tethering;cxSchedulerGridRS22;dxPDFViewerRS22;DataSnapClient;S3D200StdD22;dxNavBarRS22;DataSnapProviderClient;DBXSybaseASEDriver;frxe22;sdacfmx220;DUnitXRuntime;crcontrols220;vcldsnap;dxBarDBNavRS22;dxPSCoreRS22;dxPSRichEditControlLnkRS22;fmxFireDAC;RemObjects_Server_Indy_D22;DBXDb2Driver;S3D200ProD22;DBXOracleDriver;cxGridRS22;JvCore;oraprov220;vclribbon;odacfmx220;odac220;fmxase;vcl;DBXMSSQLDriver;IndyIPCommon;CodeSiteExpressPkg;DataSnapFireDAC;FireDACDBXDriver;cxPivotGridRS22;dxtrmdRS22;RemObjects_Server_Synapse_D22;soapserver;dxPScxSchedulerLnkRS22;dxPSdxPDFViewerLnkRS22;inetdbxpress;FireDACInfxDriver;dxRichEditDocumentModelRS22;dxFireDACServerModeRS22;adortl;cxLibraryRS22;dxPSdxSpreadSheetLnkRS22;dxPSdxLCLnkRS22;madBasic_;FireDACASADriver;dxPScxCommonRS22;emsclientfiredac;rtl;DbxClientDriver;cxGridEMFRS22;Tee;dxFlowChartRS22;dxDBXServerModeRS22;dxPSLnksRS22;dxRichEditControlRS22;Hydra_Core_D22;DataSnapNativeClient;svnui;dac220;dxFlowChartLayoutsRS22;cxTreeListdxBarPopupMenuRS22;IndyProtocols;DBXMySQLDriver;dxPSdxOCLnkRS22;bindcompdbx;TeeUI;PrintSuitePro22R;tdstream220;cxTreeListRS22;frxDB22;FireDACADSDriver;vcltouch;dxADOServerModeRS22;emsclient;dxdbtrRS22;VclSmp;FireDAC;VCLRESTComponents;RemObjects_Synapse_D22;dxTileControlRS22;cxSchedulerRibbonStyleEventEditorRS22;DataSnapConnectors;RemObjects_Indy_D22;fmxobj;JclVcl;dxPSTeeChartRS22;cxPivotGridOLAPRS22;svn;cxSchedulerTreeBrowserRS22;FireDACOracleDriver;fmxdae;cxSchedulerWebServiceStorageRS22;FireDACMSAccDriver;DataSnapIndy10ServerTransport;dxFlowChartDesignerRS22;VulkanPkgR370;$(DCC_UsePackage)</DCC_UsePackage>
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
         <DCC_Namespace>Winapi;System.Win;Data.Win;Datasnap.Win;Web.Win;Soap.Win;Xml.Win;Bde;$(DCC_Namespace)</DCC_Namespace>
         <Manifest_File>$(BDS)\bin\default_app.manifest</Manifest_File>
-        <VerInfo_Keys>CompanyName=;FileVersion=1.0.0.0;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductVersion=1.0.0.0;Comments=;ProgramID=com.embarcadero.$(MSBuildProjectName);FileDescription=$(MSBuildProjectName);ProductName=$(MSBuildProjectName)</VerInfo_Keys>
         <VerInfo_Locale>1033</VerInfo_Locale>
-        <AppEnableRuntimeThemes>true</AppEnableRuntimeThemes>
+        <AppDPIAwarenessMode>none</AppDPIAwarenessMode>
         <UWP_DelphiLogo44>$(BDS)\bin\Artwork\Windows\UWP\delphi_UwpDefault_44.png</UWP_DelphiLogo44>
         <UWP_DelphiLogo150>$(BDS)\bin\Artwork\Windows\UWP\delphi_UwpDefault_150.png</UWP_DelphiLogo150>
     </PropertyGroup>
@@ -91,17 +99,17 @@
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_1_Win32)'!=''">
         <DCC_AdditionalSwitches>-LUDesignIDE</DCC_AdditionalSwitches>
-        <DCC_UnitSearchPath>$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
         <VerInfo_Locale>1033</VerInfo_Locale>
         <DCC_RemoteDebug>false</DCC_RemoteDebug>
         <BT_BuildType>Debug</BT_BuildType>
+        <AppDPIAwarenessMode>none</AppDPIAwarenessMode>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_1_Win64)'!=''">
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
         <VerInfo_Locale>1033</VerInfo_Locale>
-        <DCC_UnitSearchPath>$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <BT_BuildType>Debug</BT_BuildType>
+        <AppDPIAwarenessMode>none</AppDPIAwarenessMode>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_2)'!=''">
         <DCC_LocalDebugSymbols>false</DCC_LocalDebugSymbols>
@@ -109,24 +117,26 @@
         <DCC_SymbolReferenceInfo>0</DCC_SymbolReferenceInfo>
         <DCC_DebugInformation>0</DCC_DebugInformation>
     </PropertyGroup>
+    <PropertyGroup Condition="'$(Cfg_2_Win32)'!=''">
+        <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
+        <VerInfo_Locale>1033</VerInfo_Locale>
+    </PropertyGroup>
     <ItemGroup>
         <DelphiCompile Include="$(MainSource)">
             <MainSource>MainSource</MainSource>
         </DelphiCompile>
-        <DCCReference Include="..\FastMM5\FastMM5.pas"/>
         <DCCReference Include="VulkanTestMF.pas">
             <Form>Form8</Form>
         </DCCReference>
-        <DCCReference Include="RunTime_Src\Vulkan_Components.pas"/>
-        <DCCReference Include="RunTime_Src\Vulkan_WindowVCL.pas"/>
+        <DCCReference Include="..\RunTime_Src\Vulkan_Components.pas"/>
+        <DCCReference Include="..\RunTime_Src\Vulkan_WindowVCL.pas"/>
+        <DCCReference Include="..\Samples\Renderers\Vulkan_Renderer_Single.pas"/>
         <DCCReference Include="VulkanTestDM.pas">
             <Form>DataModule2</Form>
-            <FormType>dfm</FormType>
             <DesignClass>TDataModule</DesignClass>
         </DCCReference>
         <DCCReference Include="VulkanGraphicsEdit.pas">
             <Form>VGEditor</Form>
-            <FormType>dfm</FormType>
         </DCCReference>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
@@ -149,10 +159,8 @@
                     <Source Name="MainSource">VulcanTest.dpr</Source>
                 </Source>
                 <Excluded_Packages>
-                    <Excluded_Packages Name="$(BDSBIN)\dclDataSnapNativeServer220.bpl">Embarcadero DBExpress DataSnap Native Server Components</Excluded_Packages>
-                    <Excluded_Packages Name="$(BDSBIN)\dclbindcompfmx220.bpl">Embarcadero LiveBindings Components FireMonkey</Excluded_Packages>
-                    <Excluded_Packages Name="$(BDSBIN)\dcloffice2k220.bpl">Microsoft Office 2000 Sample Automation Server Wrapper Components</Excluded_Packages>
-                    <Excluded_Packages Name="$(BDSBIN)\dclofficexp220.bpl">Microsoft Office XP Sample Automation Server Wrapper Components</Excluded_Packages>
+                    <Excluded_Packages Name="$(BDSBIN)\dcloffice2k370.bpl">Microsoft Office 2000 Sample Automation Server Wrapper Components</Excluded_Packages>
+                    <Excluded_Packages Name="$(BDSBIN)\dclofficexp370.bpl">Microsoft Office XP Sample Automation Server Wrapper Components</Excluded_Packages>
                 </Excluded_Packages>
             </Delphi.Personality>
             <Deployment Version="5">

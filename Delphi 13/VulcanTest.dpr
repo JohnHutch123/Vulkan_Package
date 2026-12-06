@@ -1,11 +1,16 @@
 program VulcanTest;
 
+{$INCLUDE VulkanPackage.inc}
+
 uses
-  FastMM5 in '..\FastMM5\FastMM5.pas',
+  {$IFDEF FASTMM5}
+  FastMM5,
+  {$ENDIF }
   Vcl.Forms,
   VulkanTestMF in 'VulkanTestMF.pas' {Form8},
-  Vulkan_Components in 'RunTime_Src\Vulkan_Components.pas',
-  Vulkan_WindowVCL in 'RunTime_Src\Vulkan_WindowVCL.pas',
+  Vulkan_Components in '..\RunTime_Src\Vulkan_Components.pas',
+  Vulkan_WindowVCL in '..\RunTime_Src\Vulkan_WindowVCL.pas',
+  Vulkan_Renderer_Single in '..\Samples\Renderers\Vulkan_Renderer_Single.pas',
   VulkanTestDM in 'VulkanTestDM.pas' {DataModule2: TDataModule},
   VulkanGraphicsEdit in 'VulkanGraphicsEdit.pas' {VGEditor};
 

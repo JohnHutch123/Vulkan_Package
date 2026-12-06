@@ -6,18 +6,22 @@ uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Variants, System.Classes, Vcl.Graphics,
   Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vulkan,
   Vulkan_Components, Vulkan_WindowVCL,
-  Data.DB, Datasnap.DBClient, Datasnap.Provider,
-  Data.Win.ADODB,  Vcl.StdCtrls, Vcl.ComCtrls,
+  Vulkan_Components_Scene_Renderer, Vulkan_Renderer_Single,
+  Vcl.StdCtrls, Vcl.ComCtrls,
   Vcl.Buttons, VulkanTestDM;
 
 type
   TForm8 = class(TForm)
+    Button1: TButton;
     Button2: TButton;
     Button3: TButton;
+    Button4: TButton;
+    Button5: TButton;
+    BitBtn1: TBitBtn;
     StatusBar1: TStatusBar;
     BitBtn2: TBitBtn;
     Edit1: TEdit;
-    bitBtn3:TBitBtn;
+    BitBtn3: TBitBtn;
     procedure Button1Click(Sender: TObject);
     procedure Button2Click(Sender: TObject);
     procedure Button4Click(Sender: TObject);
@@ -29,13 +33,13 @@ type
     procedure BitBtn3Click(Sender: TObject);
   private
     { Private declarations }
-    fInstance : TvgInstance;
-    fDevice   : TvgDevice;
-    fSurface  : TvgSurface;
-    fVCLWin   : TvgWindowVCL ;
-    fGP       : TvgGraphicsPipeline;
-  //  fSwapChain: TvgSwapChain;
-  //  fRenderEng : TvgRenderEngine;
+    fInstance       : TvgInstance;
+    fPhysicalDevice : TvgPhysicalDevice;
+    fScreenDevice   : TvgScreenRenderDevice;
+    fLinker         : TvgLinker;
+    fVCLWin         : TvgWindowVCL;
+    fRenderer       : TvgRenderEngine;
+    fScene          : TvgScene;
   public
     { Public declarations }
   end;
@@ -56,7 +60,7 @@ end;
 
 procedure TForm8.BitBtn2Click(Sender: TObject);
 begin
-  If not assigned(fSurface) or Not fSurface.Active   then exit;
+  If not assigned(fInstance) or Not fInstance.Active   then exit;
 
   If assigned(fVCLWin) then
   Begin
@@ -74,13 +78,20 @@ end;
 
 procedure TForm8.Button1Click(Sender: TObject);
 begin
-    fInstance := TvgInstance.Create(self);
+    If assigned(fInstance) then exit;
 
-    fInstance.BuildALLEXtensions;
+    fInstance := TvgInstance.Create(self);
+    fInstance.BuildALLExtensions;
     fInstance.BuildALLLayers;
 
-    fSurface := TvgSurface.Create(self);
-    fSurface.Instance := fInstance;
+    fPhysicalDevice := TvgPhysicalDevice.Create(self);
+    fPhysicalDevice.Instance := fInstance;
+
+    fScreenDevice := TvgScreenRenderDevice.Create(self);
+    fScreenDevice.PhysicalDevice := fPhysicalDevice;
+
+    fLinker := TvgLinker.Create(self);
+    fLinker.ScreenDevice := fScreenDevice;
 
     fVCLWin        := TvgWindowVCL.Create(self) ;
     fVCLWin.Parent := Self;
@@ -89,46 +100,40 @@ begin
     fVCLWin.Width  := 260;
     fVCLWin.Height := 200;
 
-    fVCLWin.Surface:= fSurface;
-    //fSurface.VulkanWindow :=  (fVCLWin as IvgVulkanWindow);
+    fLinker.WindowIntf := fVCLWin;
+    fVCLWin.VulkanLink := fLinker;
 
-    fDevice := TvgDevice.Create(self);
-    fDevice.Instance:= fInstance;
-    fDevice.Surface := fSurface;
-    fDevice.BuildALLExtensions;
+    fRenderer        := TvgRenderEngine_Single.Create(self);
+    fRenderer.Linker := fLinker;
+    fRenderer.RenderPass.BuildStructure;
 
-//    fSwapChain := TvgSwapChain.Create(self);
-//    fSwapChain.Device:=fDevice;
-
-//    fSwapChain.BuildALLImagesColorSpaces;
-//    fSwapChain.BuildALLPresentationModes;
-
-    fGP       := TvgGraphicsPipeline.Create(self);
-    fGP.Device:=fDevice;
-
-
-
+    fScene        := TvgScene.Create(self);
+    fScene.Linker := fLinker;
+    fRenderer.Scene := fScene;
+    fScene.ConnectRenderEngine(fRenderer);
 end;
 
 procedure TForm8.Button2Click(Sender: TObject);
 begin
+  If assigned(fScene) then
+  Begin
+    fScene.ClearScene;
+    FreeAndNil(fScene);
+  End;
+
   If assigned(fInstance) and fInstance.Active then
      fInstance.Active:=False;
 
-//  if Assigned(fRenderEng) then
-//     FreeAndNil(fRenderEng);
-
-//  if assigned(fSwapChain) then
-//    FreeandNil(fSwapChain);
-  if assigned(fGP) then
-    FreeandNil(fGP);
-
+  if assigned(fRenderer) then
+    FreeAndNil(fRenderer);
+  If assigned(fLinker) then
+    FreeAndNil(fLinker);
   if assigned(fVCLWin) then
-    FreeandNil(fVCLWin);
-  If assigned(fDevice) then
-    FreeAndNil(fDevice);
-  If assigned(fSurface) then
-    FreeAndNil(fSurface);
+    FreeAndNil(fVCLWin);
+  If assigned(fScreenDevice) then
+    FreeAndNil(fScreenDevice);
+  If assigned(fPhysicalDevice) then
+    FreeAndNil(fPhysicalDevice);
   If assigned(fInstance) then
     FreeAndNil(fInstance);
 end;
@@ -141,29 +146,8 @@ end;
 
 procedure TForm8.Button4Click(Sender: TObject);
 begin
-
- // If assigned(fInstance) then
- //   fInstance.Active := True;
- (*
-  If assigned(fSurface) then
-     fSurface.Active:=True;
-
-  if assigned(fSwapChain) then
-  Begin
-     fSwapChain.Active:=True;
-     fSwapChain.VulkanPaint;
-  End;
-
-  If assigned(fDevice) then
-     fDevice.Active:=True;
-
- *)
- // If assigned(fVCLWin) then
- //    fVCLWin.Invalidate;
-
-//  If assigned(fSwapChain)
-
- // GP1.Active:=True;
+  If assigned(fInstance) then
+    fInstance.Active := True;
 end;
 
 procedure TForm8.Button5Click(Sender: TObject);
