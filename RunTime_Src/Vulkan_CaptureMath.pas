@@ -297,7 +297,7 @@ begin
   WriteChunk('IHDR', @Header[0], SizeOf(Header));
 
   fIDAT := TMemoryStream.Create;
-  fZip  := TZCompressionStream.Create(fIDAT, zcDefault);
+  fZip  := TZCompressionStream.Create(fIDAT);
 end;
 
 destructor TvgPNGWriter.Destroy;
@@ -340,7 +340,7 @@ var
   R      : Integer;
 begin
   if not Assigned(fZip) then
-    raise EInvalidOpError.Create('PNG already finished');
+    raise Exception.Create('PNG already finished');
   if fRowsDone + aRows > fHeight then
     raise EArgumentException.Create('PNG rows: more rows than the height');
   Filter := 0;
@@ -357,7 +357,7 @@ procedure TvgPNGWriter.Finish;
 begin
   if not Assigned(fZip) then exit;
   if fRowsDone <> fHeight then
-    raise EInvalidOpError.CreateFmt('PNG has %d of %d rows', [fRowsDone, fHeight]);
+    raise Exception.CreateFmt('PNG has %d of %d rows', [fRowsDone, fHeight]);
   FreeAndNil(fZip);          // flushes the deflate stream into fIDAT
   WriteChunk('IDAT', PByte(fIDAT.Memory), Integer(fIDAT.Size));
   WriteChunk('IEND', nil, 0);
