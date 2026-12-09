@@ -291,6 +291,14 @@ type
     FOrthTop            : Double;
     FOrthBottom         : Double;
 
+    // --- Capture window (see SetCaptureWindow) ---
+    FCaptureWindowOn    : Boolean;
+    FCaptureAspect      : Double;
+    FCaptureLeft        : Double;
+    FCaptureTop         : Double;
+    FCaptureRight       : Double;
+    FCaptureBottom      : Double;
+
     // --- Cached Matrices ---
     FViewMatrix              : TpvMatrix4x4D;
     FProjectionMatrix        : TpvMatrix4x4D;
@@ -423,6 +431,40 @@ type
     // --- Projection utilities ---
     procedure SetPerspective(aFOVDegrees, aAspect, aNear, aFar: Double);
     procedure SetOrthographic(aLeft, aRight, aTop, aBottom, aNear, aFar: Double);
+
+    { True-scale orthographic view, for a drawing printed at a known scale.
+      A viewport aViewWidthMm x aViewHeightMm on paper, with aMmPerUnit paper
+      millimetres per model unit, sees (aViewWidthMm / aMmPerUnit) x
+      (aViewHeightMm / aMmPerUnit) model units centred on the view axis.
+      Example: a model in metres at 1:50 is 1000 / 50 = 20 mm per unit (see
+      vgMmPerModelUnit in Vulkan_Capture).  Keeps the near and far planes.
+      The renderer keeps the stored HEIGHT and takes the width from its
+      viewport's aspect, so render into an image of the same shape as the
+      paper viewport (vgCaptureScene does). }
+    procedure SetOrthographicScale(aViewWidthMm, aViewHeightMm, aMmPerUnit: Double);
+
+    { --- Capture window ------------------------------------------------------
+      Draws one tile of a larger picture.  While set, every projection built
+      for a viewport (GetViewProjectionMatrixForAspect, the frustum planes,
+      ScreenToWorldRay ...) ignores the aspect passed in and uses
+      aFullAspect - the shape of the WHOLE picture - and then shows only the
+      part aLeft..aRight x aTop..aBottom of it, as fractions of the whole
+      picture's width and height, 0,0 at the top left.  The fractions may run
+      past 1 for a last tile that overhangs the picture.  The culling volume
+      follows the tile, so each tile draws only what it shows.
+
+      Works for perspective and orthographic alike, so tiles join without
+      seams.  Mono only: the stereo eye projections add their shift on top.
+      Bumps Revision, so a linker redraws.  ClearCaptureWindow puts the camera
+      back to drawing whole viewports. }
+    procedure SetCaptureWindow(aFullAspect, aLeft, aTop, aRight, aBottom: Double);
+    procedure ClearCaptureWindow;
+    property  CaptureWindowOn: Boolean read FCaptureWindowOn;
+    { Whole picture height / tile height while a capture window is set, else
+      1: what a size in pixels measured on the tile is multiplied by.  The
+      level-of-detail view uses it so tiles pick the levels the whole
+      picture would. }
+    function  CaptureWindowScale: Double;
 
     // --- Zoom to fit ---------------------------------------------------
     // The box these take is in WORLD coordinates and double precision - see
@@ -659,7 +701,48 @@ function vgExtractFrustumPlanes(const aVP: TpvMatrix4x4D;
 function vgFrustumTestAABB(const aFrustum: TvgFrustrumPlanes;
                            const aBox    : TvgAABB): Boolean;
 
+{ aProjection narrowed to the window aLeft..aRight x aTop..aBottom of the
+  picture it draws, as fractions of its width and height (0,0 top left, as
+  Vulkan's NDC with the Y-flipped projections of TvgCamera).  The window then
+  fills the viewport.  Applied in clip space, so it is exact for perspective
+  and orthographic projections alike, and depth is unchanged.  A degenerate
+  window returns aProjection unchanged. }
+function vgApplyProjectionWindow(const aProjection: TpvMatrix4x4D;
+                                 aLeft, aTop, aRight, aBottom: Double): TpvMatrix4x4D;
+
 implementation
+
+function vgApplyProjectionWindow(const aProjection: TpvMatrix4x4D;
+                                 aLeft, aTop, aRight, aBottom: Double): TpvMatrix4x4D;
+var
+  X0, X1, Y0, Y1 : Double;
+  SX, TX, SY, TY : Double;
+  C              : Integer;
+begin
+  Result := aProjection;
+  if (aRight <= aLeft) or (aBottom <= aTop) then exit;
+
+  // The window in NDC: x -1 left .. +1 right, y -1 top .. +1 bottom.
+  X0 := 2 * aLeft   - 1;
+  X1 := 2 * aRight  - 1;
+  Y0 := 2 * aTop    - 1;
+  Y1 := 2 * aBottom - 1;
+
+  // ndc' = S * ndc + T maps the window onto -1..+1.  In clip space, before
+  // the divide by w, that is x' = S * x + T * w: row 0 (and row 1 for y)
+  // becomes S times itself plus T times row 3.  RawComponents[column, row].
+  SX := 2 / (X1 - X0);
+  TX := -(X1 + X0) / (X1 - X0);
+  SY := 2 / (Y1 - Y0);
+  TY := -(Y1 + Y0) / (Y1 - Y0);
+  for C := 0 to 3 do
+  begin
+    Result.RawComponents[C, 0] := SX * aProjection.RawComponents[C, 0] +
+                                  TX * aProjection.RawComponents[C, 3];
+    Result.RawComponents[C, 1] := SY * aProjection.RawComponents[C, 1] +
+                                  TY * aProjection.RawComponents[C, 3];
+  end;
+end;
 
 { Reports whether aProjection maps the near plane to z_ndc = 0 (the Vulkan
   convention) or to z_ndc = -1 (the OpenGL convention), by projecting a point
@@ -1593,6 +1676,10 @@ begin
   // value, leaving FProjectionMatrix, FAspectRatio and FUpdateFlags alone.
   // Caller holds FCriticalSection.
 
+  // A capture tile is drawn with the shape of the whole picture, whatever
+  // the viewport's own shape - see SetCaptureWindow.
+  if FCaptureWindowOn then aAspect := FCaptureAspect;
+
   // Guard against a bad viewport.  Applied to BOTH projection types: the
   // orthographic path divides by halfH * aAspect, so a zero aspect is a hard
   // divide-by-zero there rather than merely a wrong-looking image.
@@ -1645,6 +1732,10 @@ begin
                                    0, 0, 1, 0,
                                    0, 0, 0, 1);
   end;
+
+  if FCaptureWindowOn then
+    Result := vgApplyProjectionWindow(Result, FCaptureLeft, FCaptureTop,
+                                      FCaptureRight, FCaptureBottom);
 end;
 
 function TvgCamera.BuildViewForOrigin(const aOrigin: TpvVector3D): TpvMatrix4x4D;
@@ -1978,6 +2069,60 @@ begin
     FNearPlane := Max(0.0001, aNear);
     FFarPlane := Max(FNearPlane + 0.1, aFar);
     InvalidateMatrices([cfProjectionDirty, cfFrustumDirty]);
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+procedure TvgCamera.SetOrthographicScale(aViewWidthMm, aViewHeightMm, aMmPerUnit: Double);
+var
+  HalfW, HalfH : Double;
+begin
+  if (aViewWidthMm <= 0) or (aViewHeightMm <= 0) or (aMmPerUnit <= 0) then exit;
+  HalfW := 0.5 * aViewWidthMm  / aMmPerUnit;
+  HalfH := 0.5 * aViewHeightMm / aMmPerUnit;
+  SetOrthographic(-HalfW, HalfW, HalfH, -HalfH, FNearPlane, FFarPlane);
+end;
+
+procedure TvgCamera.SetCaptureWindow(aFullAspect, aLeft, aTop, aRight, aBottom: Double);
+begin
+  if (aFullAspect <= 0) or (aRight <= aLeft) or (aBottom <= aTop) then exit;
+  FCriticalSection.Enter;
+  try
+    FCaptureWindowOn := True;
+    FCaptureAspect   := aFullAspect;
+    FCaptureLeft     := aLeft;
+    FCaptureTop      := aTop;
+    FCaptureRight    := aRight;
+    FCaptureBottom   := aBottom;
+    InvalidateMatrices([cfProjectionDirty, cfFrustumDirty]);
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+procedure TvgCamera.ClearCaptureWindow;
+begin
+  FCriticalSection.Enter;
+  try
+    if FCaptureWindowOn then
+    begin
+      FCaptureWindowOn := False;
+      InvalidateMatrices([cfProjectionDirty, cfFrustumDirty]);
+    end;
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+function TvgCamera.CaptureWindowScale: Double;
+begin
+  FCriticalSection.Enter;
+  try
+    if FCaptureWindowOn then
+      Result := 1.0 / (FCaptureBottom - FCaptureTop)
+    else
+      Result := 1.0;
   finally
     FCriticalSection.Leave;
   end;

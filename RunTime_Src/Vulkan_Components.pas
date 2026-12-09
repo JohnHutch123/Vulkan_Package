@@ -1740,6 +1740,7 @@ TvgBaseComponent = class(TComponent)
     fLastSampleY    : Integer;             // Last sampled Y coordinate (center)
 
     FStagingBuffer: TpvVulkanBuffer;
+    fStagingSize  : TvkDeviceSize;   // bytes FStagingBuffer holds
 
     fCommandPool  : TvgCommandBufferPool;
     fCommandBuffer: TvgCommandBuffer;
@@ -1755,7 +1756,12 @@ TvgBaseComponent = class(TComponent)
     function GetSubmitQueue: TpvVulkanQueue;
 
     procedure CreateStagingBuffer;           // RENAMED (removed extra 'r')
+    // Grows the staging buffer to at least aBytes; False if it cannot.
+    function  EnsureStagingSize(aBytes: TvkDeviceSize): Boolean;
     procedure CopyPixelsToBuffer(X, Y: Integer);  // MODIFIED
+    // The copy itself: the aWidth x aHeight block at aX, aY, which must lie
+    // inside the image, into the staging buffer, rows packed.
+    procedure CopyRegionToBuffer(aX, aY, aWidth, aHeight: Integer);
     function ReadPixelsFromBuffer: Boolean;       // MODIFIED
 
   Public
@@ -1767,6 +1773,14 @@ TvgBaseComponent = class(TComponent)
 
     // NEW: Multi-pixel sampling method
     function SamplePixelArea(x, y: Integer): Boolean; virtual;
+
+    { Reads the aWidth x aHeight block at aX, aY (top left, clipped to the
+      image) as raw pixels in the image's own format (PixelInfo), rows packed
+      top to bottom: aWidth * PixelInfo.BytesPerPixel bytes a row.  Waits for
+      the copy.  The image must be idle - after the frame that drew it has
+      finished (TvgLinker.VulkanWaitIdle) - and, like SamplePixel, is left in
+      its resting layout.  False when inactive, compressed or out of range. }
+    function ReadRegion(aX, aY, aWidth, aHeight: Integer; out aPixels: TBytes): Boolean;
 
     // NEW: Helper methods to access sampled data
     function GetPixelAt(RelX, RelY: Integer): TvgPixelData;  // Relative to center
@@ -5075,6 +5089,9 @@ TvgBaseComponent = class(TComponent)
 
     Property PresentFrameIndex  : Integer read fPresentFrameIndex;
     Property PrepareFrameIndex  : Integer Read fPrepareFrameIndex;
+    //True from LinkerStartPrepare until LinkerFinishPrepare: a frame is being
+    //drawn (on a worker, with UseThread).  vgCaptureScene waits on it.
+    Property IsRendering        : Boolean Read fLinkRenderLock;
 
     Property Frame[Index:Integer] : TvgFrame Read GetFrame;
 
@@ -21520,6 +21537,9 @@ begin
   // Calculate total buffer size based on sample radius
   TotalPixels := fSampleSize * fSampleSize;
   BufferSize := TvkDeviceSize(fPixelInfo.BytesPerPixel * TotalPixels);
+  // ReadRegion may already have grown it
+  if BufferSize < fStagingSize then
+    BufferSize := fStagingSize;
 
   // Create staging buffer large enough for all pixels
   FStagingBuffer := TpvVulkanBuffer.Create(fSourceBuffer.Linker.ScreenDevice.VulkanDevice,                  //TpvVulkanDevice;
@@ -21537,22 +21557,26 @@ begin
                                           0,                                                  // MemoryPreferredNotHeapFlags:TVkMemoryHeapFlags;
                                           0,                                                  // MemoryPreferredNotHeapFlags:TVkMemoryHeapFlags;
                                           [TpvVulkanBufferFlag.PersistentMapped]) ;          // TpvVulkanBufferFlags
+  fStagingSize := BufferSize;
 
+end;
 
+function TvgPixelSampler.EnsureStagingSize(aBytes: TvkDeviceSize): Boolean;
+begin
+  if assigned(FStagingBuffer) and (fStagingSize >= aBytes) then
+    exit(True);
+  if assigned(FStagingBuffer) then
+    FreeAndNil(FStagingBuffer);
+  fStagingSize := aBytes;
+  CreateStagingBuffer;
+  Result := assigned(FStagingBuffer) and (fStagingSize >= aBytes);
 end;
 
 procedure TvgPixelSampler.CopyPixelsToBuffer(X, Y: Integer);
 var
   HalfSize: Integer;
   StartX, StartY: Integer;
-  HostBarrier: TVkBufferMemoryBarrier;
 begin
-  CustomAssert(assigned(fCommandBuffer), 'Command Buffer NOT assigned');
-
-  fCommandBuffer.Reset;
-
-  fimageBarrier.image := fSourceBuffer.Image.Handle;
-
   // Calculate starting position (top-left corner of sample area)
   HalfSize := fSampleSize div 2;
   StartX   := X - HalfSize;
@@ -21570,11 +21594,22 @@ begin
   fLastSampleX := X;
   fLastSampleY := Y;
 
-  // Set up copy region for entire sample area
-  fcopyRegion.imageOffset.x := StartX;
-  fcopyRegion.imageOffset.y := StartY;
-  fcopyRegion.imageExtent.width := fSampleSize;
-  fcopyRegion.imageExtent.height := fSampleSize;
+  CopyRegionToBuffer(StartX, StartY, fSampleSize, fSampleSize);
+end;
+
+procedure TvgPixelSampler.CopyRegionToBuffer(aX, aY, aWidth, aHeight: Integer);
+var
+  HostBarrier: TVkBufferMemoryBarrier;
+begin
+  CustomAssert(assigned(fCommandBuffer), 'Command Buffer NOT assigned');
+
+  fCommandBuffer.Reset;
+
+  // Set up copy region for the whole block, rows packed
+  fcopyRegion.imageOffset.x := aX;
+  fcopyRegion.imageOffset.y := aY;
+  fcopyRegion.imageExtent.width := aWidth;
+  fcopyRegion.imageExtent.height := aHeight;
 
   fCommandBuffer.PrepareForRecording;
   fCommandBuffer.BeginRecording;
@@ -21685,6 +21720,32 @@ begin
   Result := ReadPixelsFromBuffer;
 end;
 
+function TvgPixelSampler.ReadRegion(aX, aY, aWidth, aHeight: Integer; out aPixels: TBytes): Boolean;
+var
+  Bytes : TvkDeviceSize;
+begin
+  Result  := False;
+  aPixels := nil;
+  If not fActive then exit;
+  If fPixelInfo.IsCompressed or (fPixelInfo.BytesPerPixel <= 0) then exit;
+
+  // Clip to the image
+  if aX < 0 then begin Inc(aWidth, aX);  aX := 0; end;
+  if aY < 0 then begin Inc(aHeight, aY); aY := 0; end;
+  if aX + aWidth  > Integer(fSourceBuffer.ImageWidth)  then aWidth  := Integer(fSourceBuffer.ImageWidth)  - aX;
+  if aY + aHeight > Integer(fSourceBuffer.ImageHeight) then aHeight := Integer(fSourceBuffer.ImageHeight) - aY;
+  if (aWidth <= 0) or (aHeight <= 0) then exit;
+
+  Bytes := TvkDeviceSize(aWidth) * TvkDeviceSize(aHeight) * TvkDeviceSize(fPixelInfo.BytesPerPixel);
+  if not EnsureStagingSize(Bytes) then exit;
+
+  CopyRegionToBuffer(aX, aY, aWidth, aHeight);
+
+  SetLength(aPixels, Integer(Bytes));
+  FStagingBuffer.FetchData(aPixels[0], 0, Bytes);
+  Result := True;
+end;
+
 function TvgPixelSampler.SamplePixelArea(x, y: Integer): Boolean;
 begin
   // New multi-pixel sampling method
@@ -21745,6 +21806,7 @@ begin
 
   If assigned(FStagingBuffer) then
     FreeAndNil(FStagingBuffer);
+  fStagingSize := 0;
 
   fCommandBuffer := nil;
 

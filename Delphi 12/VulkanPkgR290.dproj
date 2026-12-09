@@ -255,6 +255,8 @@
         <DCCReference Include="..\RunTime_Src\Vulkan_SceneLoaders.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_Components_Light.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_Components_TextureInspector.pas"/>
+        <DCCReference Include="..\RunTime_Src\Vulkan_CaptureMath.pas"/>
+        <DCCReference Include="..\RunTime_Src\Vulkan_Capture.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
