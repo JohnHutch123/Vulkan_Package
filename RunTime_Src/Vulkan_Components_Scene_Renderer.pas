@@ -4121,6 +4121,9 @@ begin
   if not LodView.Ortho and Supports(aTarget, IvgStereoDataTarget, Stereo) and
      Stereo.GetLensTangents(Lens1, Lens2) and (Lens1.Height > 0) then
     LodView.PixelScale := 2 / Lens1.Height;
+  // A capture tile is a part of a taller picture: size things as that
+  // picture would, so the tiles agree on their levels.
+  LodView.PixelScale := LodView.PixelScale * Cam.CaptureWindowScale;
   aTarget.SetLodView(LodView);
 
   // Lights are already world-space (see TvgLight); narrowed to GPU layout

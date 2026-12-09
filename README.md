@@ -189,3 +189,21 @@ every pixel, so there it is the one colour of the sky in that direction. It need
 The sky's up is the package's axis convention; `UpAxis` (`skuWorld`, `skuYUp`, `skuZUp`) sets it by hand
 for a model whose own up axis is the other one. Follow it with `AlignCamera`, which turns the camera to
 the sky's up; on its own a turned sky is seen side-on.
+
+### High-resolution capture (`vgCaptureScene`)
+
+`vgCaptureScene(Linker, Width, Height, BandProc, Error)` (`Vulkan_Capture`) draws the scene again at any
+size - far past the window and the device's largest image - for print or an image file, and hands it back
+a band of RGBA rows at a time, so a sheet at 300 dpi is never held whole. `vgCaptureSceneToPNG` writes it
+straight to a PNG; `vgCaptureSceneToRGBA` returns one buffer.
+
+The linker must draw offscreen (`RenderTarget = RT_FRAME`) and in mono. The picture is drawn as tiles the
+size of the frame image (window size x `FrameResolution`): `TvgCamera.SetCaptureWindow` narrows the camera
+to each tile while keeping the whole picture's shape, so tiles meet without seams for perspective and
+orthographic cameras, and culling and level of detail follow the tile. The HUD is not in the picture;
+the background is the window's clear colour.
+
+For drawings to scale, `TvgCamera.SetOrthographicScale(ViewWidthMm, ViewHeightMm, MmPerUnit)` sets an
+orthographic view in paper millimetres. `Vulkan_CaptureMath` (no Vulkan needed) has the arithmetic:
+model units, `vgMmPerModelUnit`, `vgFitStandardScale` (the largest standard scale that fits), `vgScaleText`,
+`vgPixelsForMm` for a dpi, the tile layout, and `TvgPNGWriter`.
