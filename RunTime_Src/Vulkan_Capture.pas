@@ -162,7 +162,7 @@ begin
     aError := 'A stereo linker cannot be captured; turn Stereo off.'
   else if not Assigned(aLinker.Renderer) or not aLinker.Renderer.Active then
     aError := 'The linker has no active renderer.'
-  else if not Assigned(aLinker.Renderer.GetHUDCamera()) then
+  else if aLinker.Renderer.GetHUDCamera = nil then
     aError := 'The renderer has no active camera.'
   else if (aLinker.RenderWidth = 0) or (aLinker.RenderHeight = 0) then
     aError := 'The window has no size.'
