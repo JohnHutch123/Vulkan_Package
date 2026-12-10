@@ -56,7 +56,7 @@
         <DCC_K>false</DCC_K>
         <VerInfo_Keys>CompanyName=;FileVersion=1.0.0.0;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductVersion=1.0.0.0;Comments=;ProgramID=com.embarcadero.$(MSBuildProjectName);FileDescription=$(MSBuildProjectName);ProductName=$(MSBuildProjectName)</VerInfo_Keys>
         <DCC_DUPLICATE_CTOR_DTOR>false</DCC_DUPLICATE_CTOR_DTOR>
-        <DCC_UnitSearchPath>D:\Vulkan_Package\RunTime_Src;D:\Vulkan_Package\Design_Src;D:\Vulkan_Package\Samples\Renderers;$(PASVULKAN_DIR)\src;$(PASVULKAN_DIR)\externals\pasmp\src;$(PASVULKAN_DIR)\externals\pasjson\src;$(PASVULKAN_DIR)\externals\pucu\src;$(PASVULKAN_DIR)\externals\pasdblstrutils\src;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+        <DCC_UnitSearchPath>D:\Vulkan_Package\RunTime_Src;D:\Vulkan_Package\Design_Src;$(PASVULKAN_DIR)\src;$(PASVULKAN_DIR)\externals\pasmp\src;$(PASVULKAN_DIR)\externals\pasjson\src;$(PASVULKAN_DIR)\externals\pucu\src;$(PASVULKAN_DIR)\externals\pasdblstrutils\src;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <DCC_DcpOutput>.\$(ProductVersion)\$(Platform)\$(Config)</DCC_DcpOutput>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base_Win32)'!=''">

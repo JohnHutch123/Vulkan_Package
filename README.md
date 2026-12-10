@@ -120,14 +120,13 @@ File: `RunTime_Src/Vulkan_WindowSDL2.pas`.
   Main runtime units (core engine/components). Key files:
   - `Vulkan_Components.pas` (base component/state model and shared types)
   - `Vulkan_Components_Scene_Renderer.pas` (scene/object-store/render flow)
+  - `Vulkan_Renderer_Single.pas` (`TvgRenderEngine_Single`, the simple renderer: one worker, all on the main thread; on the palette with the other components)
   - `Vulkan_Components_DataStore.pas` (vertex/index/instance storage model)
   - `Vulkan_Components_Camera.pas`, `Vulkan_WorldAxes.pas`, descriptors/compute/etc.
 - `/home/runner/work/Vulkan_Package/Vulkan_Package/Design_Src`  
   Delphi design-time editors, property editors, and component icons.
 - `/home/runner/work/Vulkan_Package/Vulkan_Package/VulkanShaders`  
   Hand-built GLSL shaders and where the package looks for them.
-- `/home/runner/work/Vulkan_Package/Vulkan_Package/Samples/Renderers`  
-  The single-thread render engine `TvgRenderEngine_Single` and its packages.
 - `/home/runner/work/Vulkan_Package/Vulkan_Package/Tests`  
   Console `.dpr` tests (no external test framework), run by `RunTests.bat`.
 - `/home/runner/work/Vulkan_Package/Vulkan_Package/Tools/VulkanEnumCheck`  
