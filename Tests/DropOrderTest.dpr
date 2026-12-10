@@ -29,7 +29,7 @@ uses
   Vulkan_Loader_OBJ;
 
 type
-  //SetDesigning and Loading are protected
+  //SetDesigning is protected
   TCompAccess = class(TComponent);
 
 var
@@ -269,8 +269,10 @@ end;
 
 procedure TestNotWhenRunningOrLoading;
 var
-  F  : TComponent;
-  Lk : TvgLinker;
+  F   : TComponent;
+  Src : TDataModule;
+  Bin : TMemoryStream;
+  Lk  : TvgLinker;
   S  : TvgScene;
   TM : TvgToolManager;
 begin
@@ -288,19 +290,39 @@ begin
     F.Free;
   end;
 
-  //a form loading: a link the user cleared stays cleared
-  F := DesignForm;
+  //a form loading: a link the user cleared stays cleared.  A real load,
+  //into a designing module, of a linker and a scene with no Linker stored.
+  Src := TDataModule.CreateNew(nil);
+  Bin := TMemoryStream.Create;
   try
-    TCompAccess(F).Loading;
-    Lk := TvgLinker.Create(F);
-    S  := TvgScene.Create(F);
-    Check('loading: Scene.Linker stays nil', S.Linker = nil, True);
+    Lk := TvgLinker.Create(Src);
+    Lk.Name := 'Linker1';
+    S  := TvgScene.Create(Src);
+    S.Name := 'Scene1';
+    S.Linker := nil;
+    Bin.WriteComponent(Src);
+    Src.Free;
+    Src := nil;
+
+    F := TDataModule.CreateNew(nil);
+    try
+      TCompAccess(F).SetDesigning(True, True);
+      Bin.Position := 0;
+      Bin.ReadComponent(F);
+      S := F.FindComponent('Scene1') as TvgScene;
+      Check('loading: scene read', Assigned(S), True);
+      Check('loading: Scene.Linker stays nil', Assigned(S) and (S.Linker = nil), True);
+    finally
+      F.Free;
+    end;
   finally
-    F.Free;
+    Bin.Free;
+    Src.Free;
   end;
 end;
 
 begin
+  RegisterClasses([TvgLinker, TvgScene]);
   try
     TestSceneAndLinker;
     TestToolManager;
