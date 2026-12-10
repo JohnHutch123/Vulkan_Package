@@ -20,7 +20,7 @@ begin
   Application.Initialize;
   Application.MainFormOnTaskbar := True;
   Application.CreateForm(TForm8, Form8);
-  Application.CreateForm(TDataModule2, DataModule2);
-  Application.CreateForm(TVGEditor, VGEditor);
+//  Application.CreateForm(TDataModule2, DataModule2);
+//  Application.CreateForm(TVGEditor, VGEditor);
   Application.Run;
 end.

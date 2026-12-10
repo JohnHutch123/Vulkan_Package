@@ -11,7 +11,6 @@ object Form8: TForm8
   Font.Name = 'Tahoma'
   Font.Style = []
   OnShow = FormShow
-  PixelsPerInch = 96
   TextHeight = 13
   object Button1: TButton
     Left = 192
