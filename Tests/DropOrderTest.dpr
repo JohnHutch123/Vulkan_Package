@@ -273,6 +273,7 @@ var
   Src : TDataModule;
   Bin : TMemoryStream;
   Lk  : TvgLinker;
+  L   : TvgSceneLoader_OBJ;
   S  : TvgScene;
   TM : TvgToolManager;
 begin
@@ -291,15 +292,15 @@ begin
   end;
 
   //a form loading: a link the user cleared stays cleared.  A real load,
-  //into a designing module, of a linker and a scene with no Linker stored.
+  //into a designing module, of a scene and then a loader with no Scene
+  //stored (only the loader's own Notification would link them).
   Src := TDataModule.CreateNew(nil);
   Bin := TMemoryStream.Create;
   try
-    Lk := TvgLinker.Create(Src);
-    Lk.Name := 'Linker1';
     S  := TvgScene.Create(Src);
     S.Name := 'Scene1';
-    S.Linker := nil;
+    L  := TvgSceneLoader_OBJ.Create(Src);
+    L.Name := 'Loader1';
     Bin.WriteComponent(Src);
     Src.Free;
     Src := nil;
@@ -309,9 +310,9 @@ begin
       TCompAccess(F).SetDesigning(True, True);
       Bin.Position := 0;
       Bin.ReadComponent(F);
-      S := F.FindComponent('Scene1') as TvgScene;
-      Check('loading: scene read', Assigned(S), True);
-      Check('loading: Scene.Linker stays nil', Assigned(S) and (S.Linker = nil), True);
+      L := F.FindComponent('Loader1') as TvgSceneLoader_OBJ;
+      Check('loading: loader read', Assigned(L), True);
+      Check('loading: Loader.Scene stays nil', Assigned(L) and (L.Scene = nil), True);
     finally
       F.Free;
     end;
@@ -322,7 +323,7 @@ begin
 end;
 
 begin
-  RegisterClasses([TvgLinker, TvgScene]);
+  RegisterClasses([TvgScene, TvgSceneLoader_OBJ]);
   try
     TestSceneAndLinker;
     TestToolManager;
