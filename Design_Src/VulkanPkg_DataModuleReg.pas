@@ -167,6 +167,13 @@ type
     procedure Edit; override;
   end;
 
+  { A scene loader's FileName: the same dialog, but the file need not exist
+    yet (a loader that stores writes to it). }
+  TvgLoaderFileNameProperty = class(TvgSceneFileNameProperty)
+  public
+    procedure Edit; override;
+  end;
+
   { Load / clear any TvgScene from its context menu. }
   TvgSceneEditor = class(TComponentEditor)
   public
@@ -259,7 +266,7 @@ function  ArrangeSessionInDesigner(aModule: TvgVulkanDataModule; const aDesigner
 procedure LoadSceneInDesigner(aModule: TvgVulkanDataModule; const aDesigner: IDesigner; aAsk: Boolean);
 
 { Open dialog for a scene file; aFileName in and out. }
-function  PickSceneFile(var aFileName: string): Boolean;
+function  PickSceneFile(var aFileName: string; aMustExist: Boolean = True): Boolean;
 
 { Marks the module and the window's form as modified. }
 procedure NotifySessionModified(aModule: TvgVulkanDataModule; const aDesigner: IDesigner);
@@ -355,6 +362,9 @@ begin
   RegisterPropertyEditor(TypeInfo(string), TvgVulkanDataModule, 'SceneLoaderType', TvgSceneLoaderTypeProperty);
   RegisterPropertyEditor(TypeInfo(string), TvgVulkanDataModule, 'SceneFileName',   TvgSceneFileNameProperty);
   RegisterPropertyEditor(TypeInfo(string), TvgVulkanDataModule, 'RendererType',    TvgRendererTypeProperty);
+
+  //every scene loader's FileName, PRO's too, gets the file-open button
+  RegisterPropertyEditor(TypeInfo(string), TvgSceneLoaderStorer, 'FileName',        TvgLoaderFileNameProperty);
 
   //links across forms and data modules, adding the uses clause as needed
   RegisterPropertyEditor(TypeInfo(TvgLinker),  nil,                 '',       TvgCrossModuleProperty);
@@ -814,14 +824,17 @@ begin
   NotifySessionModified(aModule, aDesigner);
 end;
 
-function PickSceneFile(var aFileName: string): Boolean;
+function PickSceneFile(var aFileName: string; aMustExist: Boolean = True): Boolean;
   Var D : TOpenDialog;
 begin
   D := TOpenDialog.Create(nil);
   Try
     D.Title   := 'Load Scene';
     D.Filter  := SceneLoaderDialogFilter;
-    D.Options := [ofFileMustExist, ofHideReadOnly, ofEnableSizing];
+    If aMustExist then
+      D.Options := [ofFileMustExist, ofHideReadOnly, ofEnableSizing]
+    else
+      D.Options := [ofHideReadOnly, ofEnableSizing];   //a loader that also stores may name a new file
 
     If aFileName <> '' then
     Begin
@@ -1039,6 +1052,16 @@ procedure TvgSceneFileNameProperty.Edit;
 begin
   FileName := GetValue;
   If PickSceneFile(FileName) then
+    SetValue(FileName);
+end;
+
+{ TvgLoaderFileNameProperty }
+
+procedure TvgLoaderFileNameProperty.Edit;
+  Var FileName : string;
+begin
+  FileName := GetValue;
+  If PickSceneFile(FileName, False) then
     SetValue(FileName);
 end;
 

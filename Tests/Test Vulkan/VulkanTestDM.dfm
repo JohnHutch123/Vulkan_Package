@@ -71,7 +71,6 @@ object vgVulkanDataModule1: TvgVulkanDataModule1
     RenderPass.BufDepthCompare = CO_LESS_OR_EQUAL
     RenderPass.MSAASample = COUNT_04_BIT
     RenderPass.SubPassSet = [SPS_G_BUFFER]
-    BaseScene = vgScene1
     GlobalRes.Descriptors = <
       item
         Name = 'ModelViewProj'
