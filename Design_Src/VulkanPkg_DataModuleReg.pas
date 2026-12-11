@@ -172,6 +172,18 @@ type
   TvgLoaderFileNameProperty = class(TvgSceneFileNameProperty)
   public
     procedure Edit; override;
+    { A file that exists, typed or picked, is loaded into the loader's
+      scene straight away. }
+    procedure SetValue(const Value: string); override;
+  end;
+
+  { A scene loader's menu: load its FileName into its Scene, pick a file and
+    load it, clear the scene. }
+  TvgSceneLoaderEditor = class(TComponentEditor)
+  public
+    function  GetVerbCount: Integer; override;
+    function  GetVerb(Index: Integer): string; override;
+    procedure ExecuteVerb(Index: Integer); override;
   end;
 
   { Load / clear any TvgScene from its context menu. }
@@ -358,6 +370,7 @@ begin
  // RegisterComponents('Vulkan Graphics', []);
 
   RegisterComponentEditor(TvgScene, TvgSceneEditor);
+  RegisterComponentEditor(TvgSceneLoaderStorer, TvgSceneLoaderEditor);
 
   RegisterPropertyEditor(TypeInfo(string), TvgVulkanDataModule, 'SceneLoaderType', TvgSceneLoaderTypeProperty);
   RegisterPropertyEditor(TypeInfo(string), TvgVulkanDataModule, 'SceneFileName',   TvgSceneFileNameProperty);
@@ -1065,18 +1078,101 @@ begin
     SetValue(FileName);
 end;
 
+{ Loads aLoader's FileName into its Scene, with the loader's own settings.
+  aAsk, or no file yet: asks for one first.  Says why when it can't. }
+procedure LoadWithLoader(aLoader: TvgSceneLoaderStorer; const aDesigner: IDesigner; aAsk: Boolean);
+  Var FileName : string;
+      PropInfo : PPropInfo;
+      Warnings : TArray<string>;
+begin
+  If not assigned(aLoader) then exit;
+
+  If not assigned(aLoader.Scene) then
+  Begin
+    MessageDlg(aLoader.Name + ' has no Scene: drop a TvgScene on the form, or set Scene.',
+               mtInformation, [mbOK], 0);
+    exit;
+  End;
+
+  PropInfo := GetPropInfo(aLoader, 'FileName');
+  If not assigned(PropInfo) then exit;
+  FileName := GetStrProp(aLoader, PropInfo);
+
+  If aAsk or (FileName = '') or not FileExists(FileName) then
+  Begin
+    If not PickSceneFile(FileName) then exit;
+    If FileName <> GetStrProp(aLoader, PropInfo) then
+    Begin
+      SetStrProp(aLoader, PropInfo, FileName);
+      If assigned(aDesigner) then
+        aDesigner.Modified;
+    End;
+  End;
+
+  Try
+    vgLoadSceneFile(aLoader.Scene, FileName, Warnings, aLoader);
+    ShowSceneLoadWarnings(Warnings);
+  Except
+    On E: Exception do
+      MessageDlg('Scene loader:' + sLineBreak + E.Message, mtError, [mbOK], 0);
+  End;
+end;
+
+procedure TvgLoaderFileNameProperty.SetValue(const Value: string);
+  Var C : TPersistent;
+begin
+  inherited SetValue(Value);
+
+  If (PropCount <> 1) or (Value = '') or not FileExists(Value) then exit;
+  C := GetComponent(0);
+  If (C is TvgSceneLoaderStorer) and assigned(TvgSceneLoaderStorer(C).Scene) then
+    LoadWithLoader(TvgSceneLoaderStorer(C), Designer, False);
+end;
+
+{ TvgSceneLoaderEditor }
+
+function TvgSceneLoaderEditor.GetVerbCount: Integer;
+begin
+  Result := 4;
+end;
+
+function TvgSceneLoaderEditor.GetVerb(Index: Integer): string;
+begin
+  Case Index of
+    0 : Result := vgDesignTitle(Component);
+    1 : Result := '&Load Scene';
+    2 : Result := 'Choose and L&oad Scene File...';
+    3 : Result := '&Clear Scene';
+  else
+    Result := '';
+  End;
+end;
+
+procedure TvgSceneLoaderEditor.ExecuteVerb(Index: Integer);
+  Var L : TvgSceneLoaderStorer;
+begin
+  L := Component as TvgSceneLoaderStorer;
+  Case Index of
+    1 : LoadWithLoader(L, Designer, False);
+    2 : LoadWithLoader(L, Designer, True);
+    3 : If assigned(L.Scene) then
+          L.Scene.ClearScene;
+  End;
+end;
+
 { TvgSceneEditor }
 
 function TvgSceneEditor.GetVerbCount: Integer;
 begin
-  Result := 2;
+  Result := 3;
 end;
 
 function TvgSceneEditor.GetVerb(Index: Integer): string;
 begin
   Case Index of
-    0 : Result := '&Load Scene File...';
-    1 : Result := '&Clear Scene';
+    0 : Result := vgDesignTitle(Component);
+    1 : Result := '&Load Scene File...';
+    2 : Result := '&Clear Scene';
   else
     Result := '';
   End;
@@ -1097,7 +1193,7 @@ begin
 
   Try
     Case Index of
-      0 : If assigned(M) then
+      1 : If assigned(M) then
             LoadSceneInDesigner(M, Designer, True)
           else
           Begin
@@ -1109,7 +1205,7 @@ begin
             End;
           End;
 
-      1 : Scene.ClearScene;
+      2 : Scene.ClearScene;
     End;
   Except
     On E: Exception do
