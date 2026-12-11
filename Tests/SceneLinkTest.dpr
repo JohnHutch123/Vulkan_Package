@@ -270,6 +270,8 @@ begin
     ObjectBinaryToText(Bin, Txt);
     // The leading space keeps "BaseScene = Scene1" from matching.
     Check('DFM stores Scene = Scene1', Pos(' Scene = Scene1', Txt.DataString) > 0, True);
+    // BaseScene is no longer published: only Scene is written.
+    Check('DFM has no BaseScene', Pos('BaseScene', Txt.DataString) = 0, True);
 
     CheckReload(Bin);
 

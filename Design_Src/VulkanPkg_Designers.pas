@@ -473,7 +473,7 @@ end;
 function TvgInstanceEditor.GetVerb(Index: Integer): string;
 begin
   case Index of
-      0: Result := ' Vulkan Graphics Instance (�Datavis)';
+      0: Result := 'Vulkan Graphics Instance (c) Datavis';
       1: Result := '&About this component...';
       2: Result := 'Add &Extensions and Layers...';
     end;
@@ -678,7 +678,7 @@ function TvgDeviceEditor.GetVerb(Index: Integer): string;
 begin
   Result:='' ;
   case Index of
-      0: Result := 'Vulkan Graphics Device (�Datavis)';
+      0: Result := 'Vulkan Graphics Device (c) Datavis';
       1: Result := '&About this component...';
       2: Result := 'Add &Extensions...';
       3: Result := 'Add &Layers...';
@@ -947,7 +947,7 @@ end;
 function TvgLinkEditor.GetVerb(Index: Integer): string;
 begin
   case Index of
-      0: Result := ' Vulkan Graphics Link (�Datavis)';
+      0: Result := 'Vulkan Graphics Link (c) Datavis';
       1: Result := '&About this component...';
       2: Result := 'Add All &Images and Color Spaces Modes...';
       3: Result := 'Add All &Presentation Modes...';

@@ -5913,9 +5913,19 @@ TvgBaseComponent = class(TComponent)
 
 
   Protected
+    { Reads the legacy BaseScene (see fLegacyBaseSceneName) and links it. }
+    procedure ReadLegacyBaseScene(Reader: TReader);
+    procedure DefineProperties(Filer: TFiler); override;
+    procedure Loaded; override;
+
+  Protected
   //Connected Components Device connected in TvgEngine
     fLinker            : TvgLinker;
     fBaseScene         : TvgBaseScene ;
+
+    { Forms saved when BaseScene was published hold "BaseScene = Name": read
+      here and linked in Loaded, once every component of the form exists. }
+    fLegacyBaseSceneName : String;
 
   //internal component
     fRenderPass        : TvgRenderPass;
@@ -6040,6 +6050,10 @@ TvgBaseComponent = class(TComponent)
     constructor Create(AOwner: TComponent); Override;
     destructor Destroy; override;
 
+    { The scene as the base class sees it.  Not published: TvgRenderEngine
+      publishes Scene, and the two are one link. }
+    Property BaseScene     : TvgBaseScene read fBaseScene write SetBaseScene;
+
     { The linker's frame this renderer is preparing - set from
       PrepareRenderEngine to FinishRenderEnginePrepare, nil otherwise.  Not
       published: the frame belongs to the linker and is freed with it, and
@@ -6138,7 +6152,6 @@ TvgBaseComponent = class(TComponent)
 
     Property Linker        : TvgLinker read GetLinker write SetLinker;
     Property RenderPass    : TvgRenderPass read GetRenderPass ;//write SetRenderPass;
-    Property BaseScene     : TvgBaseScene read fBaseScene write SetBaseScene;
 
     Property GlobalRes     : TvgDescriptorSet Read GetGlobalResources ;  //hold shader resource structure and data
 
@@ -7824,16 +7837,17 @@ Procedure TvgInstance.SetUpScreenExtensions;
 
        If fRenderToScreen then
        Begin
+           //a screen needs the surface extensions; the others are used
+           //when the driver lists them (not every one does)
            If (CompareText(String(E.fExtensionName),SE) =0) or
-              (CompareText(String(E.fExtensionName),SE1)=0) or
+              (CompareText(String(E.fExtensionName),SEOS)=0) then
+              E.fExtMode:=VGE_MUST_HAVE
+           else
+           If (CompareText(String(E.fExtensionName),SE1)=0) or
               (CompareText(String(E.fExtensionName),SE2)=0) or
               (CompareText(String(E.fExtensionName),SE3)=0) or
-              (CompareText(String(E.fExtensionName),SE4)=0) or
-              (CompareText(String(E.fExtensionName),SEOS)=0) then
-           Begin
-              E.fExtMode:=VGE_MUST_HAVE;
-             // B:=True;
-           End;
+              (CompareText(String(E.fExtensionName),SE4)=0) then
+              E.fExtMode:=VGE_OPTIONAL;
       //     If not B1 and B2 then
        //       raise EvgVulkanResultException.Create(VK_ERROR_EXTENSION_NOT_PRESENT, 'Required Screen Display Extension NOT found');
        End else   //not rendering to screen
@@ -8027,7 +8041,7 @@ begin
           VGE_MUST_HAVE  :Begin
                           if Not B then
                           Begin
-                             ES:= Format('%s (%s) %s',['Must have instance extension (', String(E.ExtensionName), ') NOT available on this hardware.']);
+                             ES:= Format('Must have instance extension %s is not available on this computer.',[String(E.ExtensionName)]);
                              raise EvgVulkanResultException.Create(VK_ERROR_EXTENSION_NOT_PRESENT, ES);
                           end else
                           Begin
@@ -10927,7 +10941,7 @@ begin
           VGE_MUST_HAVE  :Begin
                           if Not B then
                           Begin
-                             ES:= Format('%s (%s) %s',['Must have instance extension (', String(E.ExtensionName), ') NOT available on this hardware.']);
+                             ES:= Format('Must have device extension %s is not available on %s.',[String(E.ExtensionName), fPhysicalDevice.PhysicalDeviceName]);
                              raise EvgVulkanResultException.Create(VK_ERROR_EXTENSION_NOT_PRESENT, ES);
                           end else
                           Begin
@@ -10942,7 +10956,7 @@ begin
                         end;
         VGE_ON_VALIDATION:If B and fInstance.Validation then
                         Begin
-                          fVulkanDevice.EnabledLayerNames.Add(String(E.ExtensionName));
+                          fVulkanDevice.EnabledExtensionNames.Add(String(E.ExtensionName));
                           E.fEnabled:=True;
                         end;
 
@@ -14366,6 +14380,46 @@ begin
   fBaseScene := nil;
   if assigned(Value) then
     Value.ConnectRenderEngine(Self);
+end;
+
+procedure TvgBaseRenderEngine.DefineProperties(Filer: TFiler);
+begin
+  inherited DefineProperties(Filer);
+  //read only: Scene is what is written now
+  Filer.DefineProperty('BaseScene', ReadLegacyBaseScene, nil, False);
+end;
+
+procedure TvgBaseRenderEngine.ReadLegacyBaseScene(Reader: TReader);
+begin
+  fLegacyBaseSceneName := Reader.ReadIdent;
+end;
+
+procedure TvgBaseRenderEngine.Loaded;
+  Var Root, C : TComponent;
+      Dot     : Integer;
+      N       : String;
+begin
+  inherited Loaded;
+
+  N := fLegacyBaseSceneName;
+  fLegacyBaseSceneName := '';
+  If (N = '') or assigned(fBaseScene) then exit;
+
+  //"Scene1" on this form, or "Form2.Scene1" on another one
+  Root := Owner;
+  Dot  := Pos('.', N);
+  If Dot > 0 then
+  Begin
+    Root := FindGlobalComponent(Copy(N, 1, Dot - 1));
+    N    := Copy(N, Dot + 1, MaxInt);
+  End;
+
+  If assigned(Root) then
+  Begin
+    C := Root.FindComponent(N);
+    If C is TvgBaseScene then
+      SetBaseScene(TvgBaseScene(C));
+  End;
 end;
 
 procedure TvgBaseRenderEngine.SetUpDepthAndMSAA(  aPipe: TvgGraphicPipeline);
@@ -25559,7 +25613,7 @@ begin
           VGE_MUST_HAVE  :Begin
                           if Not B then
                           Begin
-                             ES:= Format('%s (%s) %s',['Must have instance extension (', String(E.ExtensionName), ') NOT available on this hardware.']);
+                             ES:= Format('Must have device extension %s is not available on %s.',[String(E.ExtensionName), fPhysicalDevice.PhysicalDeviceName]);
                              raise EvgVulkanResultException.Create(VK_ERROR_EXTENSION_NOT_PRESENT, ES);
                           end else
                           Begin
@@ -25574,7 +25628,7 @@ begin
                         end;
         VGE_ON_VALIDATION:If B and fInstance.Validation then
                         Begin
-                          fVulkanDevice.EnabledLayerNames.Add(String(E.ExtensionName));
+                          fVulkanDevice.EnabledExtensionNames.Add(String(E.ExtensionName));
                           E.fEnabled:=True;
                         end;
 
@@ -25640,10 +25694,11 @@ procedure TvgScreenRenderDevice.SetUpScreenExtensions;
          B1:Boolean;
 
 
-   Function TestNames(aName:String):Boolean;
+   //used when there; not every driver lists them (most are core since
+   //Vulkan 1.1/1.2), so a device without one still draws
+   Function TestOptionalNames(aName:String):Boolean;
    Begin
      Result:=False;
-     If (CompareText(String(aName),String(VK_KHR_SWAPCHAIN_EXTENSION_NAME))=0)                   then result:=True;
      If (CompareText(String(aName),String(VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME))=0)   then result:=True;
      If (CompareText(String(aName),String(VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME))=0)        then result:=True;
      If (CompareText(String(aName),String(VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME))=0) then result:=True;
@@ -25663,11 +25718,16 @@ Begin
      Begin
        E := TvgExtension(fExtensions.Items[I]);
 
-       If TestNames(String(E.ExtensionName))  then
+       //the swap chain is the only one a screen cannot do without
+       If CompareText(String(E.ExtensionName),String(VK_KHR_SWAPCHAIN_EXTENSION_NAME))=0 then
          Begin
             E.fExtMode:=VGE_MUST_HAVE;
             B1:=True;
-         End;
+         End
+       else
+       //forms saved by earlier versions stored these as must have
+       If TestOptionalNames(String(E.ExtensionName)) then
+            E.fExtMode:=VGE_OPTIONAL;
      End;
 
      If not B1 then
