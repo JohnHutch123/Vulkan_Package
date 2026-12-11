@@ -167,6 +167,15 @@ Type
     end;
 
 
+    { Every Vulkan Graphics component without an editor of its own: the
+      title line (vgDesignTitle) and About, as on TvgInstance. }
+    TvgTitleEditor = class(TComponentEditor)
+     Public
+        function GetVerbCount: Integer; override;
+        function GetVerb(Index: Integer): string; override;
+        procedure ExecuteVerb(Index: Integer); override;
+    end;
+
     TvgDeviceEditor = class(TComponentEditor)
      Public
         function GetVerbCount: Integer; override;
@@ -356,6 +365,8 @@ begin
                                             TvgSceneLoader_OBJ,
                                             TvgSceneLoaderStorer_STL]);
 
+   //the most derived class registered wins: these below for their own
+   RegisterComponentEditor (TvgBaseComponent, TvgTitleEditor);
    RegisterComponentEditor (TvgInstance,      TvgInstanceEditor);
    RegisterComponentEditor (TvgLogicalDevice, TvgDeviceEditor);
    RegisterComponentEditor (TvgLinker,        TvgLinkEditor);
@@ -659,6 +670,31 @@ begin
     SelectPhysicalDevice(Self, vgdsIndex, I, Name);
     Modified;
   End;
+end;
+
+{ TvgTitleEditor }
+
+function TvgTitleEditor.GetVerbCount: Integer;
+begin
+  Result := 2;
+end;
+
+function TvgTitleEditor.GetVerb(Index: Integer): string;
+begin
+  case Index of
+      0: Result := vgDesignTitle(Component);
+      1: Result := '&About this component...';
+  else
+      Result := '';
+  end;
+end;
+
+procedure TvgTitleEditor.ExecuteVerb(Index: Integer);
+begin
+  case Index of
+      0: ; // nothing to do
+      1: MessageDlg(vgDesignTitle(Component) + sLineBreak + 'built by Datavis', mtInformation, [mbOK], 0);
+  end;
 end;
 
 { TvgDeviceEditor }

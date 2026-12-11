@@ -322,6 +322,29 @@ begin
   end;
 end;
 
+// The first line of each component's right-click menu.
+procedure TestDesignTitles;
+var
+  S : TvgScene;
+  L : TvgSceneLoader_OBJ;
+  T : TvgToolManager;
+begin
+  Writeln('Design titles');
+  S := TvgScene.Create(nil);
+  L := TvgSceneLoader_OBJ.Create(nil);
+  T := TvgToolManager.Create(nil);
+  try
+    Check('scene', vgDesignTitle(S) = 'Vulkan Graphics Scene (c) Datavis', True);
+    Check('OBJ loader', vgDesignTitle(L) = 'Vulkan Graphics Scene Loader OBJ (c) Datavis', True);
+    Check('tool manager', vgDesignTitle(T) = 'Vulkan Graphics Tool Manager (c) Datavis', True);
+    Check('nil', vgDesignTitle(nil) = 'Vulkan Graphics (c) Datavis', True);
+  finally
+    T.Free;
+    L.Free;
+    S.Free;
+  end;
+end;
+
 begin
   RegisterClasses([TvgScene, TvgSceneLoader_OBJ]);
   try
@@ -332,6 +355,7 @@ begin
     TestLoader;
     TestNoDisplace;
     TestNotWhenRunningOrLoading;
+    TestDesignTitles;
   except
     on E: Exception do
     begin

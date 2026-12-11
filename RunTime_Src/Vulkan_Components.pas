@@ -6342,6 +6342,12 @@ TvgBaseComponent = class(TComponent)
     for it is ignored, and repeated by its AfterConstruction. }
   function vgLinkable(aComponent: TComponent): Boolean;
 
+  { The first line of a component's right-click menu in the IDE:
+    'Vulkan Graphics Scene Loader OBJ (c) Datavis' for a TvgSceneLoader_OBJ.
+    The class name without its Tvg prefix, words split at capitals and
+    underscores (runs of capitals, OBJ or STL, kept together). }
+  function vgDesignTitle(aComponent: TComponent): string;
+
 
 implementation
 
@@ -6368,6 +6374,37 @@ end;
 function vgLinkable(aComponent: TComponent): Boolean;
 begin
   Result := not (aComponent is TvgBaseComponent) or TvgBaseComponent(aComponent).fConstructed;
+end;
+
+function vgDesignTitle(aComponent: TComponent): string;
+  Var N, W : string;
+      I    : Integer;
+begin
+  If not assigned(aComponent) then exit('Vulkan Graphics (c) Datavis');
+
+  N := aComponent.ClassName;
+  If (Length(N) > 3) and SameText(Copy(N, 1, 3), 'Tvg') then
+    N := Copy(N, 4, MaxInt)
+  else
+  If (Length(N) > 1) and (N[1] = 'T') then
+    N := Copy(N, 2, MaxInt);
+
+  W := '';
+  For I := 1 to Length(N) do
+  Begin
+    If N[I] = '_' then
+    Begin
+      W := W + ' ';
+      continue;
+    End;
+    //a capital starts a word, unless it follows one (OBJ) or a space
+    If (I > 1) and CharInSet(N[I], ['A'..'Z']) and
+       not CharInSet(N[I-1], ['A'..'Z', '_']) then
+      W := W + ' ';
+    W := W + N[I];
+  End;
+
+  Result := 'Vulkan Graphics ' + W + ' (c) Datavis';
 end;
 
 type
