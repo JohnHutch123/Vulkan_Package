@@ -10,7 +10,7 @@ uses
   VulkanTestMF in 'VulkanTestMF.pas' {Form8},
   Vulkan_Components in '..\RunTime_Src\Vulkan_Components.pas',
   Vulkan_WindowVCL in '..\RunTime_Src\Vulkan_WindowVCL.pas',
-  Vulkan_Renderer_Single in '..\Samples\Renderers\Vulkan_Renderer_Single.pas',
+  Vulkan_Renderer_Single in '..\RunTime_Src\Vulkan_Renderer_Single.pas',
   VulkanTestDM in 'VulkanTestDM.pas' {DataModule2: TDataModule},
   VulkanGraphicsEdit in 'VulkanGraphicsEdit.pas' {VGEditor};
 

@@ -840,6 +840,10 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
      // Shared by both AddDescriptor_Texture overloads.
      Function PrepareTextureDescriptor(aDescriptorName: String): TvgDescriptorArray_Texture;
 
+     // Design time: takes a scene on the same form when it has none; lets
+     // go of its scene when that is freed.
+     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
+
    public
 
      Procedure LoadScene;Virtual;Abstract;
@@ -4280,10 +4284,41 @@ end;
 
 procedure TvgSceneLoaderStorer.SetScene(const Value: TvgScene);
 begin
+  if fScene = Value then exit;
+
   if assigned(fScene) then
+  begin
      fScene.ClearScene;
+     fScene.RemoveFreeNotification(Self);
+  end;
 
   fScene := Value;
+
+  //told when the scene is freed, even when it lives on another form
+  if assigned(fScene) then
+     fScene.FreeNotification(Self);
+end;
+
+procedure TvgSceneLoaderStorer.Notification(AComponent: TComponent; Operation: TOperation);
+begin
+  inherited Notification(AComponent, Operation);
+  If aComponent = Self then exit;
+
+  Case Operation of
+     opInsert : Begin
+                  If not vgLinkable(aComponent) then exit;   //still being constructed: told again once it is
+                  If NotificationTestON and Not (csDesigning in ComponentState) then exit;     //don't mess with links at runtime
+
+                  If (aComponent is TvgScene) and not assigned(fScene) then
+                    SetScene(TvgScene(aComponent));
+                End;
+
+     opRemove : Begin
+                  //not SetScene: the scene is going, there is nothing to clear
+                  If aComponent = fScene then
+                    fScene := nil;
+                End;
+  End;
 end;
 
 
