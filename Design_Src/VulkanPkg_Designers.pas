@@ -72,7 +72,8 @@ interface
         PasVulkan.Framework,
         Vulkan_Components_Scene_Renderer,
         Vulkan_Loader_OBJ,
-        Vulkan_LoaderStorer_STL;
+        Vulkan_LoaderStorer_STL,
+        Vulkan_Renderer_Single;
 
 Var
     SortedEnumLists  : Boolean = False;
@@ -351,6 +352,7 @@ begin
                                             TvgLinker,
                                             TvgScene,
                                             TvgToolManager,
+                                            TvgRenderEngine_Single,
                                             TvgSceneLoader_OBJ,
                                             TvgSceneLoaderStorer_STL]);
 

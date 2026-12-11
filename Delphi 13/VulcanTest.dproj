@@ -54,7 +54,7 @@
         <Base>true</Base>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base)'!=''">
-        <DCC_UnitSearchPath>$(BDS)\Source\DUnit\src;D:\X1\FastMM5;..\RunTime_Src;..\Samples\Renderers;$(PASVULKAN_DIR)\src;$(PASVULKAN_DIR)\externals\pucu\src;$(PASVULKAN_DIR)\externals\pasgltf\src;$(PASVULKAN_DIR)\externals\pasjson\src;$(PASVULKAN_DIR)\externals\pasmp\src;$(PASVULKAN_DIR)\externals\pasdblstrutils\src;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+        <DCC_UnitSearchPath>$(BDS)\Source\DUnit\src;D:\X1\FastMM5;..\RunTime_Src;$(PASVULKAN_DIR)\src;$(PASVULKAN_DIR)\externals\pucu\src;$(PASVULKAN_DIR)\externals\pasgltf\src;$(PASVULKAN_DIR)\externals\pasjson\src;$(PASVULKAN_DIR)\externals\pasmp\src;$(PASVULKAN_DIR)\externals\pasdblstrutils\src;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <Icon_MainIcon>$(BDS)\bin\delphi_PROJECTICON.ico</Icon_MainIcon>
         <SanitizedProjectName>VulcanTest</SanitizedProjectName>
         <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;PasVulkan;$(DCC_Namespace)</DCC_Namespace>
@@ -130,7 +130,7 @@
         </DCCReference>
         <DCCReference Include="..\RunTime_Src\Vulkan_Components.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_WindowVCL.pas"/>
-        <DCCReference Include="..\Samples\Renderers\Vulkan_Renderer_Single.pas"/>
+        <DCCReference Include="..\RunTime_Src\Vulkan_Renderer_Single.pas"/>
         <DCCReference Include="VulkanTestDM.pas">
             <Form>DataModule2</Form>
             <DesignClass>TDataModule</DesignClass>

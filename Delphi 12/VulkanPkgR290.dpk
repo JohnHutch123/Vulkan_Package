@@ -88,7 +88,8 @@ contains
   Vulkan_Components_Light in '..\RunTime_Src\Vulkan_Components_Light.pas',
   Vulkan_Components_TextureInspector in '..\RunTime_Src\Vulkan_Components_TextureInspector.pas',
   Vulkan_CaptureMath in '..\RunTime_Src\Vulkan_CaptureMath.pas',
-  Vulkan_Capture in '..\RunTime_Src\Vulkan_Capture.pas';
+  Vulkan_Capture in '..\RunTime_Src\Vulkan_Capture.pas',
+  Vulkan_Renderer_Single in '..\RunTime_Src\Vulkan_Renderer_Single.pas';
 
 end.
 

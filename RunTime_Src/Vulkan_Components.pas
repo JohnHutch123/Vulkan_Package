@@ -342,7 +342,9 @@ TvgBaseComponent = class(TComponent)
       time they link to it there and then - to fields not yet created, or
       that the constructor then resets.  So those notices are ignored (see
       vgLinkable) and sent again here, once it is whole, to the owner's
-      other components - and to the owner through IvgComponentHost. }
+      other components - and to the owner through IvgComponentHost.  At
+      design time it also meets the components already there (its own
+      Notification with each), so it links whichever was dropped first. }
     procedure AfterConstruction; override;
 
     Function ApplyState(const ANewState: TvgComponentState): Boolean; virtual;
@@ -7024,6 +7026,24 @@ begin
     If (I < Owner.ComponentCount) and (Owner.Components[I] <> Self) then
       TvgComponentAccess(Owner.Components[I]).Notification(Self, opInsert);
     Dec(I);
+  End;
+
+  //and the other way: this component meets the ones already there, so a
+  //scene dropped after its linker, or a tool manager after its scene, links
+  //itself up too.  Only for a component dropped on a form or module at
+  //design time: not while one loads (its stored links are what count), nor
+  //for a component's own parts (Owner a TvgBaseComponent), which it wires.
+  If (csDesigning in ComponentState) and
+     not (csLoading in Owner.ComponentState) and
+     not (Owner is TvgBaseComponent) then
+  Begin
+    I := 0;
+    While I < Owner.ComponentCount do
+    Begin
+      If (Owner.Components[I] <> Self) and vgLinkable(Owner.Components[I]) then
+        Notification(Owner.Components[I], opInsert);
+      Inc(I);
+    End;
   End;
 
   If Supports(Owner, IvgComponentHost, Host) then
