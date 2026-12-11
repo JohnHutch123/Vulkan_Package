@@ -5913,6 +5913,12 @@ TvgBaseComponent = class(TComponent)
 
 
   Protected
+    { Reads the legacy BaseScene (see fLegacyBaseSceneName) and links it. }
+    procedure ReadLegacyBaseScene(Reader: TReader);
+    procedure DefineProperties(Filer: TFiler); override;
+    procedure Loaded; override;
+
+  Protected
   //Connected Components Device connected in TvgEngine
     fLinker            : TvgLinker;
     fBaseScene         : TvgBaseScene ;
@@ -5920,9 +5926,6 @@ TvgBaseComponent = class(TComponent)
     { Forms saved when BaseScene was published hold "BaseScene = Name": read
       here and linked in Loaded, once every component of the form exists. }
     fLegacyBaseSceneName : String;
-    procedure ReadLegacyBaseScene(Reader: TReader);
-    procedure DefineProperties(Filer: TFiler); override;
-    procedure Loaded; override;
 
   //internal component
     fRenderPass        : TvgRenderPass;
