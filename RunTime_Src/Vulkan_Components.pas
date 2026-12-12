@@ -486,6 +486,7 @@ TvgBaseComponent = class(TComponent)
 
   protected
       fExtMode      : TvgExtensionRequireMode;
+      fUserMode     : Boolean;   //ExtMode set through the property (Object Inspector or DFM), not by code
       fEnabled      : Boolean;
       fvgOwner      : TComponent;//fvgInstance or fvgDevice;
 
@@ -514,7 +515,10 @@ TvgBaseComponent = class(TComponent)
       Property vgOwner  : TComponent read GetvgOwner write SetvgOwner;
 
   published
-      Property ExtMode      : TvgExtensionRequireMode read GetExtMode write SetExtMode default VGE_NOT_REQUIRED;
+      //Only a mode the user chose is saved: modes the components set themselves
+      //(screen, validation, descriptor indexing...) are worked out again on
+      //each enable, so a design-time enable can't fix them in the DFM.
+      Property ExtMode      : TvgExtensionRequireMode read GetExtMode write SetExtMode stored fUserMode default VGE_NOT_REQUIRED;
       Property VulkanEnabled: Boolean read fEnabled;                     //read only
       Property LayerIndex   : TvkUint32 read GetLayerIndex;              //read ONLY
       Property ExtensionName: TpvVulkanCharString read GetExtensionName;    //Read Only
@@ -559,6 +563,7 @@ TvgBaseComponent = class(TComponent)
 
   Protected
       fLayerMode             : TvgLayerRequireMode;
+      fUserMode              : Boolean;   //LayerMode set through the property, not by code
       fEnabled               : Boolean;
       fvgOwner               : TComponent;//fvgInstance or fvgDevice;
 
@@ -592,7 +597,8 @@ TvgBaseComponent = class(TComponent)
 
       Property Description          :String read GetDescription write SetDescription;
       Property Enabled              : Boolean read fEnabled;
-      Property LayerMode            :TvgLayerRequireMode read GetLayerMode   write SetLayerMode default VGL_NOT_REQUIRED;
+      //Only a mode the user chose is saved (see TvgExtension.ExtMode)
+      Property LayerMode            :TvgLayerRequireMode read GetLayerMode   write SetLayerMode stored fUserMode default VGL_NOT_REQUIRED;
 
       Property ImplementationVersion:TvkUint32 read GetImplementationVersion stored False;
       Property LayerName            :TpvVulkanCharString read GetLayerName stored False;    //ansistring
@@ -4727,6 +4733,7 @@ TvgBaseComponent = class(TComponent)
     //engine as its latched render path.
 
     fRenderPassSet       : TvgSubPassSet;
+    fStoreStructure      : Boolean;      //save Attachments/SubPasses/SubPassDependencies in the DFM
 
     fAttachments         : TvgAttachmentCol;
     fSubPasses           : TvgSubPassCol;
@@ -4812,9 +4819,15 @@ TvgBaseComponent = class(TComponent)
 
     Property Linker              : TvgLinker Read GetLinker write SetLinker;
 
-    Property Attachments         : TvgAttachmentCol read getAttachments write SetAttachments;
-    Property SubPasses           : TvgSubPassCol read GetSubPasses write SetSubPasses;
-    Property SubPassDependencies : TvgSubPassDependencyCol read GetSubPassDependencies write SetSubPassDependencies;
+    //The structure is built when the render pass is enabled, from the
+    //settings below, so it is saved in the DFM only when StoreStructure is
+    //True (a hand-edited structure).  Otherwise a design-time enable would
+    //save one built for that GPU and those settings, and the application
+    //would reuse it as it stood.
+    Property Attachments         : TvgAttachmentCol read getAttachments write SetAttachments stored fStoreStructure;
+    Property SubPasses           : TvgSubPassCol read GetSubPasses write SetSubPasses stored fStoreStructure;
+    Property SubPassDependencies : TvgSubPassDependencyCol read GetSubPassDependencies write SetSubPassDependencies stored fStoreStructure;
+    Property StoreStructure      : Boolean read fStoreStructure write fStoreStructure default False;
 
     Property ColourFormat        : TvgFormat Read GetColourFormat write SetColourFormat;
     Property DepthFormat         : TvgDepthBufferFormat Read GetDepthFormat write SetDepthFormat;
@@ -6269,7 +6282,8 @@ TvgBaseComponent = class(TComponent)
 
   Published
 
-    Property SceneState : TvgSceneState read fSceneState write SetSceneState;
+    //run-time state (loading, storing...): never saved, a scene always starts SS_READY
+    Property SceneState : TvgSceneState read fSceneState write SetSceneState stored False;
     Property Linker      : TvgLinker Read fLinker write SetLinker;
   End;
 
@@ -8485,6 +8499,7 @@ begin
   begin
     L:=TvgLayer(Source);
     self.fLayerMode             := L.LayerMode;
+    self.fUserMode              := L.fUserMode;
     self.fLayerName             := L.LayerName;
     self.fSpecVersion           := L.SpecVersion;
     self.fImplementationVersion := L.ImplementationVersion;
@@ -8579,6 +8594,7 @@ end;
 
 procedure TvgLayer.SetLayerMode(const Value: TvgLayerRequireMode);
 begin
+   fUserMode := True;
    If fLayerMode= Value then exit;
 
    fLayerMode := Value;
@@ -8757,6 +8773,7 @@ begin
   E:= TvgExtension(Source);
 
   self.fExtMode       := E.fExtMode;
+  self.fUserMode      := E.fUserMode;
   self.fLayerIndex    := E.fLayerIndex;
   self.fExtensionName := E.fExtensionName;
   self.fSpecVersion   := E.fSpecVersion;
@@ -8837,6 +8854,7 @@ end;
 
 procedure TvgExtension.SetExtMode(const Value: TvgExtensionRequireMode);
 begin
+  fUserMode := True;
   If fExtMode=Value then exit;
   fExtMode := Value;
 
@@ -18300,7 +18318,7 @@ begin
       E:= aExtensions.Items[I];
       If CompareText(fExtName,String(E.fExtensionName))=0 then
       Begin
-        E.ExtMode := VGE_MUST_HAVE;
+        E.fExtMode := VGE_MUST_HAVE;   //set by code, so not saved in the DFM
         fState    := DS_READY;
         exit;
       End;
@@ -19886,6 +19904,14 @@ procedure TvgRenderPass.Loaded;
 
 begin
   inherited Loaded;
+
+  //A structure in an older DFM was saved by a design-time enable: it is
+  //built again on enable from the current settings, so drop it.
+  If not fStoreStructure then
+  Begin
+    ClearStructure;
+    exit;
+  End;
 
   If fSubPasses.Count>0 then
     For  I := 0 to fSubPasses.Count-1 do
@@ -33150,6 +33176,9 @@ end;
 
 procedure TvgBaseScene.SetSceneState(const Value: TvgSceneState);
 begin
+  //an older DFM may hold the state it was saved in (e.g. SS_LOADING after a
+  //failed design-time load): ignore it, a loaded scene starts SS_READY
+  If csLoading in ComponentState then exit;
   fSceneState := Value;
 end;
 

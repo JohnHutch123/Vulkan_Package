@@ -10,6 +10,9 @@ program AttachmentLoadTest;
   depth/colour image with no usage on some drivers (Intel), which failed with
   "A framebuffer attachment needs an attachment usage bit".
 
+  A built structure is no longer saved (DfmStorageTest); one saved with
+  StoreStructure (hand-edited) still is, so this round trip uses that.
+
   This covers RestoreFormatForType, which SetEnabled calls: after a stream
   round trip the usage is empty, and restoring fills it in for the type while
   keeping the published values (the name) that were read back. }
@@ -63,6 +66,7 @@ begin
   Stream := TMemoryStream.Create;
   try
     RP.Linker := Linker;
+    RP.StoreStructure := True;   // a hand-edited structure: the only kind saved
     A := RP.Attachments.Add;
     A.AttachType := aType;
     A.Name       := 'Saved_' + TypeName;

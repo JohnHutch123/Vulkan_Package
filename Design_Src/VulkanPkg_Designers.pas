@@ -476,6 +476,12 @@ begin
       0: ; // nothing to do
       1: MessageDlg ('This is a Vulkan Graphics Instance component '#13 + 'built by Datavis'#13 , mtInformation, [mbOK], 0);
       2: (Component as TvgInstance).BuildAllExtensionsAndLayers    ;
+      3: Begin
+           //drop every saved extension/layer, and the modes an older DFM kept
+           (Component as TvgInstance).Active := False;
+           (Component as TvgInstance).ClearAllExtensionsAndlayers;
+           Designer.Modified;
+         End;
    //   4:;
 
     end;
@@ -487,12 +493,13 @@ begin
       0: Result := 'Vulkan Graphics Instance (c) Datavis';
       1: Result := '&About this component...';
       2: Result := 'Add &Extensions and Layers...';
+      3: Result := '&Clear Extensions and Layers';
     end;
 end;
 
 function TvgInstanceEditor.GetVerbCount: Integer;
 begin
-  Result:=3;
+  Result:=4;
 end;
 
 
@@ -707,6 +714,12 @@ begin
       2: (Component as TvgLogicalDevice).BuildALLExtensions;
       3: (Component as TvgLogicalDevice).BuildALLLayers;
       4: (Component as TvgLogicalDevice).BuildALLFeatures;
+      5: Begin
+           (Component as TvgLogicalDevice).Active := False;
+           (Component as TvgLogicalDevice).RemoveALLExtensions;
+           (Component as TvgLogicalDevice).RemoveALLLayers;
+           Designer.Modified;
+         End;
     end;
 end;
 
@@ -719,13 +732,14 @@ begin
       2: Result := 'Add &Extensions...';
       3: Result := 'Add &Layers...';
       4: Result := 'Add &Features...';
+      5: Result := '&Clear Extensions and Layers';
     end;
 
 end;
 
 function TvgDeviceEditor.GetVerbCount: Integer;
 begin
-  Result:=5;
+  Result:=6;
 end;
 
 
