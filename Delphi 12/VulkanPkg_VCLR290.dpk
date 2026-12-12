@@ -36,6 +36,7 @@ requires
 
 contains
   Vulkan_WindowVCL in '..\RunTime_Src\Vulkan_WindowVCL.pas',
-  Vulkan_DataModule in '..\RunTime_Src\Vulkan_DataModule.pas';
+  Vulkan_DataModule in '..\RunTime_Src\Vulkan_DataModule.pas',
+  Vulkan_SceneSummaryVCL in '..\RunTime_Src\Vulkan_SceneSummaryVCL.pas';
 
 end.

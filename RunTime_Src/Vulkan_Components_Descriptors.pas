@@ -352,6 +352,13 @@ Type
 
     Function HasTextureSource : Boolean;   //texture data has been loaded into this frame object
 
+    // What was loaded: file name ('' for an embedded image), the encoded
+    // bytes (Stream, kept for the upload), their size and what
+    // InspectTexture found (format, width, height, mip maps, sRGB).  Read
+    // only - the scene summary's texture viewer shows it.  Copy the stream
+    // before reading it; do not free it.
+    Property TextureSource : TvgTextureSource read fTextureSource;
+
   End;
 
   TvgDescriptor_Data_Texture  = Class(TvgDescriptorData)
