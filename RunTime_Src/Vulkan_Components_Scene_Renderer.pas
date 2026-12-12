@@ -6482,9 +6482,13 @@ begin
   else
     WantType := TvgDescriptorArray_UBO_4x4MatrixS;
 
+  // An item read from a DFM has the right type but no data (descriptor data
+  // isn't streamed), which left binding 0 unwritten: only an item that
+  // already holds its matrices is complete.
   DI := fGlobalRes.GetDescriptorItem(GlobalViewProjectDescriptor);
   if Assigned(DI) and Assigned(DI.Descriptor) and
-     (DI.Descriptor.ClassType = WantType) then
+     (DI.Descriptor.ClassType = WantType) and
+     Assigned(DI.Descriptor.DescriptorData[0]) then
     Exit;
 
   if not Assigned(DI) then
@@ -6534,9 +6538,11 @@ begin
   if not Assigned(fGlobalRes) then
     Exit;
 
+  // As for the view-projection: an item read from a DFM has no buffer yet.
   DI := fGlobalRes.GetDescriptorItem(GlobalLightsDescriptor);
   if Assigned(DI) and Assigned(DI.Descriptor) and
-     (DI.Descriptor is TvgDescriptorArray_SB_Light) then
+     (DI.Descriptor is TvgDescriptorArray_SB_Light) and
+     Assigned(DI.Descriptor.DescriptorData[0]) then
   begin
     fLightsBuffer := TvgDescriptorArray_SB_Light(DI.Descriptor);
     Exit;
