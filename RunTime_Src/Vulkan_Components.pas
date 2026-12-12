@@ -4345,6 +4345,7 @@ TvgBaseComponent = class(TComponent)
 
        Procedure SetUpForType;
        Procedure SetUpImageResources;
+       Procedure RestoreFormatForType;   //after a DFM load: format/usage aren't streamed
 
        Function GetRenderPass:TvgRenderPass;
 
@@ -18563,6 +18564,8 @@ begin
 
   aWinLink := TvgAttachmentCol(Collection).RenderPass.Linker;
 
+  RestoreFormatForType;
+
   if assigned(aWinLink) then
       case TvgAttachmentCol(Collection).RenderPass.Linker.RenderTarget of
           RT_SCREEN : fImageBufferSize := aWinLink.SwapChain.ImageCount;
@@ -18889,6 +18892,46 @@ begin
 
   End;
 
+end;
+
+{ The image format, usage and samples (fImageFormatProp) are not published, so
+  they are not saved in a DFM, and SetType skips SetUpForType while loading.
+  An attachment read from a DFM (a render pass that was enabled at design
+  time) therefore starts with no usage bits and the constructor's colour
+  format.  Fill them in again for its type, keeping the published values
+  (name, load/store ops, layouts) that were read from the DFM. }
+procedure TvgAttachment.RestoreFormatForType;
+  Var SaveName           : String;
+      SaveFlags          : TVkAttachmentDescriptionFlags;
+      SaveLoadOp,
+      SaveStencilLoadOp  : TVkAttachmentLoadOp;
+      SaveStoreOp,
+      SaveStencilStoreOp : TVkAttachmentStoreOp;
+      SaveInitialLayout,
+      SaveFinalLayout    : TVkImageLayout;
+begin
+  If fImageFormatProp.Usage <> 0 then exit;          //already set up
+  If fType in [atNone, atCustom] then exit;          //nothing known to restore
+
+  SaveName           := fName;
+  SaveFlags          := fflags;
+  SaveLoadOp         := floadOp;
+  SaveStoreOp        := fstoreOp;
+  SaveStencilLoadOp  := fstencilLoadOp;
+  SaveStencilStoreOp := fstencilStoreOp;
+  SaveInitialLayout  := finitialLayout;
+  SaveFinalLayout    := ffinalLayout;
+
+  SetUpForType;
+
+  fName           := SaveName;
+  fflags          := SaveFlags;
+  floadOp         := SaveLoadOp;
+  fstoreOp        := SaveStoreOp;
+  fstencilLoadOp  := SaveStencilLoadOp;
+  fstencilStoreOp := SaveStencilStoreOp;
+  finitialLayout  := SaveInitialLayout;
+  ffinalLayout    := SaveFinalLayout;
 end;
 
 procedure TvgAttachment.SetUpImageResources;
@@ -22419,7 +22462,8 @@ begin
      CustomAssert(Assigned(fImageView) , 'Image View creation failed.',Self);
    End else
      CustomAssert(not fFrameBufferAttachmentON,
-                  'A framebuffer attachment needs an attachment usage bit', Self);
+                  System.SysUtils.Format('A framebuffer attachment needs an attachment usage bit (%s, %s, usage $%x)',
+                         [Name, GetEnumName(TypeInfo(TvgImageMode), Ord(fImageMode)), fUsage]), Self);
 
    If fFrameBufferAttachmentON then
    Begin
@@ -22631,12 +22675,16 @@ begin
   If assigned(fAttachment) then
   Begin
      aImageProps  := fAttachment.fImageFormatProp ;
-     ImagePropsOK := IsImageFormatSupported( fLinker.ScreenDevice.PhysicalDevice,aImageProps)  ;
+     //no viewable usage means the props were never set up: use the mode's defaults
+     //(some drivers, e.g. Intel, report usage 0 as supported)
+     ImagePropsOK := ((aImageProps.Usage and ViewableImageUsage) <> 0) and
+                     IsImageFormatSupported( fLinker.ScreenDevice.PhysicalDevice,aImageProps)  ;
   end else
   if assigned(fDescriptor) then
   Begin
      aImageProps  := fDescriptor.fImageProps;
-     ImagePropsOK := IsImageFormatSupported( fLinker.ScreenDevice.PhysicalDevice,aImageProps)  ;
+     ImagePropsOK := ((aImageProps.Usage and ViewableImageUsage) <> 0) and
+                     IsImageFormatSupported( fLinker.ScreenDevice.PhysicalDevice,aImageProps)  ;
   End else
      ImagePropsOK := False;
 
