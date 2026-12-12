@@ -24,7 +24,8 @@ uses
   System.Classes,
   Vulkan,
   Vulkan_Components_Lookups,
-  Vulkan_Components;
+  Vulkan_Components,
+  Vulkan_Components_Scene_Renderer;   // TvgScene
 
 type
   TExtensionAccess = class(TvgExtension);
