@@ -107,7 +107,8 @@ begin
   Check('source UV preserved for per-map transforms', Near(Attribute(S, 0, 3, 0), 0.2) and Near(Attribute(S, 0, 3, 1), 0.3));
   Check('diffuse and opacity reach vertex data', Near(Attribute(S, 0, 1, 0), 0.4) and Near(Attribute(S, 0, 1, 3), 0.75));
   Check('Tr converts to opacity', Near(TvgOBJObjectStore(Scene.SceneData[1]).Material.Opacity, 0.8));
-  Check('no scene lights inferred from materials', Scene.Lights.Count = 0);
+  // The light added above is not the loader's: its set's load leaves it.
+  Check('no scene lights inferred from materials', Scene.Lights.Count = 1);
 
   // Registry owns and frees its temporary loader; material and image data must remain.
   vgLoadSceneFile(Scene, OBJPath);
