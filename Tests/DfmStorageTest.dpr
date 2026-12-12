@@ -17,7 +17,11 @@ program DfmStorageTest;
       when a component set it itself (screen, validation, descriptor
       indexing...);
     - a scene's SceneState is never saved, and a state in an older DFM is
-      ignored, so a loaded scene starts SS_READY. }
+      ignored, so a loaded scene starts SS_READY;
+    - a renderer's global view-projection and lights descriptors, read back
+      from a DFM with their type but no data, get their data again when
+      validated (binding 0 was left unwritten: "Descriptor array has an
+      unwritten slot at index 0 (binding 0)"). }
 
 uses
   System.SysUtils,
@@ -30,6 +34,7 @@ uses
 type
   TExtensionAccess = class(TvgExtension);
   TLayerAccess     = class(TvgLayer);
+  TEngineAccess    = class(TvgRenderEngine);
 
 var
   Failures : Integer = 0;
@@ -213,11 +218,63 @@ begin
   Writeln;
 end;
 
+// ---------------------------------------------------------------------------
+function SlotZeroFilled(Eng: TvgRenderEngine; const aName: string): Boolean;
+var
+  DI : TvgDescriptorItem;
+begin
+  DI := Eng.GlobalRes.GetDescriptorItem(aName);
+  Result := Assigned(DI) and Assigned(DI.Descriptor) and
+            Assigned(DI.Descriptor.DescriptorData[0]);
+end;
+
+function HasItem(Eng: TvgRenderEngine; const aName: string): Boolean;
+begin
+  Result := Assigned(Eng.GlobalRes.GetDescriptorItem(aName));
+end;
+
+procedure TestGlobalDescriptors;
+var
+  Eng, Eng2 : TvgRenderEngine;
+  Bin       : TMemoryStream;
+begin
+  Writeln('--- renderer global descriptors ---');
+
+  Eng  := TvgRenderEngine.Create(nil);
+  Eng2 := TvgRenderEngine.Create(nil);
+  Bin  := TMemoryStream.Create;
+  try
+    TEngineAccess(Eng).ValidateViewProjectionDescriptor;
+    TEngineAccess(Eng).ValidateLightsDescriptor;
+    Check('set up: view-projection has data', SlotZeroFilled(Eng, GlobalViewProjectDescriptor), True);
+    Check('set up: lights has data', SlotZeroFilled(Eng, GlobalLightsDescriptor), True);
+
+    Bin.WriteComponent(Eng);
+    Bin.Position := 0;
+    Bin.ReadComponent(Eng2);
+
+    Check('read back: view-projection item there', HasItem(Eng2, GlobalViewProjectDescriptor), True);
+    Check('read back: lights item there', HasItem(Eng2, GlobalLightsDescriptor), True);
+    Check('read back: view-projection has no data yet', SlotZeroFilled(Eng2, GlobalViewProjectDescriptor), False);
+
+    TEngineAccess(Eng2).ValidateViewProjectionDescriptor;
+    TEngineAccess(Eng2).ValidateLightsDescriptor;
+    Check('validated: view-projection has data', SlotZeroFilled(Eng2, GlobalViewProjectDescriptor), True);
+    Check('validated: lights has data', SlotZeroFilled(Eng2, GlobalLightsDescriptor), True);
+  finally
+    Bin.Free;
+    Eng2.Free;
+    Eng.Free;
+  end;
+  Writeln;
+end;
+
 begin
   try
     TestRenderPassStructure;
     TestExtensionModes;
     TestSceneState;
+    TestGlobalDescriptors;
   except
     on E: Exception do
     begin
