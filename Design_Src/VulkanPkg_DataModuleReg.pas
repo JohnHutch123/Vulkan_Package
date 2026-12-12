@@ -55,6 +55,9 @@
   loader (by SceneLoaderType, or by extension).  SceneLoaderType drops down
   the registered loaders; SceneFileName has a file-open button.  Any
   TvgScene also gets "Load Scene File..." / "Clear Scene" on its menu.
+  Both a TvgScene and a scene loader have "Scene Summary...": a read-only
+  tree of the loaded scene - stores, textures (with a viewer), cameras,
+  world axes, lights, extensions - from Vulkan_SceneSummaryVCL.
   Loaders register themselves in Vulkan_SceneLoaders.
 
   Extra windows: drop another TvgLinker (or use Add Linker), set its
@@ -89,6 +92,7 @@ uses
   Vulkan_Components,
   Vulkan_Components_Scene_Renderer,
   Vulkan_SceneLoaders,
+  Vulkan_SceneSummaryVCL,
 //  Vulkan_WindowVCL,
   Vulkan_DataModule,
   VulkanDataModuleEditFM;
@@ -1133,7 +1137,7 @@ end;
 
 function TvgSceneLoaderEditor.GetVerbCount: Integer;
 begin
-  Result := 4;
+  Result := 5;
 end;
 
 function TvgSceneLoaderEditor.GetVerb(Index: Integer): string;
@@ -1143,6 +1147,7 @@ begin
     1 : Result := '&Load Scene';
     2 : Result := 'Choose and L&oad Scene File...';
     3 : Result := '&Clear Scene';
+    4 : Result := 'Scene &Summary...';
   else
     Result := '';
   End;
@@ -1157,6 +1162,10 @@ begin
     2 : LoadWithLoader(L, Designer, True);
     3 : If assigned(L.Scene) then
           L.Scene.ClearScene;
+    4 : If assigned(L.Scene) then
+          vgShowSceneSummary(L.Scene, L)
+        else
+          MessageDlg('Set the loader''s Scene first.', mtInformation, [mbOK], 0);
   End;
 end;
 
@@ -1164,7 +1173,7 @@ end;
 
 function TvgSceneEditor.GetVerbCount: Integer;
 begin
-  Result := 3;
+  Result := 4;
 end;
 
 function TvgSceneEditor.GetVerb(Index: Integer): string;
@@ -1173,6 +1182,7 @@ begin
     0 : Result := vgDesignTitle(Component);
     1 : Result := '&Load Scene File...';
     2 : Result := '&Clear Scene';
+    3 : Result := 'Scene &Summary...';
   else
     Result := '';
   End;
@@ -1206,6 +1216,7 @@ begin
           End;
 
       2 : Scene.ClearScene;
+      3 : vgShowSceneSummary(Scene);
     End;
   Except
     On E: Exception do

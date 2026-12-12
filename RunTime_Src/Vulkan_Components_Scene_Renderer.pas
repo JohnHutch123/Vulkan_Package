@@ -788,6 +788,10 @@ type
      a descendant), nil for none.  Main thread. }
    Procedure AddExtension(aExtension: TvgSceneExtension);
    Function  FindExtension(aClass: TClass): TvgSceneExtension;
+   { The extensions in the order they were added, for listing them (the
+     scene summary).  ExtensionCount is 0 for none. }
+   Function  ExtensionCount: Integer;
+   Function  GetExtension(Index: Integer): TvgSceneExtension;
    { Every extension's MoveTo(aTarget) - vgAppendSceneFile calls it before
      moving this scene's stores into aTarget. }
    Procedure MoveExtensionsTo(aTarget: TvgScene);
@@ -3321,6 +3325,22 @@ begin
   For I := 0 to fExtensions.Count - 1 do
     If fExtensions[I] is aClass then
       Exit(fExtensions[I]);
+end;
+
+Function TvgScene.ExtensionCount: Integer;
+begin
+  If assigned(fExtensions) then
+    Result := fExtensions.Count
+  else
+    Result := 0;
+end;
+
+Function TvgScene.GetExtension(Index: Integer): TvgSceneExtension;
+begin
+  If (Index >= 0) and (Index < ExtensionCount) then
+    Result := fExtensions[Index]
+  else
+    Result := nil;
 end;
 
 Procedure TvgScene.MoveExtensionsTo(aTarget: TvgScene);

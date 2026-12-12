@@ -665,6 +665,8 @@ type
     function GetCamera(const aName: string): TvgCamera;
     procedure RemoveCamera(const aName: string);
     function GetCameraCount: Integer;
+    // Every camera's name, sorted - for listing them (the scene summary).
+    function GetCameraNames: TArray<string>;
 
     procedure SetActiveCamera(const aName: string);
     function GetActiveCamera: TvgCamera;
@@ -2572,6 +2574,27 @@ begin
     Result := FCameras.Count;
   finally
     FCriticalSection.Leave;
+  end;
+end;
+
+function TvgCameraManager.GetCameraNames: TArray<string>;
+var
+  L : TList<string>;
+  S : string;
+begin
+  L := TList<string>.Create;
+  try
+    FCriticalSection.Enter;
+    try
+      for S in FCameras.Keys do
+        L.Add(S);
+    finally
+      FCriticalSection.Leave;
+    end;
+    L.Sort;
+    Result := L.ToArray;
+  finally
+    L.Free;
   end;
 end;
 
