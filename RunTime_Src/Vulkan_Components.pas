@@ -23927,8 +23927,10 @@ Begin
   if (fHUDEnabled and InClient) or
      (Assigned(fToolManager) and (fToolManager.MouseButtons <> [])) then
   Begin
-    if (Abs(X - fLastHUDCursorX) >= fHUDMouseMoveThreshold) or
-       (Abs(Y - fLastHUDCursorY) >= fHUDMouseMoveThreshold) then
+    //Int64: the start value -MaxInt ("no position yet") overflows an
+    //Integer subtraction with overflow checking on
+    if (Abs(Int64(X) - fLastHUDCursorX) >= fHUDMouseMoveThreshold) or
+       (Abs(Int64(Y) - fLastHUDCursorY) >= fHUDMouseMoveThreshold) then
     Begin
       fLastHUDCursorX := X;
       fLastHUDCursorY := Y;
