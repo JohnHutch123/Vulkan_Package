@@ -3342,7 +3342,13 @@ begin
   CustomAssert(assigned(aFileStream),'File Stream NOT assigned')  ;
   CustomAssert(aFileStream.Size<>0,'Data Size is Zero')  ;
 
-  fTextureSource.FileName:='';
+  //a file opened by the caller (the OBJ loader does) keeps its name, so the
+  //scene summary can say where the texture came from; any other stream is
+  //embedded data
+  If aFileStream is TFileStream then
+    fTextureSource.FileName := TFileStream(aFileStream).FileName
+  else
+    fTextureSource.FileName := '';
 
   If not assigned( fTextureSource.Stream) then
      fTextureSource.Stream:= TMemorySTream.Create;
