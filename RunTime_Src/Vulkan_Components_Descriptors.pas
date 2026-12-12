@@ -352,6 +352,13 @@ Type
 
     Function HasTextureSource : Boolean;   //texture data has been loaded into this frame object
 
+    // What was loaded: file name ('' for an embedded image), the encoded
+    // bytes (Stream, kept for the upload), their size and what
+    // InspectTexture found (format, width, height, mip maps, sRGB).  Read
+    // only - the scene summary's texture viewer shows it.  Copy the stream
+    // before reading it; do not free it.
+    Property TextureSource : TvgTextureSource read fTextureSource;
+
   End;
 
   TvgDescriptor_Data_Texture  = Class(TvgDescriptorData)
@@ -3335,7 +3342,13 @@ begin
   CustomAssert(assigned(aFileStream),'File Stream NOT assigned')  ;
   CustomAssert(aFileStream.Size<>0,'Data Size is Zero')  ;
 
-  fTextureSource.FileName:='';
+  //a file opened by the caller (the OBJ loader does) keeps its name, so the
+  //scene summary can say where the texture came from; any other stream is
+  //embedded data
+  If aFileStream is TFileStream then
+    fTextureSource.FileName := TFileStream(aFileStream).FileName
+  else
+    fTextureSource.FileName := '';
 
   If not assigned( fTextureSource.Stream) then
      fTextureSource.Stream:= TMemorySTream.Create;
