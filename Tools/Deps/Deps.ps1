@@ -58,7 +58,11 @@ param(
     [switch]$Yes,
 
     # update: also move checkouts that are on a branch or have local commits.
-    [switch]$Force
+    [switch]$Force,
+
+    # More folders for Delphi's Library Path, on top of the manifests' "libraryPath" (the PRO
+    # repository passes its RunTime_Src).
+    [string[]]$LibraryPath = @()
 )
 
 Set-StrictMode -Version 2.0
@@ -332,6 +336,63 @@ function Write-Props($M, [System.Collections.IDictionary]$Exports) {
 }
 
 # ---------------------------------------------------------------------------------------------
+# Delphi Library Path
+# ---------------------------------------------------------------------------------------------
+
+# The manifest and every manifest it includes, each once.
+function Get-AllManifests($M, [hashtable]$Seen) {
+    if ($Seen.ContainsKey($M.Path)) { return }
+    $Seen[$M.Path] = $true
+    foreach ($inc in $M.Includes) { Get-AllManifests $inc $Seen }
+    $M
+}
+
+# Adds $Folders to the Library Path (HKCU\Software\Embarcadero\BDS\<ver>\Library\<platform>\
+# Search Path) of every Delphi version and platform installed, so a project finds the units a
+# component adds to its uses clause without its own search path.  Delphi keeps the Library Path
+# in memory and writes it back when it closes, so it must be closed first.  check: report only.
+function Update-DelphiLibraryPath([string[]]$Folders, [string]$Command) {
+    $base = 'HKCU:\Software\Embarcadero\BDS'
+    if (-not (Test-Path $base)) { Write-Step 'SKIP' 'Delphi Library Path: no Delphi installed for this user.' DarkGray; return $true }
+
+    $keys = @()
+    foreach ($ver in (Get-ChildItem $base -ErrorAction SilentlyContinue)) {
+        foreach ($plat in 'Win32', 'Win64') {
+            $k = Join-Path $ver.PSPath "Library\$plat"
+            if (Test-Path $k) { $keys += $k }
+        }
+    }
+    if ($keys.Count -eq 0) { Write-Step 'SKIP' 'Delphi Library Path: no Library key found.' DarkGray; return $true }
+
+    $running = @(Get-Process -Name 'bds' -ErrorAction SilentlyContinue).Count -gt 0
+    $ok = $true
+    foreach ($k in $keys) {
+        $label = ($k -replace '^.*\\BDS\\', 'BDS ') -replace '\\Library\\', ' '
+        $cur = [string](Get-ItemProperty -LiteralPath $k -Name 'Search Path' -ErrorAction SilentlyContinue).'Search Path'
+        $parts = @($cur -split ';' | Where-Object { $_.Trim() -ne '' })
+        $have = @{}
+        foreach ($x in $parts) { $have[$x.Trim().TrimEnd('\').ToLowerInvariant()] = $true }
+        $missing = @($Folders | Where-Object { -not $have.ContainsKey($_.TrimEnd('\').ToLowerInvariant()) })
+        if ($missing.Count -eq 0) { Write-Step 'OK' "Library Path ($label)" Green; continue }
+
+        if ($Command -eq 'check') {
+            Write-Step 'MISSING' "Library Path ($label) lacks $($missing -join '; ')" Yellow
+            $ok = $false
+            continue
+        }
+        if ($running) {
+            Write-Step 'WAIT' "Library Path ($label): close Delphi and run this again (Delphi writes the path back when it closes)." Yellow
+            $ok = $false
+            continue
+        }
+        $new = (@($parts) + $missing) -join ';'
+        Set-ItemProperty -LiteralPath $k -Name 'Search Path' -Value $new
+        Write-Step 'ADDED' "Library Path ($label): $($missing -join '; ')" Green
+    }
+    $ok
+}
+
+# ---------------------------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------------------------
 
@@ -465,6 +526,31 @@ try {
                 if ($exports.ContainsKey($d.name)) { foreach ($k in $exports[$d.name].Keys) { $props[$k] = $exports[$d.name][$k] } }
             }
             if ($props.Count -gt 0) { Write-Props $m $props }
+        }
+    }
+
+    # Delphi's Library Path: each manifest's "libraryPath" ({ManifestDir} and the exports, e.g.
+    # {PASVULKAN_DIR}, as tokens) and -LibraryPath.  Only on a full run: -Only may have skipped
+    # the dependency that exports a folder.
+    if ($Only.Count -eq 0) {
+        $vars = @{}
+        foreach ($e in $exports.Values) { foreach ($k in $e.Keys) { $vars[$k] = $e[$k] } }
+        $folders = New-Object System.Collections.ArrayList
+        foreach ($m in (Get-AllManifests $root @{})) {
+            $mv = $vars.Clone()
+            $mv['ManifestDir'] = $m.Dir
+            foreach ($f in @(Get-Prop $m.Json 'libraryPath' @())) {
+                try { [void]$folders.Add((Resolve-FullPath (Expand-Tokens $f $mv) $m.Dir)) }
+                catch { Write-Step 'SKIP' "Library Path: $($_.Exception.Message)" DarkGray }
+            }
+        }
+        foreach ($f in $LibraryPath) { [void]$folders.Add((Resolve-FullPath $f (Get-Location).Path)) }
+        if ($folders.Count -gt 0) {
+            Write-Host ''
+            Write-Host '[delphi-library-path] Folders a dropped component needs, on the IDE Library Path' -ForegroundColor White
+            if (-not (Update-DelphiLibraryPath @($folders | Select-Object -Unique) $Command)) {
+                if ($Command -eq 'check') { $exitCode = 1 }
+            }
         }
     }
 

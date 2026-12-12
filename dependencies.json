@@ -3,6 +3,15 @@
   "comment": "Dependencies of Vulkan_Package. Run SetupDependencies.bat (or Tools\\Deps\\Deps.ps1) to install, check or update them; see Tools\\Deps\\README.md.",
   "depsRoot": "..",
   "includes": [],
+  "libraryPath": [
+    "{ManifestDir}\\RunTime_Src",
+    "{PASVULKAN_DIR}\\src",
+    "{PASVULKAN_DIR}\\externals\\pasmp\\src",
+    "{PASVULKAN_DIR}\\externals\\pasjson\\src",
+    "{PASVULKAN_DIR}\\externals\\pucu\\src",
+    "{PASVULKAN_DIR}\\externals\\pasdblstrutils\\src",
+    "{PASVULKAN_DIR}\\externals\\pasgltf\\src"
+  ],
   "dependencies": [
     {
       "name": "git",
