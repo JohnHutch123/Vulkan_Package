@@ -33,7 +33,8 @@ uses
   System.Math,
   Vulkan_Components,
   Vulkan_Components_Lookups,
-  Vulkan_WorldAxes;
+  Vulkan_WorldAxes,
+  Vulkan_Placement;
 
 type
   EvgInstancingError = class(Exception);
@@ -152,72 +153,23 @@ type
 implementation
 
 
-type
-  TMat3 = array[0..2, 0..2] of Double;   // [row, column]
-
-function Rotation(const aAxis: TpvVector3D; aRadians: Double): TMat3;
-var A: TpvVector3D; C, S, T: Double;
-begin
-  A := aAxis.Normalize;
-  C := Cos(aRadians); S := Sin(aRadians); T := 1 - C;
-  Result[0, 0] := C + A.x * A.x * T;       Result[0, 1] := A.x * A.y * T - A.z * S; Result[0, 2] := A.x * A.z * T + A.y * S;
-  Result[1, 0] := A.y * A.x * T + A.z * S; Result[1, 1] := C + A.y * A.y * T;       Result[1, 2] := A.y * A.z * T - A.x * S;
-  Result[2, 0] := A.z * A.x * T - A.y * S; Result[2, 1] := A.z * A.y * T + A.x * S; Result[2, 2] := C + A.z * A.z * T;
-end;
-
-function Identity3: TMat3;
-var R, C: Integer;
-begin
-  for R := 0 to 2 do for C := 0 to 2 do Result[R, C] := Ord(R = C);
-end;
-
-function Mul(const A, B: TMat3): TMat3;
-var R, C: Integer;
-begin
-  for R := 0 to 2 do
-    for C := 0 to 2 do
-      Result[R, C] := A[R, 0] * B[0, C] + A[R, 1] * B[1, C] + A[R, 2] * B[2, C];
-end;
-
-function Apply(const M: TMat3; const V: TpvVector3D): TpvVector3D;
-begin
-  Result.x := M[0, 0] * V.x + M[0, 1] * V.y + M[0, 2] * V.z;
-  Result.y := M[1, 0] * V.x + M[1, 1] * V.y + M[1, 2] * V.z;
-  Result.z := M[2, 0] * V.x + M[2, 1] * V.y + M[2, 2] * V.z;
-end;
-
-// The shortest turn taking unit aFrom onto unit aTo.
-function FromTo(const aFrom, aTo: TpvVector3D): TMat3;
-var Axis: TpvVector3D; Sin_, Cos_: Double;
-begin
-  Axis := aFrom.Cross(aTo);
-  Sin_ := Axis.Length; Cos_ := aFrom.Dot(aTo);
-  if Sin_ < 1E-9 then
-  begin
-    if Cos_ > 0 then Exit(Identity3);
-    // Opposite: half a turn about anything perpendicular.
-    Exit(Rotation(aFrom.Perpendicular, Pi));
-  end;
-  Result := Rotation(Axis, ArcTan2(Sin_, Cos_));
-end;
-
 function vgPlacementMatrix(const aPivot, aPosition, aModelUp: TpvVector3D;
   const aSpinAxis: TpvVector3D; aSpinDegrees, aScale: Double;
   const aUp: TpvVector3D): TvgMatrix4x4S;
-var Up, Axis, T: TpvVector3D; L: TMat3; R, C: Integer;
+var Up, Axis, T: TpvVector3D; L: TvgMat3; R, C: Integer;
 begin
   Up := vgWorldUp;
   Axis := aSpinAxis;
   if Axis.Length < 1E-12 then Axis := Up;
-  L := Rotation(Axis, DegToRad(aSpinDegrees));
+  L := vgMat3Rotation(Axis, DegToRad(aSpinDegrees));
   if aModelUp.Length > 1E-12 then
-    L := Mul(L, FromTo(aModelUp.Normalize, Up));
+    L := vgMat3Mul(L, vgMat3FromTo(aModelUp.Normalize, Up));
   if aUp.Length > 1E-12 then
-    L := Mul(FromTo(Up, aUp.Normalize), L);
+    L := vgMat3Mul(vgMat3FromTo(Up, aUp.Normalize), L);
   for R := 0 to 2 do for C := 0 to 2 do L[R, C] := L[R, C] * aScale;
 
   // x' = L (x - pivot) + position
-  T := aPosition - Apply(L, aPivot);
+  T := aPosition - vgMat3Apply(L, aPivot);
 
   Result := TvgMatrix4x4S.Null;
   for C := 0 to 2 do

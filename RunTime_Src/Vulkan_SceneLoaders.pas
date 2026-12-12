@@ -87,6 +87,10 @@ function  SceneLoaderDialogFilter: string;
 
 { Loads aFileName into aScene.
 
+  With a given aLoader the file replaces only that loader's object set
+  (TvgObjectSet), so several loaders compose one scene.  With none, a loader
+  is made for the load and the file replaces the whole scene.
+
     aLoader       a loader to use (e.g. one dropped on a form, carrying its
                   own settings) - or nil to create one of aLoaderType just
                   for this load.
@@ -334,7 +338,13 @@ begin
   //a given loader of another type can't do this file: use a fresh one
   Owned := not assigned(aLoader) or not aLoader.InheritsFrom(Info.LoaderClass);
   If Owned then
-    Loader := Info.LoaderClass.Create(nil)
+  Begin
+    Loader := Info.LoaderClass.Create(nil);
+    //a loader made just for this load replaces the whole scene, as every
+    //load did before object sets: it is freed straight after, so a set of
+    //its own would outlive it with nothing to reload it
+    Loader.ReplacesScene := True;
+  End
   else
     Loader := aLoader;
 

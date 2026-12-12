@@ -46,7 +46,8 @@ uses
   Vulkan_WorldAxes,
   Vulkan_Components_PointerValidation,
   Vulkan_PixelInfo,
-  Vulkan_FirstPerson;
+  Vulkan_FirstPerson,
+  Vulkan_Placement;
 
 const
   // How far from TvgScene.WorldOrigin a vertex can be while float32 still
@@ -71,6 +72,8 @@ type
 
   TvgScene = Class;
   TvgObjectStore = Class;
+  TvgObjectSet = Class;
+  TvgSceneLoaderStorer = Class;
   TvgRenderEngine = Class;
   TvgToolManager = Class;
 
@@ -272,6 +275,7 @@ type
   protected
     fScene               : TvgScene;
     fObjects             : TObjectList<TvgObject>;  // Owns these objects
+    fObjectSet           : TvgObjectSet;             // nil: in no set
 
     //Graphicpipeline properties
 
@@ -443,7 +447,206 @@ type
 
     Property Scene: TvgScene read fScene ;
     Property Active: Boolean read GetActive write SetActiveState;
+
+    // The object set the store was loaded into (see TvgObjectSet); nil for
+    // a store added any other way.
+    Property ObjectSet: TvgObjectSet read fObjectSet;
   End;
+
+  { What places an object set: where, how turned, how scaled, and which
+    point of the model goes to Position.  See TvgSetTransform. }
+  TvgSetPlacement = record
+    Position : TpvVector3D;    // world, double
+    Rotation : TpvVector3D;    // degrees about world X, then Y, then Z
+    Scale    : TpvVector3D;    // per axis, 1 = as loaded
+    Pivot    : TvgPivotMode;
+    // At the origin, unturned, scale 1, pivot pmOrigin.
+    class function Default: TvgSetPlacement; static;
+    function Same(const aOther: TvgSetPlacement): Boolean;
+    // True when it moves nothing, whatever the pivot.
+    function IsIdentity: Boolean;
+  end;
+
+  { An object set's placement, published so a loader streams it in a DFM.
+    Changing any value calls OnChange (once for a BeginUpdate / EndUpdate
+    bracket); the set rebakes its objects then.  Only values that differ
+    from the defaults are stored. }
+  TvgSetTransform = class(TPersistent)
+  private
+    fOwner    : TPersistent;
+    fValues   : TvgSetPlacement;
+    fUpdate   : Integer;
+    fChanged  : Boolean;
+    fOnChange : TNotifyEvent;
+    function  GetPos(Index: Integer): Double;
+    procedure SetPos(Index: Integer; const Value: Double);
+    function  GetRot(Index: Integer): Double;
+    procedure SetRot(Index: Integer; const Value: Double);
+    function  GetScale(Index: Integer): Double;
+    procedure SetScale(Index: Integer; const Value: Double);
+    function  PosStored(Index: Integer): Boolean;
+    function  RotStored(Index: Integer): Boolean;
+    function  ScaleStored(Index: Integer): Boolean;
+    procedure SetPivot(const Value: TvgPivotMode);
+    procedure SetPosition(const Value: TpvVector3D);
+    procedure SetRotation(const Value: TpvVector3D);
+    procedure SetScaleV(const Value: TpvVector3D);
+    procedure SetUniformScale(const Value: Double);
+    procedure SetPlacement(const Value: TvgSetPlacement);
+  protected
+    procedure Changed;
+    function  GetOwner: TPersistent; override;
+  public
+    constructor Create(aOwner: TPersistent);
+    procedure Assign(Source: TPersistent); override;
+
+    // Back to the defaults (one OnChange).
+    procedure Reset;
+    procedure BeginUpdate;
+    procedure EndUpdate;
+
+    { The matrix (model -> world, row vectors) placing a model whose bounds,
+      in its own coordinates, are aModelMin..aModelMax - the pivot is a
+      point of them.  aHasBounds False: the pivot is the model's origin. }
+    function  Matrix(const aModelMin, aModelMax: TpvVector3D; aHasBounds: Boolean): TpvMatrix4x4D;
+
+    property Position : TpvVector3D read fValues.Position write SetPosition;
+    property Rotation : TpvVector3D read fValues.Rotation write SetRotation;
+    property Scale    : TpvVector3D read fValues.Scale write SetScaleV;
+    // All three scales at once; not stored as itself.
+    property UniformScale : Double write SetUniformScale;
+    // Everything at once, for undo.
+    property Placement : TvgSetPlacement read fValues write SetPlacement;
+    property OnChange : TNotifyEvent read fOnChange write fOnChange;
+  published
+    property PositionX : Double index 0 read GetPos write SetPos stored PosStored;
+    property PositionY : Double index 1 read GetPos write SetPos stored PosStored;
+    property PositionZ : Double index 2 read GetPos write SetPos stored PosStored;
+    property RotationX : Double index 0 read GetRot write SetRot stored RotStored;
+    property RotationY : Double index 1 read GetRot write SetRot stored RotStored;
+    property RotationZ : Double index 2 read GetRot write SetRot stored RotStored;
+    property ScaleX    : Double index 0 read GetScale write SetScale stored ScaleStored;
+    property ScaleY    : Double index 1 read GetScale write SetScale stored ScaleStored;
+    property ScaleZ    : Double index 2 read GetScale write SetScale stored ScaleStored;
+    property Pivot     : TvgPivotMode read fValues.Pivot write SetPivot default pmOrigin;
+  end;
+
+  { TvgObjectSet: what one loader put into one scene - its stores and its
+    lights - and where they are placed.
+
+    A scene is composed of object sets: each TvgSceneLoaderStorer has one
+    in its scene (TvgScene.ObjectSetFor), made the first time it loads, and
+    loading it again replaces only that set, leaving the others alone.  A
+    set with no loader can be made in code (TvgScene.AddObjectSet).
+
+    The Transform places the set.  It is baked into the objects' data, in
+    double precision and then relative to the scene's WorldOrigin, keeping
+    each object's rest geometry (TvgObjectRest) so placing again starts
+    from the original: every shader, pick, bound and writer sees placed
+    geometry with nothing else to know.  Objects drawn through instance
+    matrices are placed through those.  An object edited since it was
+    placed has its rest geometry taken again, through the placement it had,
+    before it is moved.
+
+    BeginTransformChange / EndTransformChange bracket a change made in
+    steps (a drag) so that it reaches TvgSceneExtension.
+    ObjectSetTransformChanged - an undo history - once, with where it
+    started.  Main thread. }
+  TvgObjectSet = Class
+  private
+    fScene          : TvgScene;
+    fLoader         : TvgSceneLoaderStorer;
+    fName           : String;
+    fStores         : TList<TvgObjectStore>;
+    fOwnTransform   : TvgSetTransform;
+    fRests          : TObjectDictionary<TvgObject, TvgObjectRest>;
+    fPlaced         : TpvMatrix4x4D;      // what the objects' data shows now
+    fPlacedValues   : TvgSetPlacement;    // the placement that made it
+    fModelMin,
+    fModelMax       : TpvVector3D;
+    fHasModelBounds : Boolean;
+    fRestLights     : TArray<TvgLight>;   // as loaded
+    fPlacedLights   : TArray<TvgLight>;   // as in Scene.Lights now
+    fChangeDepth    : Integer;
+    fChangeStart    : TvgSetPlacement;
+    fApplying       : Boolean;
+
+    function  GetTransform: TvgSetTransform;
+    function  GetName: String;
+    function  GetStore(Index: Integer): TvgObjectStore;
+    function  GetStoreCount: Integer;
+    function  GetLightCount: Integer;
+    procedure OwnTransformChanged(Sender: TObject);
+    // The model's bounds in its own coordinates, worked out when missing.
+    procedure EnsureModelBounds;
+    // Every extension and OnObjectSetChanged: the transform went from aOld.
+    procedure ReportTransform(const aOld: TvgSetPlacement);
+    // Scene.Lights' placed copies of the set's lights put right for fPlaced.
+    procedure PlaceLights;
+  protected
+    // From the scene.
+    procedure StoreJoined(aStore: TvgObjectStore);
+    procedure StoreLeft(aStore: TvgObjectStore);
+    // Every store and light has gone (the scene's ClearScene, or this set
+    // emptied): back to unplaced, keeping the transform.
+    procedure DataCleared;
+    // Its load has added everything (Scene.Load_End): takes the lights
+    // from aFirstLight on as its own, and places the lot.
+    procedure LoadFinished(aFirstLight: Integer);
+    // The transform changed (the loader's or its own).
+    procedure TransformChanged;
+    // The loader is going but the data stays: the set keeps a copy of its
+    // transform and has no loader from now.
+    procedure LoaderGone;
+  public
+    constructor Create(aScene: TvgScene; aLoader: TvgSceneLoaderStorer; const aName: String = '');
+    destructor Destroy; override;
+
+    { Bakes the transform into every object of the set (see the class
+      note).  Called by itself when the transform changes; call it after
+      adding objects to the set's stores in code to place them too. }
+    procedure ApplyTransform;
+
+    { See the class note.  Nest. }
+    procedure BeginTransformChange;
+    procedure EndTransformChange;
+
+    { Removes the set's stores and lights from the scene.  The set stays,
+      with its transform, ready for its loader to load again. }
+    procedure Clear;
+
+    { Stands the set on the scene's floor: Pivot pmBaseCentre, and Position
+      moved along vgWorldUp to the lowest point of the scene's other sets
+      (0 when there are none), keeping where it is across.  One change. }
+    procedure StandOnFloor;
+
+    { The model's bounds in its own coordinates, as loaded - what the pivot
+      is a point of.  False for an empty set. }
+    function  GetModelBounds(out aMin, aMax: TpvVector3D): Boolean;
+    { The set's bounds as placed, world coordinates.  False for none. }
+    function  GetBounds(out aMin, aMax: TpvVector3D): Boolean;
+
+    function  ObjectCount: Integer;
+    function  VertexCount: Int64;
+    function  ContainsStore(aStore: TvgObjectStore): Boolean;
+    // nil when the object is not placed yet.
+    function  RestOf(aObject: TvgObject): TvgObjectRest;
+
+    // Model -> world as the objects' data shows it now.
+    property Matrix     : TpvMatrix4x4D read fPlaced;
+    property Scene      : TvgScene read fScene;
+    // nil for a set made in code, or whose loader has gone.
+    property Loader     : TvgSceneLoaderStorer read fLoader;
+    // The loader's name, or the name the set was made with.
+    property Name       : String read GetName write fName;
+    // The loader's Transform; the set's own when it has no loader.
+    property Transform  : TvgSetTransform read GetTransform;
+    property StoreCount : Integer read GetStoreCount;
+    property Stores[Index: Integer]: TvgObjectStore read GetStore;
+    property LightCount : Integer read GetLightCount;
+  End;
+
+  TvgObjectSetEvent = procedure(Sender: TvgScene; aSet: TvgObjectSet) of object;
 
 
 
@@ -475,6 +678,23 @@ type
     // (vgAppendSceneFile), before any of them leaves: carry over what goes
     // with them.  The objects then leave this scene (ObjectGone).
     procedure MoveTo(aTarget: TvgScene); virtual;
+
+    // --- Object sets (TvgObjectSet) ---------------------------------------
+
+    { aObject of aSet is about to be placed by aWorld (model -> world).
+      Return True to place it yourself - a hierarchy that already moves it
+      - and the set leaves its data alone.  Default False. }
+    function  PlaceSetObject(aSet: TvgObjectSet; aObject: TvgObject;
+                             const aWorld: TpvMatrix4x4D): Boolean; virtual;
+    { aSet's objects were placed by aOld and are now placed by aNew (model
+      -> world): carry over what goes with them (Vulkan_LOD moves its
+      groups). }
+    procedure ObjectSetPlaced(aSet: TvgObjectSet; const aOld, aNew: TpvMatrix4x4D); virtual;
+    { aSet's transform has changed from aOld to what it is now - once per
+      BeginTransformChange / EndTransformChange bracket, or per change made
+      outside one.  For an undo history. }
+    procedure ObjectSetTransformChanged(aSet: TvgObjectSet; const aOld: TvgSetPlacement); virtual;
+
     property Scene : TvgScene read fScene;
   end;
 
@@ -524,6 +744,13 @@ type
     fLights      : TList<TvgLight>;
     fExtensions  : TObjectList<TvgSceneExtension>;
 
+    // Object sets (TvgObjectSet), and the one being loaded with how many
+    // lights the scene had when it began.
+    fObjectSets      : TObjectList<TvgObjectSet>;
+    fLoadingSet      : TvgObjectSet;
+    fLoadingSetLights: Integer;
+    fOnObjectSetChanged : TvgObjectSetEvent;
+
     fOnMouseOver : TvgSceneMouseOverObject;
     fOnDataChanged : TvgSceneDataChanged;
 
@@ -565,6 +792,10 @@ type
     Function EnsurePreview: Boolean;
 
     Procedure NotifySceneReady;
+    // aSet's stores and placed lights out of the scene.
+    Procedure ClearObjectSetData(aSet: TvgObjectSet);
+    // OnObjectSetChanged, when assigned.
+    Procedure NotifyObjectSetChanged(aSet: TvgObjectSet);
     Procedure RegisterObject(aObject: TvgObject);
     Procedure UnregisterObject(aObject: TvgObject);
     Procedure RegisterStoreObjects(aDataStore: TvgObjectStore);
@@ -761,6 +992,38 @@ type
      bounds.  aBox comes back invalid (Valid False) when there is nothing. }
    Function GetDataBounds(out aBox: TvgAABB; aVisibleOnly: Boolean = True): Boolean; Overload;
 
+   // --- Object sets ----------------------------------------------------------
+   //
+   // See TvgObjectSet.  ClearScene empties every set but keeps them, so a
+   // set reloaded afterwards still has its place and transform.
+
+   { aLoader's set, made (empty) when it has none yet. }
+   Function  ObjectSetFor(aLoader: TvgSceneLoaderStorer): TvgObjectSet;
+   { aLoader's set; nil for none. }
+   Function  FindObjectSet(aLoader: TvgSceneLoaderStorer): TvgObjectSet; Overload;
+   { The set named aName (a loader's name for a loader's set); nil for none. }
+   Function  FindObjectSet(const aName: String): TvgObjectSet; Overload;
+   { A new empty set with no loader, for stores added in code: open it with
+     BeginObjectSetLoad, Load_Begin, add the stores, Load_End,
+     EndObjectSetLoad - or add stores while loading another way. }
+   Function  AddObjectSet(const aName: String): TvgObjectSet;
+   { Removes aSet's data from the scene and frees it. }
+   Procedure RemoveObjectSet(aSet: TvgObjectSet);
+   Function  ObjectSetCount: Integer;
+   Function  GetObjectSet(Index: Integer): TvgObjectSet;
+
+   { Between these, Load_Begin clears only aSet (its stores and lights),
+     every store added joins it, and Load_End places it.  Loaders do this
+     themselves (TvgSceneLoaderStorer.LoadScene).  Outside them, Load_Begin
+     clears the whole scene as it always has.  Do not nest. }
+   Procedure BeginObjectSetLoad(aSet: TvgObjectSet);
+   Procedure EndObjectSetLoad(aSet: TvgObjectSet);
+   // The set being loaded; nil outside BeginObjectSetLoad / EndObjectSetLoad.
+   Property  LoadingObjectSet : TvgObjectSet read fLoadingSet;
+
+   // A set was loaded, cleared, or placed somewhere else.
+   Property OnObjectSetChanged : TvgObjectSetEvent read fOnObjectSetChanged write fOnObjectSetChanged;
+
    Property SceneData : TObjectList<TvgObjectStore> Read fSceneData  ;
    Property Cameras   : TvgCameraManager read fCameras;
 
@@ -827,11 +1090,29 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
 
   private
     procedure SetScene(const Value: TvgScene);
+    procedure SetTransform(const Value: TvgSetTransform);
+    procedure TransformChanged(Sender: TObject);
+    function  GetObjectSet: TvgObjectSet;
  //Descendant will load /Store data To/From the Scene using the local format
    protected
      fScene             : TvgScene;
      fCurrentObjectStore: TvgObjectStore;
      fWarnings          : TArray<String>;
+     fTransform         : TvgSetTransform;
+     fAutoLoad          : Boolean;
+     fReplacesScene     : Boolean;
+
+     { What LoadScene runs: reads the file into Scene between Scene.
+       Load_Begin and Load_End.  Each format's loader overrides it. }
+     Procedure DoLoadScene; Virtual; Abstract;
+
+     // AutoLoad: loads once the DFM has been read.
+     procedure Loaded; override;
+
+     { Around a load other than LoadScene's (the STL loader's LoadMesh): the
+       data then goes into this loader's object set as LoadScene's does. }
+     Procedure BeginLoadIntoSet;
+     Procedure EndLoadIntoSet;
 
      // For descendants: a problem the load got past (a missing material
      // library, say).  Clear them when a load starts.
@@ -849,10 +1130,30 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
      procedure Notification(AComponent: TComponent; Operation: TOperation); override;
 
    public
+     constructor Create(AOwner: TComponent); override;
+     { The scene keeps the data this loader loaded (its object set loses
+       its loader), except when the loader is deleted in the designer: then
+       its data goes with it. }
+     destructor Destroy; override;
 
-     Procedure LoadScene;Virtual;Abstract;
-     //load scene into TvgScene
+     { Loads the file into Scene, replacing only this loader's object set
+       (TvgObjectSet): other loaders' data stays, and the set is placed by
+       Transform.  With ReplacesScene the whole scene is replaced instead,
+       as every load did before object sets. }
+     Procedure LoadScene;
+     //save scene from TvgScene
      Procedure StoreScene;Virtual;Abstract;
+
+     { Removes this loader's data from its scene, leaving the rest. }
+     Procedure Unload;
+
+     // This loader's set in Scene; nil before it first loads.
+     Property ObjectSet : TvgObjectSet read GetObjectSet;
+
+     { True: LoadScene clears the whole scene first, and the data belongs
+       to no set.  vgLoadSceneFile sets it on a loader it makes for itself.
+       Default False. }
+     Property ReplacesScene : Boolean read fReplacesScene write fReplacesScene;
 
      Function AddObjectStore:TvgObjectStore;
 
@@ -876,6 +1177,16 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
 
    published
      Property Scene : TvgScene Read fScene write SetScene;
+
+     { Where the loaded data is placed in the scene; see TvgSetTransform.
+       Changing it moves data already loaded, without reloading. }
+     Property Transform : TvgSetTransform Read fTransform write SetTransform;
+
+     { True: loads the file as soon as the form or data module holding the
+       loader has been read, at design time and run time, so a saved scene
+       composed of several loaders comes back as it was.  A load that fails
+       there leaves its reason in Warnings.  Default False. }
+     Property AutoLoad : Boolean Read fAutoLoad write fAutoLoad default False;
 
  End;
 
@@ -1423,6 +1734,10 @@ implementation
 
 uses
   Vulkan_MeshGround;
+
+// Object sets: a placed light found again in TvgScene.Lights (see below).
+function LightSame(const A, B: TvgLight): Boolean; forward;
+
 
 var
   gRenderEngines : TList<TvgRenderEngineInfo> = nil;
@@ -3081,6 +3396,11 @@ begin
 
       // A store filled before it joined the scene brings its objects along.
       RegisterStoreObjects(aDataStore);
+
+      // Loading an object set: the store is part of it.
+      If assigned(fLoadingSet) and (fSceneState = SS_LOADING) and
+         not assigned(aDataStore.fObjectSet) then
+        fLoadingSet.StoreJoined(aDataStore);
     End;
 end;
 
@@ -3175,6 +3495,10 @@ begin
   // The list takes an item out before freeing it, so a store freed by
   // ClearScene or RemoveDataStore is no longer found here.
   If fSceneData.IndexOf(aDataStore) < 0 then exit;
+
+  // Out of its object set while its objects are still alive.
+  If assigned(aDataStore.fObjectSet) then
+    aDataStore.fObjectSet.StoreLeft(aDataStore);
 
   // A frame may be recording or executing from this store's pipelines and
   // buffers.
@@ -3308,6 +3632,689 @@ end;
 procedure TvgSceneExtension.MoveTo(aTarget: TvgScene);
 begin
 end;
+
+function TvgSceneExtension.PlaceSetObject(aSet: TvgObjectSet; aObject: TvgObject;
+  const aWorld: TpvMatrix4x4D): Boolean;
+begin
+  Result := False;
+end;
+
+procedure TvgSceneExtension.ObjectSetPlaced(aSet: TvgObjectSet; const aOld, aNew: TpvMatrix4x4D);
+begin
+end;
+
+procedure TvgSceneExtension.ObjectSetTransformChanged(aSet: TvgObjectSet; const aOld: TvgSetPlacement);
+begin
+end;
+
+{ TvgSetPlacement }
+
+class function TvgSetPlacement.Default: TvgSetPlacement;
+begin
+  Result.Position := TpvVector3D.Create(0, 0, 0);
+  Result.Rotation := TpvVector3D.Create(0, 0, 0);
+  Result.Scale    := TpvVector3D.Create(1, 1, 1);
+  Result.Pivot    := pmOrigin;
+end;
+
+function TvgSetPlacement.Same(const aOther: TvgSetPlacement): Boolean;
+begin
+  Result := (Position.x = aOther.Position.x) and (Position.y = aOther.Position.y) and (Position.z = aOther.Position.z) and
+            (Rotation.x = aOther.Rotation.x) and (Rotation.y = aOther.Rotation.y) and (Rotation.z = aOther.Rotation.z) and
+            (Scale.x    = aOther.Scale.x)    and (Scale.y    = aOther.Scale.y)    and (Scale.z    = aOther.Scale.z)    and
+            (Pivot = aOther.Pivot);
+end;
+
+function TvgSetPlacement.IsIdentity: Boolean;
+begin
+  Result := (Position.x = 0) and (Position.y = 0) and (Position.z = 0) and
+            (Rotation.x = 0) and (Rotation.y = 0) and (Rotation.z = 0) and
+            (Scale.x = 1) and (Scale.y = 1) and (Scale.z = 1) and
+            (Pivot = pmOrigin);
+end;
+
+{ TvgSetTransform }
+
+constructor TvgSetTransform.Create(aOwner: TPersistent);
+begin
+  inherited Create;
+  fOwner  := aOwner;
+  fValues := TvgSetPlacement.Default;
+end;
+
+function TvgSetTransform.GetOwner: TPersistent;
+begin
+  Result := fOwner;
+end;
+
+procedure TvgSetTransform.Changed;
+begin
+  If fUpdate > 0 then
+  Begin
+    fChanged := True;
+    exit;
+  End;
+  fChanged := False;
+  If assigned(fOnChange) then
+    fOnChange(Self);
+end;
+
+procedure TvgSetTransform.BeginUpdate;
+begin
+  Inc(fUpdate);
+end;
+
+procedure TvgSetTransform.EndUpdate;
+begin
+  If fUpdate <= 0 then exit;
+  Dec(fUpdate);
+  If (fUpdate = 0) and fChanged then
+    Changed;
+end;
+
+procedure TvgSetTransform.Assign(Source: TPersistent);
+begin
+  If Source is TvgSetTransform then
+    SetPlacement(TvgSetTransform(Source).fValues)
+  else
+    inherited;
+end;
+
+procedure TvgSetTransform.Reset;
+begin
+  SetPlacement(TvgSetPlacement.Default);
+end;
+
+procedure TvgSetTransform.SetPlacement(const Value: TvgSetPlacement);
+begin
+  If fValues.Same(Value) then exit;
+  fValues := Value;
+  Changed;
+end;
+
+function TvgSetTransform.GetPos(Index: Integer): Double;
+begin
+  Case Index of
+    0 : Result := fValues.Position.x;
+    1 : Result := fValues.Position.y;
+  else  Result := fValues.Position.z;
+  End;
+end;
+
+procedure TvgSetTransform.SetPos(Index: Integer; const Value: Double);
+  Var V : TpvVector3D;
+begin
+  V := fValues.Position;
+  Case Index of
+    0 : V.x := Value;
+    1 : V.y := Value;
+  else  V.z := Value;
+  End;
+  SetPosition(V);
+end;
+
+function TvgSetTransform.GetRot(Index: Integer): Double;
+begin
+  Case Index of
+    0 : Result := fValues.Rotation.x;
+    1 : Result := fValues.Rotation.y;
+  else  Result := fValues.Rotation.z;
+  End;
+end;
+
+procedure TvgSetTransform.SetRot(Index: Integer; const Value: Double);
+  Var V : TpvVector3D;
+begin
+  V := fValues.Rotation;
+  Case Index of
+    0 : V.x := Value;
+    1 : V.y := Value;
+  else  V.z := Value;
+  End;
+  SetRotation(V);
+end;
+
+function TvgSetTransform.GetScale(Index: Integer): Double;
+begin
+  Case Index of
+    0 : Result := fValues.Scale.x;
+    1 : Result := fValues.Scale.y;
+  else  Result := fValues.Scale.z;
+  End;
+end;
+
+procedure TvgSetTransform.SetScale(Index: Integer; const Value: Double);
+  Var V : TpvVector3D;
+begin
+  V := fValues.Scale;
+  Case Index of
+    0 : V.x := Value;
+    1 : V.y := Value;
+  else  V.z := Value;
+  End;
+  SetScaleV(V);
+end;
+
+function TvgSetTransform.PosStored(Index: Integer): Boolean;
+begin
+  Result := GetPos(Index) <> 0;
+end;
+
+function TvgSetTransform.RotStored(Index: Integer): Boolean;
+begin
+  Result := GetRot(Index) <> 0;
+end;
+
+function TvgSetTransform.ScaleStored(Index: Integer): Boolean;
+begin
+  Result := GetScale(Index) <> 1;
+end;
+
+procedure TvgSetTransform.SetPivot(const Value: TvgPivotMode);
+begin
+  If fValues.Pivot = Value then exit;
+  fValues.Pivot := Value;
+  Changed;
+end;
+
+procedure TvgSetTransform.SetPosition(const Value: TpvVector3D);
+  Var P : TvgSetPlacement;
+begin
+  P := fValues;
+  P.Position := Value;
+  SetPlacement(P);
+end;
+
+procedure TvgSetTransform.SetRotation(const Value: TpvVector3D);
+  Var P : TvgSetPlacement;
+begin
+  P := fValues;
+  P.Rotation := Value;
+  SetPlacement(P);
+end;
+
+procedure TvgSetTransform.SetScaleV(const Value: TpvVector3D);
+  Var P : TvgSetPlacement;
+begin
+  P := fValues;
+  P.Scale := Value;
+  SetPlacement(P);
+end;
+
+procedure TvgSetTransform.SetUniformScale(const Value: Double);
+begin
+  SetScaleV(TpvVector3D.Create(Value, Value, Value));
+end;
+
+function TvgSetTransform.Matrix(const aModelMin, aModelMax: TpvVector3D; aHasBounds: Boolean): TpvMatrix4x4D;
+  Var Pivot : TpvVector3D;
+begin
+  If fValues.IsIdentity then
+    Exit(vgIdentityD);
+
+  If aHasBounds then
+    Pivot := vgPivotPoint(fValues.Pivot, aModelMin, aModelMax)
+  else
+    Pivot := TpvVector3D.Create(0, 0, 0);
+
+  Result := vgPlacementMatrixD(Pivot, fValues.Position, fValues.Rotation, fValues.Scale);
+end;
+
+{ TvgObjectSet }
+
+// Two lights the same light: what a placed copy is found by in Scene.Lights.
+function LightSame(const A, B: TvgLight): Boolean;
+begin
+  Result := (A.Name = B.Name) and (A.LightType = B.LightType) and
+            (A.Position.x = B.Position.x) and (A.Position.y = B.Position.y) and (A.Position.z = B.Position.z) and
+            (A.Direction.x = B.Direction.x) and (A.Direction.y = B.Direction.y) and (A.Direction.z = B.Direction.z);
+end;
+
+function PlaceLight(const aLight: TvgLight; const aWorld: TpvMatrix4x4D): TvgLight;
+  Var L : Double;
+begin
+  Result := aLight;
+  Result.Position  := aWorld.MulHomogen(aLight.Position);
+  Result.Direction := aWorld.MulBasis(aLight.Direction);
+  L := Result.Direction.Length;
+  If L > 0 then
+    Result.Direction := Result.Direction / L;
+end;
+
+constructor TvgObjectSet.Create(aScene: TvgScene; aLoader: TvgSceneLoaderStorer; const aName: String);
+begin
+  inherited Create;
+  fScene  := aScene;
+  fLoader := aLoader;
+  fName   := aName;
+  fStores := TList<TvgObjectStore>.Create;
+  fRests  := TObjectDictionary<TvgObject, TvgObjectRest>.Create([doOwnsValues]);
+  fOwnTransform := TvgSetTransform.Create(nil);
+  fOwnTransform.OnChange := OwnTransformChanged;
+  fPlaced       := vgIdentityD;
+  fPlacedValues := TvgSetPlacement.Default;
+end;
+
+destructor TvgObjectSet.Destroy;
+  Var S : TvgObjectStore;
+begin
+  // Stores still in the scene stop naming it.
+  If assigned(fStores) then
+    For S in fStores do
+      If assigned(S) and (S.fObjectSet = Self) then
+        S.fObjectSet := nil;
+  FreeAndNil(fStores);
+  FreeAndNil(fRests);
+  FreeAndNil(fOwnTransform);
+  inherited;
+end;
+
+function TvgObjectSet.GetTransform: TvgSetTransform;
+begin
+  If assigned(fLoader) then
+    Result := fLoader.fTransform
+  else
+    Result := fOwnTransform;
+end;
+
+function TvgObjectSet.GetName: String;
+begin
+  If assigned(fLoader) and (fLoader.Name <> '') then
+    Result := fLoader.Name
+  else
+    Result := fName;
+end;
+
+function TvgObjectSet.GetStore(Index: Integer): TvgObjectStore;
+begin
+  Result := fStores[Index];
+end;
+
+function TvgObjectSet.GetStoreCount: Integer;
+begin
+  Result := fStores.Count;
+end;
+
+function TvgObjectSet.GetLightCount: Integer;
+begin
+  Result := Length(fRestLights);
+end;
+
+function TvgObjectSet.ContainsStore(aStore: TvgObjectStore): Boolean;
+begin
+  Result := fStores.IndexOf(aStore) >= 0;
+end;
+
+function TvgObjectSet.ObjectCount: Integer;
+  Var S : TvgObjectStore;
+begin
+  Result := 0;
+  For S in fStores do
+    If assigned(S.fObjects) then
+      Inc(Result, S.fObjects.Count);
+end;
+
+function TvgObjectSet.VertexCount: Int64;
+  Var S : TvgObjectStore;
+      I : Integer;
+begin
+  Result := 0;
+  For S in fStores do
+    If assigned(S.fObjects) then
+      For I := 0 to S.fObjects.Count - 1 do
+        Inc(Result, S.fObjects[I].VertexCount);
+end;
+
+function TvgObjectSet.RestOf(aObject: TvgObject): TvgObjectRest;
+begin
+  If not fRests.TryGetValue(aObject, Result) then
+    Result := nil;
+end;
+
+procedure TvgObjectSet.StoreJoined(aStore: TvgObjectStore);
+begin
+  If fStores.IndexOf(aStore) < 0 then
+    fStores.Add(aStore);
+  aStore.fObjectSet := Self;
+end;
+
+procedure TvgObjectSet.StoreLeft(aStore: TvgObjectStore);
+  Var Keys : TArray<TvgObject>;
+      O    : TvgObject;
+begin
+  fStores.Remove(aStore);
+  If aStore.fObjectSet = Self then
+    aStore.fObjectSet := nil;
+  // Its objects' rest geometry goes with it.
+  Keys := fRests.Keys.ToArray;
+  For O in Keys do
+    If not assigned(fScene) or not fScene.IsLiveObject(O) or (O.DataStore = aStore) then
+      fRests.Remove(O);
+end;
+
+procedure TvgObjectSet.DataCleared;
+  Var S : TvgObjectStore;
+begin
+  For S in fStores do
+    If assigned(S) and (S.fObjectSet = Self) then
+      S.fObjectSet := nil;
+  fStores.Clear;
+  fRests.Clear;
+  fRestLights   := nil;
+  fPlacedLights := nil;
+  fPlaced       := vgIdentityD;
+  fPlacedValues := TvgSetPlacement.Default;
+  fHasModelBounds := False;
+end;
+
+procedure TvgObjectSet.LoadFinished(aFirstLight: Integer);
+  Var I : Integer;
+begin
+  fRests.Clear;
+  fPlaced         := vgIdentityD;
+  fPlacedValues   := TvgSetPlacement.Default;
+  fHasModelBounds := False;
+
+  fRestLights   := nil;
+  fPlacedLights := nil;
+  If assigned(fScene) and assigned(fScene.fLights) then
+    For I := aFirstLight to fScene.fLights.Count - 1 do
+      fRestLights := fRestLights + [fScene.fLights[I]];
+  fPlacedLights := Copy(fRestLights);
+
+  ApplyTransform;
+end;
+
+procedure TvgObjectSet.LoaderGone;
+begin
+  If not assigned(fLoader) then exit;
+  If fName = '' then
+    fName := fLoader.Name;
+  fOwnTransform.OnChange := nil;
+  fOwnTransform.Assign(fLoader.fTransform);
+  fOwnTransform.OnChange := OwnTransformChanged;
+  fLoader := nil;
+end;
+
+procedure TvgObjectSet.OwnTransformChanged(Sender: TObject);
+begin
+  TransformChanged;
+end;
+
+procedure TvgObjectSet.TransformChanged;
+  Var Old : TvgSetPlacement;
+begin
+  Old := fPlacedValues;
+  ApplyTransform;
+  If fChangeDepth = 0 then
+    ReportTransform(Old);
+end;
+
+procedure TvgObjectSet.BeginTransformChange;
+begin
+  Inc(fChangeDepth);
+  If fChangeDepth = 1 then
+    fChangeStart := Transform.Placement;
+end;
+
+procedure TvgObjectSet.EndTransformChange;
+begin
+  If fChangeDepth <= 0 then exit;
+  Dec(fChangeDepth);
+  If fChangeDepth = 0 then
+    ReportTransform(fChangeStart);
+end;
+
+procedure TvgObjectSet.ReportTransform(const aOld: TvgSetPlacement);
+  Var I : Integer;
+begin
+  If aOld.Same(Transform.Placement) then exit;
+  If not assigned(fScene) then exit;
+  If assigned(fScene.fExtensions) then
+    For I := 0 to fScene.fExtensions.Count - 1 do
+      fScene.fExtensions[I].ObjectSetTransformChanged(Self, aOld);
+  fScene.NotifyObjectSetChanged(Self);
+end;
+
+procedure TvgObjectSet.StandOnFloor;
+  Var I      : Integer;
+      Other  : TvgObjectSet;
+      Lo, Hi : TpvVector3D;
+      Floor  : Double;
+      Found  : Boolean;
+      Up     : TpvVector3D;
+      P      : TvgSetPlacement;
+begin
+  If not assigned(fScene) then exit;
+  Up    := vgWorldUp;
+  Floor := 0;
+  Found := False;
+  For I := 0 to fScene.ObjectSetCount - 1 do
+  Begin
+    Other := fScene.GetObjectSet(I);
+    If (Other = Self) or not Other.GetBounds(Lo, Hi) then Continue;
+    If not Found or (Lo.Dot(Up) < Floor) then
+      Floor := Lo.Dot(Up);
+    Found := True;
+  End;
+
+  P := Transform.Placement;
+  P.Pivot    := pmBaseCentre;
+  P.Position := P.Position + Up * (Floor - P.Position.Dot(Up));
+  Transform.Placement := P;
+end;
+
+procedure TvgObjectSet.Clear;
+begin
+  If assigned(fScene) then
+    fScene.ClearObjectSetData(Self);
+end;
+
+procedure TvgObjectSet.EnsureModelBounds;
+  Var S     : TvgObjectStore;
+      I     : Integer;
+      Box   : TvgAABB;
+      Lo, Hi: TpvVector3D;
+      Valid : Boolean;
+      Rest  : TvgObjectRest;
+      Origin: TpvVector3D;
+begin
+  If fHasModelBounds then exit;
+  Valid  := False;
+  Origin := fScene.WorldOrigin;
+  For S in fStores do
+  Begin
+    If not assigned(S.fObjects) then Continue;
+    For I := 0 to S.fObjects.Count - 1 do
+    Begin
+      If S.fObjects[I].ObjIndex < 0 then Continue;
+      Rest := RestOf(S.fObjects[I]);
+      If assigned(Rest) then
+        Rest.GrowBounds(Lo, Hi, Valid)
+      else
+      Begin
+        // Not placed yet: its data is in model coordinates through fPlaced,
+        // which is the identity for anything not placed since loading.
+        Box := S.GetObjectWorldBounds(S.fObjects[I].ObjIndex);
+        If not Box.Valid then Continue;
+        vgGrowBoxThrough(TpvVector3D.Create(Box.Min.x, Box.Min.y, Box.Min.z) + Origin,
+                         TpvVector3D.Create(Box.Max.x, Box.Max.y, Box.Max.z) + Origin,
+                         fPlaced.Inverse, Lo, Hi, Valid);
+      End;
+    End;
+  End;
+  fHasModelBounds := Valid;
+  If Valid then
+  Begin
+    fModelMin := Lo;
+    fModelMax := Hi;
+  End;
+end;
+
+function TvgObjectSet.GetModelBounds(out aMin, aMax: TpvVector3D): Boolean;
+begin
+  EnsureModelBounds;
+  Result := fHasModelBounds;
+  aMin := fModelMin;
+  aMax := fModelMax;
+end;
+
+function TvgObjectSet.GetBounds(out aMin, aMax: TpvVector3D): Boolean;
+  Var S     : TvgObjectStore;
+      I     : Integer;
+      Box   : TvgAABB;
+      Origin: TpvVector3D;
+begin
+  Result := False;
+  Origin := fScene.WorldOrigin;
+  For S in fStores do
+  Begin
+    If not assigned(S.fObjects) then Continue;
+    For I := 0 to S.fObjects.Count - 1 do
+    Begin
+      If S.fObjects[I].ObjIndex < 0 then Continue;
+      Box := S.GetObjectWorldBounds(S.fObjects[I].ObjIndex);
+      If not Box.Valid then Continue;
+      If not Result then
+      Begin
+        aMin := TpvVector3D.Create(Box.Min.x, Box.Min.y, Box.Min.z);
+        aMax := TpvVector3D.Create(Box.Max.x, Box.Max.y, Box.Max.z);
+        Result := True;
+      End
+      else
+      Begin
+        aMin.x := Min(aMin.x, Double(Box.Min.x)); aMin.y := Min(aMin.y, Double(Box.Min.y)); aMin.z := Min(aMin.z, Double(Box.Min.z));
+        aMax.x := Max(aMax.x, Double(Box.Max.x)); aMax.y := Max(aMax.y, Double(Box.Max.y)); aMax.z := Max(aMax.z, Double(Box.Max.z));
+      End;
+    End;
+  End;
+  If Result then
+  Begin
+    aMin := aMin + Origin;
+    aMax := aMax + Origin;
+  End;
+end;
+
+procedure TvgObjectSet.PlaceLights;
+  Var I, J : Integer;
+      L    : TvgLight;
+begin
+  If not assigned(fScene) or not assigned(fScene.fLights) then exit;
+  For I := 0 to High(fRestLights) do
+  Begin
+    L := PlaceLight(fRestLights[I], fPlaced);
+    If I <= High(fPlacedLights) then
+      For J := 0 to fScene.fLights.Count - 1 do
+        If LightSame(fScene.fLights[J], fPlacedLights[I]) then
+        Begin
+          fScene.fLights[J] := L;
+          Break;
+        End;
+    If I <= High(fPlacedLights) then
+      fPlacedLights[I] := L;
+  End;
+end;
+
+procedure TvgObjectSet.ApplyTransform;
+  Var NewM, OldM : TpvMatrix4x4D;
+      Origin     : TpvVector3D;
+      S          : TvgObjectStore;
+      I, E       : Integer;
+      Obj        : TvgObject;
+      Rest       : TvgObjectRest;
+      D          : TvgObjectData;
+      Live       : TDictionary<TvgObject, Boolean>;
+      Keys       : TArray<TvgObject>;
+      Handled    : Boolean;
+      Recaptured : Boolean;
+begin
+  If fApplying then exit;
+  If not assigned(fScene) then exit;
+  If not (fScene.SceneState in [SS_READY, SS_LOADING]) then exit;
+
+  EnsureModelBounds;
+  NewM := Transform.Matrix(fModelMin, fModelMax, fHasModelBounds);
+
+  // Nothing to move: never placed and still not, or no change at all.
+  If vgMatrixSame(NewM, fPlaced) then
+  Begin
+    fPlacedValues := Transform.Placement;
+    exit;
+  End;
+
+  fApplying  := True;
+  Recaptured := False;
+  Origin := fScene.WorldOrigin;
+  Live   := TDictionary<TvgObject, Boolean>.Create;
+  fScene.BeginUpdate;
+  Try
+    For S in fStores do
+    Begin
+      If not assigned(S.fObjects) then Continue;
+      For I := 0 to S.fObjects.Count - 1 do
+      Begin
+        Obj := S.fObjects[I];
+        If not assigned(Obj) or (Obj.ObjIndex < 0) then Continue;
+        Live.AddOrSetValue(Obj, True);
+
+        Handled := False;
+        If assigned(fScene.fExtensions) then
+          For E := 0 to fScene.fExtensions.Count - 1 do
+            If fScene.fExtensions[E].PlaceSetObject(Self, Obj, NewM) then
+            Begin
+              Handled := True;
+              Break;
+            End;
+        If Handled then Continue;
+
+        // Rest geometry: taken through where the data is placed now, when
+        // there is none or the object has been edited since.
+        Rest := RestOf(Obj);
+        If not assigned(Rest) then
+        Begin
+          Rest := TvgObjectRest.Create;
+          fRests.Add(Obj, Rest);
+          Rest.Capture(S, Obj.ObjIndex, Origin, fPlaced);
+        End
+        else
+        If not Rest.Matches(S, Obj.ObjIndex, Origin, fPlaced) then
+        Begin
+          Rest.Capture(S, Obj.ObjIndex, Origin, fPlaced);
+          Recaptured := True;
+        End;
+
+        If Rest.Bake(S, Obj.ObjIndex, Origin, NewM, D) then
+          Obj.SetData(D);
+      End;
+    End;
+
+    // Objects gone since: their rest geometry too.
+    Keys := fRests.Keys.ToArray;
+    For Obj in Keys do
+      If not Live.ContainsKey(Obj) then
+        fRests.Remove(Obj);
+
+    OldM          := fPlaced;
+    fPlaced       := NewM;
+    fPlacedValues := Transform.Placement;
+    PlaceLights;
+
+    // An edited object's bounds are taken again next time.
+    If Recaptured then
+      fHasModelBounds := False;
+
+    If assigned(fScene.fExtensions) then
+      For E := 0 to fScene.fExtensions.Count - 1 do
+        fScene.fExtensions[E].ObjectSetPlaced(Self, OldM, NewM);
+
+    fScene.NotifyDataChanged(nil);
+  Finally
+    fScene.EndUpdate;
+    Live.Free;
+    fApplying := False;
+  End;
+end;
+
 
 Procedure TvgScene.AddExtension(aExtension: TvgSceneExtension);
 begin
@@ -3538,6 +4545,19 @@ end;
 
 Function TvgScene.Load_Begin: Boolean;
 begin
+  // Loading one object set: only that set is cleared.
+  If assigned(fLoadingSet) then
+  Begin
+    Result := False;
+    If not (fSceneState = SS_READY) then exit;
+    SetActiveState(False);
+    ClearObjectSetData(fLoadingSet);
+    fLoadingSetLights := fLights.Count;
+    fSceneState := SS_LOADING;
+    Result := True;
+    exit;
+  End;
+
   // Its ClearScene is the start of a load: the extensions hear SceneReady
   // from Load_End instead.
   fLoadBeginning := True;
@@ -3549,9 +4569,127 @@ begin
 end;
 
 procedure TvgScene.Load_End;
+  Var LoadedSet : TvgObjectSet;
 begin
+  // A set is placed before its pipelines are built, so its data goes up
+  // to the GPU once, already placed.
+  LoadedSet := nil;
+  If assigned(fLoadingSet) and (fSceneState = SS_LOADING) then
+  Begin
+    LoadedSet := fLoadingSet;
+    LoadedSet.LoadFinished(fLoadingSetLights);
+  End;
+
   inherited;
-  NotifySceneReady;
+
+  If assigned(LoadedSet) then
+    NotifyObjectSetChanged(LoadedSet)
+  else
+    NotifySceneReady;
+end;
+
+Procedure TvgScene.ClearObjectSetData(aSet: TvgObjectSet);
+  Var Stores : TArray<TvgObjectStore>;
+      S      : TvgObjectStore;
+      I, J   : Integer;
+begin
+  If not assigned(aSet) then exit;
+
+  Stores := aSet.fStores.ToArray;
+  For S in Stores do
+    RemoveDataStore(S);       // leaves the set on the way out
+
+  // Its lights, as placed.
+  If assigned(fLights) then
+    For I := 0 to High(aSet.fPlacedLights) do
+      For J := fLights.Count - 1 downto 0 do
+        If LightSame(fLights[J], aSet.fPlacedLights[I]) then
+        Begin
+          fLights.Delete(J);
+          Break;
+        End;
+
+  aSet.DataCleared;
+  NotifyDataChanged(nil);
+end;
+
+Procedure TvgScene.NotifyObjectSetChanged(aSet: TvgObjectSet);
+begin
+  If assigned(fOnObjectSetChanged) then
+    fOnObjectSetChanged(Self, aSet);
+end;
+
+Function TvgScene.ObjectSetFor(aLoader: TvgSceneLoaderStorer): TvgObjectSet;
+begin
+  Result := FindObjectSet(aLoader);
+  If assigned(Result) or not assigned(aLoader) then exit;
+  Result := TvgObjectSet.Create(Self, aLoader, aLoader.Name);
+  fObjectSets.Add(Result);
+end;
+
+Function TvgScene.FindObjectSet(aLoader: TvgSceneLoaderStorer): TvgObjectSet;
+  Var I : Integer;
+begin
+  Result := nil;
+  If not assigned(aLoader) or not assigned(fObjectSets) then exit;
+  For I := 0 to fObjectSets.Count - 1 do
+    If fObjectSets[I].fLoader = aLoader then
+      Exit(fObjectSets[I]);
+end;
+
+Function TvgScene.FindObjectSet(const aName: String): TvgObjectSet;
+  Var I : Integer;
+begin
+  Result := nil;
+  If not assigned(fObjectSets) then exit;
+  For I := 0 to fObjectSets.Count - 1 do
+    If SameText(fObjectSets[I].Name, aName) then
+      Exit(fObjectSets[I]);
+end;
+
+Function TvgScene.AddObjectSet(const aName: String): TvgObjectSet;
+begin
+  Result := TvgObjectSet.Create(Self, nil, aName);
+  fObjectSets.Add(Result);
+end;
+
+Procedure TvgScene.RemoveObjectSet(aSet: TvgObjectSet);
+begin
+  If not assigned(aSet) or not assigned(fObjectSets) then exit;
+  If fObjectSets.IndexOf(aSet) < 0 then exit;
+  If fLoadingSet = aSet then
+    fLoadingSet := nil;
+  If fSceneState = SS_READY then
+    ClearObjectSetData(aSet)
+  else
+    aSet.DataCleared;
+  NotifyObjectSetChanged(aSet);
+  fObjectSets.Remove(aSet);       // frees it
+end;
+
+Function TvgScene.ObjectSetCount: Integer;
+begin
+  If assigned(fObjectSets) then
+    Result := fObjectSets.Count
+  else
+    Result := 0;
+end;
+
+Function TvgScene.GetObjectSet(Index: Integer): TvgObjectSet;
+begin
+  Result := fObjectSets[Index];
+end;
+
+Procedure TvgScene.BeginObjectSetLoad(aSet: TvgObjectSet);
+begin
+  If assigned(aSet) and (aSet.fScene = Self) then
+    fLoadingSet := aSet;
+end;
+
+Procedure TvgScene.EndObjectSetLoad(aSet: TvgObjectSet);
+begin
+  If fLoadingSet = aSet then
+    fLoadingSet := nil;
 end;
 
 Procedure TvgScene.NotifySceneReady;
@@ -3577,6 +4715,11 @@ begin
   // but no mesh data must not carry them over into the next Load_Begin.
   If assigned(fLights) then
      fLights.Clear;
+
+  // Every object set is emptied too, but kept with its transform.
+  If assigned(fObjectSets) then
+    For I := 0 to fObjectSets.Count - 1 do
+      fObjectSets[I].DataCleared;
 
   // Likewise whatever the extensions hold of the objects.
   If assigned(fExtensions) then
@@ -3690,6 +4833,7 @@ begin
   fCameras   := TvgCameraManager.Create;
   fLights    := TList<TvgLight>.Create;
   fExtensions := TObjectList<TvgSceneExtension>.Create(True);
+  fObjectSets := TObjectList<TvgObjectSet>.Create(True);
 
   fLiveObjects := TDictionary<Pointer, TvgObject>.Create;
 
@@ -3703,6 +4847,7 @@ end;
 
 destructor TvgScene.Destroy;
   Var TM : TvgToolManager;
+      I  : Integer;
 begin
   SetActiveState(False);   //disables the nodes
 
@@ -3714,6 +4859,11 @@ begin
   // The extensions go first, so freeing the objects below tells nobody.
   If assigned(fExtensions) then
      FreeAndNil(fExtensions);
+
+  // The sets let go of their stores while the stores are still alive.
+  If assigned(fObjectSets) then
+    For I := 0 to fObjectSets.Count - 1 do
+      fObjectSets[I].DataCleared;
 
   //not when the constructor failed before making the list: the reason it
   //failed is the error to show, not ClearScene's assertion
@@ -3736,6 +4886,11 @@ begin
 
   If assigned(fLights) then
      FreeAndNil(fLights);
+
+  // After the stores: a store freed above no longer names its set.
+  fLoadingSet := nil;
+  If assigned(fObjectSets) then
+     FreeAndNil(fObjectSets);
 
   // Last: freeing fSceneData above frees objects, which leave this list.
   If assigned(fLiveObjects) then
@@ -4302,13 +5457,112 @@ begin
      fScene.AddDataStore(Result) ;
 end;
 
+constructor TvgSceneLoaderStorer.Create(AOwner: TComponent);
+begin
+  inherited;
+  fTransform := TvgSetTransform.Create(Self);
+  fTransform.OnChange := TransformChanged;
+end;
+
+destructor TvgSceneLoaderStorer.Destroy;
+  Var S : TvgObjectSet;
+begin
+  If assigned(fScene) then
+  Begin
+    S := fScene.FindObjectSet(Self);
+    If assigned(S) then
+    Begin
+      // Deleted in the designer: its data goes with it.  Otherwise (a form
+      // closing, a loader freed in code) the data stays in the scene.
+      If (csDesigning in ComponentState) and
+         not (assigned(Owner) and (csDestroying in Owner.ComponentState)) then
+        fScene.RemoveObjectSet(S)
+      else
+        S.LoaderGone;
+    End;
+    fScene.RemoveFreeNotification(Self);
+    fScene := nil;
+  End;
+  If assigned(fTransform) then
+    FreeAndNil(fTransform);
+  inherited;
+end;
+
+Procedure TvgSceneLoaderStorer.LoadScene;
+begin
+  BeginLoadIntoSet;
+  Try
+    DoLoadScene;
+  Finally
+    EndLoadIntoSet;
+  End;
+end;
+
+Procedure TvgSceneLoaderStorer.BeginLoadIntoSet;
+begin
+  If assigned(fScene) and not fReplacesScene then
+    fScene.BeginObjectSetLoad(fScene.ObjectSetFor(Self));
+end;
+
+Procedure TvgSceneLoaderStorer.EndLoadIntoSet;
+begin
+  If assigned(fScene) and not fReplacesScene then
+    fScene.EndObjectSetLoad(fScene.FindObjectSet(Self));
+end;
+
+Procedure TvgSceneLoaderStorer.Unload;
+  Var S : TvgObjectSet;
+begin
+  S := GetObjectSet;
+  If assigned(S) then
+    S.Clear;
+end;
+
+function TvgSceneLoaderStorer.GetObjectSet: TvgObjectSet;
+begin
+  If assigned(fScene) then
+    Result := fScene.FindObjectSet(Self)
+  else
+    Result := nil;
+end;
+
+procedure TvgSceneLoaderStorer.SetTransform(const Value: TvgSetTransform);
+begin
+  fTransform.Assign(Value);
+end;
+
+procedure TvgSceneLoaderStorer.TransformChanged(Sender: TObject);
+  Var S : TvgObjectSet;
+begin
+  S := GetObjectSet;
+  If assigned(S) then
+    S.TransformChanged;
+end;
+
+procedure TvgSceneLoaderStorer.Loaded;
+begin
+  inherited;
+  If not fAutoLoad or not assigned(fScene) then exit;
+  Try
+    LoadScene;
+  Except
+    // Never stop the form opening: the reason is kept.
+    On E: Exception do
+      AddWarning(E.Message);
+  End;
+end;
+
 procedure TvgSceneLoaderStorer.SetScene(const Value: TvgScene);
+  Var S : TvgObjectSet;
 begin
   if fScene = Value then exit;
 
+  // Leaving a scene takes this loader's data out of it, and nothing else.
   if assigned(fScene) then
   begin
-     fScene.ClearScene;
+     S := fScene.FindObjectSet(Self);
+     If assigned(S) then
+       fScene.RemoveObjectSet(S);
      fScene.RemoveFreeNotification(Self);
   end;
 

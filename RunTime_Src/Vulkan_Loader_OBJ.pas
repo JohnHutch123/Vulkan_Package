@@ -101,8 +101,9 @@ type
     fFileName: string;
     fSmoothWhenNoNormals: Boolean;
     procedure LoadTextures(aStore: TvgOBJObjectStore);
+  protected
+    procedure DoLoadScene; override;
   public
-    procedure LoadScene; override;
     procedure StoreScene; override;
   published
     property FileName: string read fFileName write fFileName;
@@ -1015,7 +1016,7 @@ begin
     end;
 end;
 
-procedure TvgSceneLoader_OBJ.LoadScene;
+procedure TvgSceneLoader_OBJ.DoLoadScene;
 var Reader: TOBJReader; Stores: TObjectList<TvgOBJObjectStore>; Store: TvgOBJObjectStore;
   PreviousStore: TvgObjectStore; W: string; Warnings: TArray<string>;
 begin

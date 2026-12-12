@@ -1137,7 +1137,7 @@ end;
 
 function TvgSceneLoaderEditor.GetVerbCount: Integer;
 begin
-  Result := 5;
+  Result := 7;
 end;
 
 function TvgSceneLoaderEditor.GetVerb(Index: Integer): string;
@@ -1146,8 +1146,10 @@ begin
     0 : Result := vgDesignTitle(Component);
     1 : Result := '&Load Scene';
     2 : Result := 'Choose and L&oad Scene File...';
-    3 : Result := '&Clear Scene';
-    4 : Result := 'Scene &Summary...';
+    3 : Result := '&Clear This Loader''s Data';
+    4 : Result := '&Reset Placement';
+    5 : Result := 'Stand on &Floor';
+    6 : Result := 'Scene &Summary...';
   else
     Result := '';
   End;
@@ -1160,9 +1162,19 @@ begin
   Case Index of
     1 : LoadWithLoader(L, Designer, False);
     2 : LoadWithLoader(L, Designer, True);
-    3 : If assigned(L.Scene) then
-          L.Scene.ClearScene;
-    4 : If assigned(L.Scene) then
+    3 : L.Unload;     //this loader's object set only
+    4 : Begin
+          L.Transform.Reset;
+          If assigned(Designer) then Designer.Modified;
+        End;
+    5 : If assigned(L.ObjectSet) then
+        Begin
+          L.ObjectSet.StandOnFloor;
+          If assigned(Designer) then Designer.Modified;
+        End
+        else
+          MessageDlg('Load the loader''s scene first.', mtInformation, [mbOK], 0);
+    6 : If assigned(L.Scene) then
           vgShowSceneSummary(L.Scene, L)
         else
           MessageDlg('Set the loader''s Scene first.', mtInformation, [mbOK], 0);
@@ -1173,7 +1185,7 @@ end;
 
 function TvgSceneEditor.GetVerbCount: Integer;
 begin
-  Result := 4;
+  Result := 5;
 end;
 
 function TvgSceneEditor.GetVerb(Index: Integer): string;
@@ -1183,9 +1195,34 @@ begin
     1 : Result := '&Load Scene File...';
     2 : Result := '&Clear Scene';
     3 : Result := 'Scene &Summary...';
+    4 : Result := '&Reload Object Sets';
   else
     Result := '';
   End;
+end;
+
+{ Every loader with an object set in aScene loads again, each into its own
+  set.  Says which failed. }
+procedure ReloadObjectSets(aScene: TvgScene);
+  Var I       : Integer;
+      Loaders : TArray<TvgSceneLoaderStorer>;
+      L       : TvgSceneLoaderStorer;
+      Errors  : string;
+begin
+  Loaders := nil;
+  For I := 0 to aScene.ObjectSetCount - 1 do
+    If assigned(aScene.GetObjectSet(I).Loader) then
+      Loaders := Loaders + [aScene.GetObjectSet(I).Loader];
+  Errors := '';
+  For L in Loaders do
+    Try
+      L.LoadScene;
+    Except
+      On E: Exception do
+        Errors := Errors + sLineBreak + L.Name + ': ' + E.Message;
+    End;
+  If Errors <> '' then
+    MessageDlg('Reload object sets:' + Errors, mtError, [mbOK], 0);
 end;
 
 procedure TvgSceneEditor.ExecuteVerb(Index: Integer);
@@ -1217,6 +1254,7 @@ begin
 
       2 : Scene.ClearScene;
       3 : vgShowSceneSummary(Scene);
+      4 : ReloadObjectSets(Scene);
     End;
   Except
     On E: Exception do

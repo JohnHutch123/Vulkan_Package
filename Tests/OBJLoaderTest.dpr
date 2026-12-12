@@ -66,6 +66,9 @@ begin
   Check('one object-ID instance', Store.GetObjectInstanceCount(0) = 1);
   Check('scene bounds', Scene.GetDataBounds(BMin, BMax) and
     (Abs(BMax.x - 2.5) < 1e-6) and (Abs(BMax.y - 3) < 1e-6));
+  // The loader's own loads go into its object set and leave other data, so
+  // start it on an empty scene.
+  Scene.ClearScene;
 
   OldDecimal := FormatSettings.DecimalSeparator;
   try
@@ -129,7 +132,9 @@ begin
     Check('TeaPot.obj: 6320 triangles', Store.GetObjectIndexCount(0) = 3 * 6320);
     Check('TeaPot.obj: bounds', Scene.GetDataBounds(BMin, BMax) and
       (BMin.x < -2.9) and (BMax.x > 3.3) and (BMax.y > 3));
-    // back to the one triangle the checks below expect
+    // back to the one triangle the checks below expect (the loader's set
+    // leaves the teapot, which was loaded without it)
+    Scene.ClearScene;
     Loader.LoadScene;
   end
   else

@@ -325,6 +325,9 @@ begin
     Check('solid name', Store.SolidName = 'box');
     Check('scene bounds', Scene.GetDataBounds(BMin, BMax) and Near(BMin.x, 1) and Near(BMax.z, 7));
 
+    // The loader's own loads go into its object set and leave data loaded
+    // without it.
+    Scene.ClearScene;
     Loader.FileName := FileName;
     Loader.WeldVertices := False;
     Loader.LoadScene;
