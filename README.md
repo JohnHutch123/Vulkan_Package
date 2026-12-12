@@ -26,6 +26,13 @@ Every package name ends with the version of the Delphi release it is built with:
 | 12 | `VulkanPkgR290` | `VulkanPkgD290` | `VulkanPkg_VCLR290` | `VulkanPkg_VCLD290` | `VulkanPkg_SDL2R290` | `VulkanPkg_FMXR290` |
 | 13 | `VulkanPkgR370` | `VulkanPkgD370` | `VulkanPkg_VCLR370` | `VulkanPkg_VCLD370` | `VulkanPkg_SDL2R370` | `VulkanPkg_FMXR370` |
 
+### Setting up
+Run `SetupDependencies.bat` once, with Delphi closed. It fetches PasVulkan and checks the Vulkan SDK
+(see [Tools/Deps](Tools/Deps/README.md)), and adds `RunTime_Src` and the PasVulkan source folders to
+the Library Path of every Delphi installed (Win32 and Win64). A component dropped on a form adds its
+units to the `uses` clause; with those folders on the Library Path every project finds them, with no
+search path of its own. `SetupDependencies.bat check` reports any that are missing.
+
 ### Licence
 This package is released under the **zlib licence** - see `LICENSE`.
 It may be used in closed-source and commercial applications.

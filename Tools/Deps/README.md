@@ -64,6 +64,11 @@ wherever the tool put PasVulkan. `Tests\RunTests.bat` reads the same file.
 - **`includes`**: other manifests, run first. A repository that builds on this one lists only its
   own dependencies and includes this manifest, so one run sets up everything. A name declared in
   two manifests must be declared identically.
+- **`libraryPath`**: folders a project needs to compile the units a dropped component adds to its
+  `uses` clause. Each run adds the missing ones to the Library Path of every Delphi installed for
+  this user (Win32 and Win64); `check` reports them. Tokens: `{ManifestDir}` and the exports, e.g.
+  `{PASVULKAN_DIR}`. Close Delphi first: it writes its Library Path back when it closes.
+  `-LibraryPath <folder>` adds more (the PRO repository passes its `RunTime_Src`).
 - **`depsRoot`**: relative to the manifest. Only the manifest you run decides it, so included
   dependencies install under the same root.
 
