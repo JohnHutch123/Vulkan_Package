@@ -24,7 +24,7 @@ uses
   PasVulkan.Math, PasVulkan.Math.Double,
   Vulkan_Components, Vulkan_Components_Lookups, Vulkan_Components_Camera,
   Vulkan_Components_DataStore, Vulkan_Components_Scene_Renderer,
-  Vulkan_Loader_OBJ, Vulkan_SceneLoaders, Vulkan_Placement, Vulkan_WorldAxes;
+  Vulkan_Loader_OBJ, Vulkan_SceneLoaders, Vulkan_Placement, Vulkan_WorldAxes, Vulkan_LOD;
 
 type
   // Counts the transform changes an undo history would record.
@@ -56,6 +56,14 @@ type
     procedure LoadEnd(Sender: TObject);
   end;
 
+  // Places a set's objects itself, as a hierarchy does: moves the level-of-
+  // detail groups anchored to them to where the set puts them.
+  TClaimer = class(TvgSceneExtension)
+  public
+    function PlaceSetObject(aSet: TvgObjectSet; aObject: TvgObject;
+                            const aWorld: TpvMatrix4x4D): Boolean; override;
+  end;
+
 var
   Failures : Integer = 0;
   Folder   : string;
@@ -72,6 +80,13 @@ procedure TToolRecorder.ObjectSetTransformChanged(aSet: TvgObjectSet; const aOld
 begin
   Inc(Count);
   Last := aOld;
+end;
+
+function TClaimer.PlaceSetObject(aSet: TvgObjectSet; aObject: TvgObject;
+  const aWorld: TpvMatrix4x4D): Boolean;
+begin
+  vgLodAnchorMoved(aObject, aWorld);
+  Result := True;
 end;
 
 procedure TToolRecorder.ObjectSetGone(aSet: TvgObjectSet);
@@ -279,6 +294,42 @@ begin
   end;
 end;
 
+// An extension places the set's objects and moves the level-of-detail groups
+// anchored to them; the groups must not be moved again by the set.
+procedure TestExtensionAnchor;
+var
+  Scene : TvgScene;
+  Bear  : TvgSceneLoader_OBJ;
+  Obj   : TvgObject;
+  G     : TvgLodGroup;
+begin
+  Writeln('anchor placed by an extension');
+  Scene := TvgScene.Create(nil);
+  Bear  := TvgSceneLoader_OBJ.Create(nil);
+  try
+    Bear.FileName := BearFile;
+    Bear.Scene    := Scene;
+    Bear.LoadScene;
+    Obj := Bear.ObjectSet.Stores[0].GetObjectItem(0);
+
+    G := vgLodGroups(Scene).Add(lmDistance, 'bear');
+    G.AddLevel; G.AddLevel;
+    G.AddObject(0, Obj);
+    G.SetThresholds([100]);
+    G.SetCentre(TpvVector3D.Create(0, 0, 0));
+    G.SetAnchor(Obj, vgIdentityD);
+    Scene.AddExtension(TClaimer.Create);
+
+    Bear.Transform.PositionX := 50;
+    Check('the group moved once with its anchor', Near(G.WorldCentre.x, 50));
+    Bear.Transform.PositionX := 20;
+    Check('and back, once', Near(G.WorldCentre.x, 20));
+  finally
+    Bear.Free;
+    Scene.Free;
+  end;
+end;
+
 // ---------------------------------------------------------------------------
 function AsText(C: TComponent): string;
 var
@@ -462,6 +513,7 @@ begin
 
     TestPlacementMaths;
     TestComposition;
+    TestExtensionAnchor;
     TestDfm;
     TestLoadEvents;
   except

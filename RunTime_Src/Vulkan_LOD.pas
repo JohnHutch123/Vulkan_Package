@@ -578,7 +578,13 @@ begin
     if not InSet then Continue;
 
     if Assigned(G.fAnchor) then
-      G.AnchorMoved(G.fAnchorWorld * D)
+    begin
+      // An anchor placed by an extension - a hierarchy node, baked with the
+      // set's matrix as its root's parent - has moved its groups already
+      // (vgLodAnchorMoved); moving them again here would move them twice.
+      if not aSet.PlacedByExtension(G.fAnchor) then
+        G.AnchorMoved(G.fAnchorWorld * D);
+    end
     else
     begin
       G.fCentre := D.MulHomogen(G.fCentre);

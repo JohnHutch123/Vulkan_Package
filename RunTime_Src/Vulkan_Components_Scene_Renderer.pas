@@ -570,6 +570,7 @@ type
     fChangeDepth    : Integer;
     fChangeStart    : TvgSetPlacement;
     fApplying       : Boolean;
+    fHandled        : TDictionary<TvgObject, Boolean>;   // placed by an extension, this ApplyTransform
 
     function  GetTransform: TvgSetTransform;
     function  GetName: String;
@@ -631,6 +632,11 @@ type
     function  ContainsStore(aStore: TvgObjectStore): Boolean;
     // nil when the object is not placed yet.
     function  RestOf(aObject: TvgObject): TvgObjectRest;
+    { True if an extension placed aObject itself in the placement now
+      being made (TvgSceneExtension.PlaceSetObject returned True): it has
+      moved what goes with the object already.  For ObjectSetPlaced;
+      False outside ApplyTransform. }
+    function  PlacedByExtension(aObject: TvgObject): Boolean;
 
     // Model -> world as the objects' data shows it now.
     property Matrix     : TpvMatrix4x4D read fPlaced;
@@ -4199,6 +4205,11 @@ begin
   aMax := fModelMax;
 end;
 
+function TvgObjectSet.PlacedByExtension(aObject: TvgObject): Boolean;
+begin
+  Result := assigned(fHandled) and fHandled.ContainsKey(aObject);
+end;
+
 function TvgObjectSet.GetBounds(out aMin, aMax: TpvVector3D): Boolean;
   Var S     : TvgObjectStore;
       I     : Integer;
@@ -4282,6 +4293,7 @@ begin
   End;
 
   fApplying  := True;
+  fHandled   := TDictionary<TvgObject, Boolean>.Create;
   Origin := fScene.WorldOrigin;
   Live   := TDictionary<TvgObject, Boolean>.Create;
   fScene.BeginUpdate;
@@ -4303,7 +4315,11 @@ begin
               Handled := True;
               Break;
             End;
-        If Handled then Continue;
+        If Handled then
+        Begin
+          fHandled.AddOrSetValue(Obj, True);
+          Continue;
+        End;
 
         // Rest geometry: taken through where the data is placed now, when
         // there is none or the object has been edited since.
@@ -4348,6 +4364,7 @@ begin
   Finally
     fScene.EndUpdate;
     Live.Free;
+    FreeAndNil(fHandled);
     fApplying := False;
   End;
 end;
