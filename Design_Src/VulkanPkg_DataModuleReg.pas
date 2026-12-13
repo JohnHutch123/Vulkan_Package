@@ -55,7 +55,7 @@
   loader (by SceneLoaderType, or by extension).  SceneLoaderType drops down
   the registered loaders; SceneFileName has a file-open button.  Any
   TvgScene also gets "Load Scene File..." / "Clear Scene" on its menu.
-  Both a TvgScene and a scene loader have "Scene Summary...": a read-only
+  A TvgScene (only - not the loaders) has "Scene Summary...": a read-only
   tree of the loaded scene - stores, textures (with a viewer), cameras,
   world axes, lights, extensions - from Vulkan_SceneSummaryVCL.
   Loaders register themselves in Vulkan_SceneLoaders.
@@ -1137,7 +1137,7 @@ end;
 
 function TvgSceneLoaderEditor.GetVerbCount: Integer;
 begin
-  Result := 7;
+  Result := 6;
 end;
 
 function TvgSceneLoaderEditor.GetVerb(Index: Integer): string;
@@ -1149,7 +1149,6 @@ begin
     3 : Result := '&Clear This Loader''s Data';
     4 : Result := '&Reset Placement';
     5 : Result := 'Stand on &Floor';
-    6 : Result := 'Scene &Summary...';
   else
     Result := '';
   End;
@@ -1174,10 +1173,6 @@ begin
         End
         else
           MessageDlg('Load the loader''s scene first.', mtInformation, [mbOK], 0);
-    6 : If assigned(L.Scene) then
-          vgShowSceneSummary(L.Scene, L)
-        else
-          MessageDlg('Set the loader''s Scene first.', mtInformation, [mbOK], 0);
   End;
 end;
 

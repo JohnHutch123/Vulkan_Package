@@ -36,7 +36,7 @@
     Copy       the selected branch as text, to the clipboard
     Save Image the selected texture's original bytes, to a file
 
-  In the IDE: right-click a TvgScene or a scene loader > Scene Summary...
+  In the IDE: right-click a TvgScene > Scene Summary...
   (VulkanPkg_DataModuleReg).  In an application:
 
       uses Vulkan_SceneSummaryVCL;
