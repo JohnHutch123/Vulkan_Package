@@ -1350,6 +1350,8 @@ TvgBaseComponent = class(TComponent)
     procedure SetDescriptorIndexingON(const Value: Boolean);
     procedure SetDynamicRenderingON(const Value: Boolean);
     procedure SetShaderObjectsON(const Value: Boolean);
+    procedure SetExtensions(const Value: TvgExtensions);
+    procedure SetLayers(const Value: TvgLayers);
 
   Protected
     fInstance           : TvgInstance;
@@ -1450,6 +1452,13 @@ TvgBaseComponent = class(TComponent)
     Property Instance         : TvgInstance Read GetInstance Write SetInstance ;
 
   Published
+
+    { The device's own extensions and layers (the instance has its own).  Use
+      the component's "Add Extensions..." / "Add Layers..." verbs to list what
+      the GPU offers, then set ExtMode / LayerMode on those wanted.  Modes the
+      device sets itself (screen, dynamic rendering...) are not saved. }
+    property Extensions       : TvgExtensions read fExtensions write SetExtensions;
+    property Layers           : TvgLayers read fLayers write SetLayers;
 
     Property Features         : TvgFeatures Read GetFeatures;
 
@@ -8512,6 +8521,9 @@ end;
 constructor TvgLayer.Create(Collection: TCollection);
 begin
   inherited Create(Collection);
+  //items read from a DFM are made here, not by BuildLayer, so take the owner now
+  If (Collection is TvgLayers) then
+     fvgOwner := TvgLayers(Collection).fOwner;
 end;
 
 procedure TvgLayer.DefineProperties(Filer: TFiler);
@@ -8603,13 +8615,14 @@ begin
   Begin
     If (vgOwner is TvgInstance) and (TvgInstance(fvgOwner).Active) then  TvgInstance(fvgOwner).Active:=False;
     If (vgOwner is TvgPhysicalDevice) and (TvgPhysicalDevice(fvgOwner).Active) then      TvgPhysicalDevice(fvgOwner).Active:=False;
+    If (vgOwner is TvgLogicalDevice) and (TvgLogicalDevice(fvgOwner).Active) then      TvgLogicalDevice(fvgOwner).Active:=False;
   End;
 
 end;
 
 procedure TvgLayer.SetvgOwner(const Value: TComponent);
 begin
-   vgOwner:=Value;
+   fvgOwner:=Value;
 end;
 
 procedure TvgLayer.WriteImplementationVer(Writer: TWriter);
@@ -8782,6 +8795,9 @@ end;
 constructor TvgExtension.Create(Collection: TCollection);
 begin
   inherited Create(Collection);
+  //items read from a DFM are made here, not by BuildExtension, so take the owner now
+  If (Collection is TvgExtensions) then
+     fvgOwner := TvgExtensions(Collection).fOwner;
 end;
 
 procedure TvgExtension.DefineProperties(Filer: TFiler);
@@ -8862,6 +8878,7 @@ begin
   Begin
     If (vgOwner is TvgInstance) and (TvgInstance(fvgOwner).Active) then  TvgInstance(fvgOwner).Active:=False;
     If (vgOwner is TvgPhysicalDevice) and (TvgPhysicalDevice(fvgOwner).Active) then      TvgPhysicalDevice(fvgOwner).Active:=False;
+    If (vgOwner is TvgLogicalDevice) and (TvgLogicalDevice(fvgOwner).Active) then      TvgLogicalDevice(fvgOwner).Active:=False;
   End;
 end;
 
@@ -10569,6 +10586,22 @@ begin
       aDeviceCreateInfo^.pEnabledFeatures := Nil;
     end;
 
+end;
+
+procedure TvgLogicalDevice.SetExtensions(const Value: TvgExtensions);
+begin
+  If not assigned(Value) or (Value=fExtensions) then exit;
+  SetActiveState(False);
+  fExtensions.Clear;
+  fExtensions.Assign(Value);
+end;
+
+procedure TvgLogicalDevice.SetLayers(const Value: TvgLayers);
+begin
+  If not assigned(Value) or (Value=fLayers) then exit;
+  SetActiveState(False);
+  fLayers.Clear;
+  fLayers.Assign(Value);
 end;
 
 procedure TvgLogicalDevice.RemoveALLExtensions;
