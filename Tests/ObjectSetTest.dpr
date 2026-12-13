@@ -10,8 +10,8 @@ program ObjectSetTest;
       again starts from the original geometry, so nothing drifts;
     - an object edited after it was placed keeps the edit when the set is
       placed again;
-    - a change made in steps reaches the extensions once, with where it
-      started (what an undo history records);
+    - a change made in steps reaches the extensions and the tool managers
+      once, with where it started (what an undo history records);
     - Unload, and a load with no loader, which replaces the whole scene;
     - a data module with two AutoLoad loaders saved to a DFM and read back
       comes back as the same composed scene. }
@@ -32,6 +32,17 @@ type
     procedure ObjectSetTransformChanged(aSet: TvgObjectSet; const aOld: TvgSetPlacement); override;
   end;
 
+  // What a tool manager with an undo history is told: the same changes,
+  // and a set going.
+  TToolRecorder = class(TvgToolManager)
+  public
+    Count : Integer;
+    Last  : TvgSetPlacement;
+    Gone  : TvgObjectSet;
+    procedure ObjectSetTransformChanged(aSet: TvgObjectSet; const aOld: TvgSetPlacement); override;
+    procedure ObjectSetGone(aSet: TvgObjectSet); override;
+  end;
+
 var
   Failures : Integer = 0;
   Folder   : string;
@@ -42,6 +53,17 @@ procedure TRecorder.ObjectSetTransformChanged(aSet: TvgObjectSet; const aOld: Tv
 begin
   Inc(Count);
   Last := aOld;
+end;
+
+procedure TToolRecorder.ObjectSetTransformChanged(aSet: TvgObjectSet; const aOld: TvgSetPlacement);
+begin
+  Inc(Count);
+  Last := aOld;
+end;
+
+procedure TToolRecorder.ObjectSetGone(aSet: TvgObjectSet);
+begin
+  Gone := aSet;
 end;
 
 procedure Check(const Name: string; OK: Boolean);
@@ -104,6 +126,7 @@ var
   ELo, EHi     : TpvVector3D;
   First, Again : TArray<TpvVector3D>;
   Rec          : TRecorder;
+  TM           : TToolRecorder;
   P            : TvgSetPlacement;
   I            : Integer;
   Same         : Boolean;
@@ -112,7 +135,9 @@ begin
   Scene := TvgScene.Create(nil);
   Room  := TvgSceneLoader_OBJ.Create(nil);
   Bear  := TvgSceneLoader_OBJ.Create(nil);
+  TM    := TToolRecorder.Create(nil);
   try
+    TM.Scene := Scene;
     Room.Name := 'Room';
     Bear.Name := 'Bear';
     Room.FileName := RoomFile;
@@ -173,6 +198,7 @@ begin
 
     // A change in steps (a drag) reaches the history once.
     Rec.Count := 0;
+    TM.Count  := 0;
     P := Bear.Transform.Placement;
     BearSet.BeginTransformChange;
     for I := 1 to 5 do
@@ -180,6 +206,7 @@ begin
     BearSet.EndTransformChange;
     Check('a drag is one change', Rec.Count = 1);
     Check('it starts where the drag started', Rec.Last.Same(P));
+    Check('the tool manager is told once, with the start', (TM.Count = 1) and TM.Last.Same(P));
     // Undo: put the start back.
     Bear.Transform.Placement := Rec.Last;
     Check('undo puts the bear back', BearSet.GetBounds(Lo, Hi) and NearV(Lo, ELo) and NearV(Hi, EHi));
@@ -212,7 +239,9 @@ begin
     // A loader moved to no scene takes its set with it.
     Bear.Scene := nil;
     Check('a loader leaving takes its set', Scene.ObjectSetCount = 1);
+    Check('the tool manager is told the set has gone', TM.Gone = BearSet);
   finally
+    TM.Free;
     Bear.Free;
     Room.Free;
     Scene.Free;
