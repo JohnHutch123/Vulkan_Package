@@ -35,6 +35,9 @@
       Data Stores (n)         one node per store: layout, counts, shaders,
         Store                 flags, bounds, textures
           Objects (n)         sdFull: one node per object, a page at a time
+      Object Sets (n)         what each loader put in the scene and where it
+                              is placed: transform, model and placed bounds,
+                              its stores
       Textures (n)            every texture of every store, with its
                               encoded image (TvgSummaryNode.Image) for a
                               viewer
@@ -89,6 +92,7 @@ uses
   Vulkan_Components_DataStore,
   Vulkan_Components_Scene_Renderer,
   Vulkan_Components_TextureInspector,
+  Vulkan_Placement,
   Vulkan_WorldAxes;
 
 type
@@ -103,6 +107,7 @@ type
                     skCamera,
                     skAxes,
                     skLight,
+                    skObjectSet,   // what one loader put in the scene
                     skExtension,
                     skComponent,   // linker, device, renderer, loader ...
                     skInfo,        // anything else
@@ -1031,6 +1036,65 @@ begin
   End;
 end;
 
+procedure AddObjectSetNode(aParent: TvgSummaryNode; aScene: TvgScene;
+                          aSet: TvgObjectSet; aIndex: Integer; aDetail: TvgSummaryDetail);
+  Var N      : TvgSummaryNode;
+      Cap    : string;
+      Lo, Hi : TpvVector3D;
+      T      : TvgSetTransform;
+      I, Idx : Integer;
+      Store  : TvgObjectStore;
+begin
+  Cap := aSet.Name;
+  If Cap = '' then Cap := 'Object set ' + IntToStr(aIndex);
+  N := aParent.AddChild(skObjectSet, Cap, aSet);
+
+  If assigned(aSet.Loader) then
+    N.AddProp('Loader', vgSummaryComponent(aSet.Loader))
+  else
+    N.AddProp('Loader', '(none)');
+  N.AddIntProp('Stores', aSet.StoreCount);
+  N.AddIntProp('Objects', aSet.ObjectCount);
+  N.AddIntProp('Vertices', aSet.VertexCount);
+  N.AddIntProp('Lights', aSet.LightCount);
+
+  T := aSet.Transform;
+  N.AddVecProp('Position', T.Position);
+  N.AddVecProp('Rotation (deg)', T.Rotation);
+  N.AddVecProp('Scale', T.Scale);
+  N.AddProp('Pivot', EnumText(TypeInfo(TvgPivotMode), Ord(T.Pivot)));
+
+  Try
+    If aSet.GetModelBounds(Lo, Hi) then
+    Begin
+      N.AddVecProp('Model min', Lo);
+      N.AddVecProp('Model max', Hi);
+    End;
+    If aSet.GetBounds(Lo, Hi) then
+    Begin
+      N.AddVecProp('Placed min (world)', Lo);
+      N.AddVecProp('Placed max (world)', Hi);
+    End
+    else
+      N.AddProp('Placed bounds', 'none');
+  Except
+    On E: Exception do
+      N.AddProp('Bounds', E.Message);
+  End;
+
+  // Its stores, by the caption the Data Stores branch gives them; the
+  // store itself is the subject.
+  If aDetail >= sdStandard then
+    For I := 0 to aSet.StoreCount - 1 do
+    Begin
+      Store := aSet.Stores[I];
+      Idx   := aScene.SceneData.IndexOf(Store);
+      N.AddChild(skInfo, vgSummaryStoreCaption(Store, Idx), Store);
+    End;
+
+  vgApplySummaryProviders(aSet, N, aDetail);
+end;
+
 procedure AddAxesNode(aRoot: TvgSummaryNode; aScene: TvgScene; aDetail: TvgSummaryDetail);
   Var N          : TvgSummaryNode;
       MinW, MaxW : TpvVector3D;
@@ -1173,6 +1237,7 @@ begin
   Root.AddProp('State', EnumText(TypeInfo(TvgSceneState), Ord(aScene.SceneState)));
   Root.AddBoolProp('Active', aScene.Active);
   Root.AddIntProp('Data stores', aScene.SceneData.Count);
+  Root.AddIntProp('Object sets', aScene.ObjectSetCount);
   Root.AddIntProp('Objects', Objs);
   Root.AddIntProp('Vertices', Verts);
   Root.AddIntProp('Textures', Texs);
@@ -1191,6 +1256,14 @@ begin
     For I := 0 to aScene.SceneData.Count - 1 do
       If assigned(aScene.SceneData[I]) then
         vgSummaryAddStore(G, aScene.SceneData[I], I, aDetail);
+
+  //--- object sets: what each loader put in, and where ----------------------
+  G := Root.AddChild(skGroup, 'Object Sets (' + IntToStr(aScene.ObjectSetCount) + ')');
+  G.AddIntProp('Sets', aScene.ObjectSetCount);
+  If aDetail >= sdStandard then
+    For I := 0 to aScene.ObjectSetCount - 1 do
+      If assigned(aScene.GetObjectSet(I)) then
+        AddObjectSetNode(G, aScene, aScene.GetObjectSet(I), I, aDetail);
 
   //--- every texture, for browsing images -----------------------------------
   G := Root.AddChild(skGroup, 'Textures (' + IntToStr(Texs) + ')');

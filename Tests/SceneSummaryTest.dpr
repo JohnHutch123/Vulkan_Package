@@ -147,6 +147,9 @@ begin
   R := vgBuildSceneSummary(Scene, sdOverview);
   try
     CheckStr('root data stores', R.ValueOf('Data stores'), '2');
+    CheckStr('root object sets', R.ValueOf('Object sets'), '1');
+    Check('overview: no object set nodes', Assigned(R.FindChild('Object Sets')) and
+          (R.FindChild('Object Sets').ChildCount = 0));
     CheckStr('root objects', R.ValueOf('Objects'), '8');
     CheckStr('root textures', R.ValueOf('Textures'), '1');
     CheckStr('root cameras', R.ValueOf('Cameras'), '2');
@@ -189,6 +192,24 @@ begin
       CheckStr('line store vertices', S.ValueOf('Vertices'), '14');
       Check('line store bounds', S.HasProp('Bounds min (local)'));
       Check('standard: no object nodes', not Assigned(S.FindChild('Objects')));
+    end;
+
+    // The loader's object set: the OBJ store, not the edit store.
+    G := R.FindChild('Object Sets');
+    Check('one object set node', Assigned(G) and (G.ChildCount = 1));
+    if Assigned(G) and (G.ChildCount = 1) then
+    begin
+      S := G.Children[0];
+      Check('object set kind', S.Kind = skObjectSet);
+      Check('object set subject', S.Subject = Loader.ObjectSet);
+      CheckStr('object set stores', S.ValueOf('Stores'), '1');
+      CheckStr('object set objects', S.ValueOf('Objects'), '1');
+      CheckStr('object set pivot', S.ValueOf('Pivot'), 'pmOrigin');
+      Check('object set transform shown', S.HasProp('Position') and S.HasProp('Scale'));
+      Check('object set placed bounds', S.HasProp('Placed min (world)'));
+      Check('object set store listed', (S.ChildCount = 1) and
+            (S.Children[0].Subject = Loader.ObjectSet.Stores[0]) and
+            (S.Children[0].Subject <> Lines));
     end;
 
     G := R.FindChild('Textures');
