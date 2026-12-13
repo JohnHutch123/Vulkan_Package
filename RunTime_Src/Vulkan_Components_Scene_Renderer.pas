@@ -1101,6 +1101,12 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
      fTransform         : TvgSetTransform;
      fAutoLoad          : Boolean;
      fReplacesScene     : Boolean;
+     fBusyCursor        : Boolean;
+     fLoadDepth         : Integer;
+     fSavedCursor       : THandle;
+     fCursorShown       : Boolean;
+     fOnLoadBegin       : TNotifyEvent;
+     fOnLoadEnd         : TNotifyEvent;
 
      { What LoadScene runs: reads the file into Scene between Scene.
        Load_Begin and Load_End.  Each format's loader overrides it. }
@@ -1113,6 +1119,13 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
        data then goes into this loader's object set as LoadScene's does. }
      Procedure BeginLoadIntoSet;
      Procedure EndLoadIntoSet;
+
+     { The outermost of nested loads only (LoadScene, then a format's own
+       BeginLoadIntoSet inside it): shows the wait cursor when BusyCursor is
+       set and fires OnLoadBegin / OnLoadEnd.  Begin/EndLoadIntoSet call
+       them, so every loader gets them. }
+     Procedure LoadStarting;
+     Procedure LoadFinished;
 
      // For descendants: a problem the load got past (a missing material
      // library, say).  Clear them when a load starts.
@@ -1187,6 +1200,19 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
        composed of several loaders comes back as it was.  A load that fails
        there leaves its reason in Warnings.  Default False. }
      Property AutoLoad : Boolean Read fAutoLoad write fAutoLoad default False;
+
+     { True: the mouse pointer is the Windows wait cursor (hourglass) while
+       a load runs, and goes back to what it was when the load ends.  Uses
+       user32 directly, so no VCL/FMX unit is needed; does nothing off
+       Windows.  Default True. }
+     Property BusyCursor : Boolean Read fBusyCursor write fBusyCursor default True;
+
+     { Fired as a load starts and once it has ended (failed or not), on the
+       thread that loads.  For a progress bar, status text or disabling
+       controls, which the loader itself knows nothing about.  Nested loads
+       fire once. }
+     Property OnLoadBegin : TNotifyEvent Read fOnLoadBegin write fOnLoadBegin;
+     Property OnLoadEnd   : TNotifyEvent Read fOnLoadEnd   write fOnLoadEnd;
 
  End;
 
@@ -5471,9 +5497,21 @@ begin
      fScene.AddDataStore(Result) ;
 end;
 
+{$IFDEF MSWINDOWS}
+// Declared here rather than using Winapi.Windows, so the busy cursor brings
+// in no unit.  IDC_WAIT is the standard wait cursor resource (32514).
+function vgWinSetCursor(aCursor: THandle): THandle; stdcall;
+  external 'user32.dll' name 'SetCursor';
+function vgWinLoadCursor(aInstance: THandle; aCursorName: PWideChar): THandle; stdcall;
+  external 'user32.dll' name 'LoadCursorW';
+const
+  vgIDC_WAIT = 32514;
+{$ENDIF}
+
 constructor TvgSceneLoaderStorer.Create(AOwner: TComponent);
 begin
   inherited;
+  fBusyCursor := True;
   fTransform := TvgSetTransform.Create(Self);
   fTransform.OnChange := TransformChanged;
 end;
@@ -5514,14 +5552,57 @@ end;
 
 Procedure TvgSceneLoaderStorer.BeginLoadIntoSet;
 begin
-  If assigned(fScene) and not fReplacesScene then
-    fScene.BeginObjectSetLoad(fScene.ObjectSetFor(Self));
+  Try
+    LoadStarting;
+    If assigned(fScene) and not fReplacesScene then
+      fScene.BeginObjectSetLoad(fScene.ObjectSetFor(Self));
+  Except
+    LoadFinished;
+    raise;
+  End;
 end;
 
 Procedure TvgSceneLoaderStorer.EndLoadIntoSet;
 begin
-  If assigned(fScene) and not fReplacesScene then
-    fScene.EndObjectSetLoad(fScene.FindObjectSet(Self));
+  Try
+    If assigned(fScene) and not fReplacesScene then
+      fScene.EndObjectSetLoad(fScene.FindObjectSet(Self));
+  Finally
+    LoadFinished;
+  End;
+end;
+
+Procedure TvgSceneLoaderStorer.LoadStarting;
+begin
+  Inc(fLoadDepth);
+  If fLoadDepth > 1 then exit;
+  {$IFDEF MSWINDOWS}
+  fCursorShown := fBusyCursor;
+  If fCursorShown then
+    fSavedCursor := vgWinSetCursor(vgWinLoadCursor(0, PWideChar(NativeUInt(vgIDC_WAIT))));
+  {$ENDIF}
+  If assigned(fOnLoadBegin) then
+    fOnLoadBegin(Self);
+end;
+
+Procedure TvgSceneLoaderStorer.LoadFinished;
+begin
+  If fLoadDepth <= 0 then exit;
+  Dec(fLoadDepth);
+  If fLoadDepth > 0 then exit;
+  Try
+    If assigned(fOnLoadEnd) then
+      fOnLoadEnd(Self);
+  Finally
+    {$IFDEF MSWINDOWS}
+    // The saved cursor may be 0 (none): put that back too.
+    If fCursorShown then
+    Begin
+      fCursorShown := False;
+      vgWinSetCursor(fSavedCursor);
+    End;
+    {$ENDIF}
+  End;
 end;
 
 Procedure TvgSceneLoaderStorer.Unload;

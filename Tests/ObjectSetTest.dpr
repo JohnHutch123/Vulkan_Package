@@ -14,9 +14,12 @@ program ObjectSetTest;
       once, with where it started (what an undo history records);
     - Unload, and a load with no loader, which replaces the whole scene;
     - a data module with two AutoLoad loaders saved to a DFM and read back
-      comes back as the same composed scene. }
+      comes back as the same composed scene;
+    - a load shows the wait cursor and fires OnLoadBegin / OnLoadEnd once,
+      even when it fails. }
 
 uses
+  Winapi.Windows,
   System.SysUtils, System.Classes, System.IOUtils, System.Math,
   PasVulkan.Math, PasVulkan.Math.Double,
   Vulkan_Components, Vulkan_Components_Lookups, Vulkan_Components_Camera,
@@ -43,6 +46,16 @@ type
     procedure ObjectSetGone(aSet: TvgObjectSet); override;
   end;
 
+  // Watches a loader's OnLoadBegin / OnLoadEnd.
+  TLoadWatcher = class
+  public
+    Begins, Ends   : Integer;
+    EndsAtBegin    : Integer;
+    CursorAtBegin  : HCURSOR;
+    procedure LoadBegin(Sender: TObject);
+    procedure LoadEnd(Sender: TObject);
+  end;
+
 var
   Failures : Integer = 0;
   Folder   : string;
@@ -64,6 +77,18 @@ end;
 procedure TToolRecorder.ObjectSetGone(aSet: TvgObjectSet);
 begin
   Gone := aSet;
+end;
+
+procedure TLoadWatcher.LoadBegin(Sender: TObject);
+begin
+  Inc(Begins);
+  EndsAtBegin   := Ends;
+  CursorAtBegin := GetCursor;
+end;
+
+procedure TLoadWatcher.LoadEnd(Sender: TObject);
+begin
+  Inc(Ends);
 end;
 
 procedure Check(const Name: string; OK: Boolean);
@@ -376,6 +401,57 @@ begin
   Check('identity is identity', vgMatrixIsIdentity(vgIdentityD));
 end;
 
+procedure TestLoadEvents;
+var
+  Scene   : TvgScene;
+  L       : TvgSceneLoader_OBJ;
+  W       : TLoadWatcher;
+  Before  : HCURSOR;
+  Raised  : Boolean;
+begin
+  Writeln('load events and busy cursor');
+  Scene := TvgScene.Create(nil);
+  L     := TvgSceneLoader_OBJ.Create(nil);
+  W     := TLoadWatcher.Create;
+  try
+    Check('BusyCursor is on by default', L.BusyCursor);
+    L.Scene       := Scene;
+    L.FileName    := RoomFile;
+    L.OnLoadBegin := W.LoadBegin;
+    L.OnLoadEnd   := W.LoadEnd;
+    Before := GetCursor;
+
+    L.LoadScene;
+    Check('one OnLoadBegin and one OnLoadEnd per load', (W.Begins = 1) and (W.Ends = 1));
+    Check('OnLoadBegin comes before OnLoadEnd', W.EndsAtBegin = 0);
+    Check('the wait cursor shows during the load', W.CursorAtBegin = LoadCursor(0, IDC_WAIT));
+    Check('the cursor goes back after the load', GetCursor = Before);
+
+    // A load that fails still ends.
+    L.FileName := TPath.Combine(Folder, 'missing.obj');
+    Raised := False;
+    try
+      L.LoadScene;
+    except
+      Raised := True;
+    end;
+    Check('a failed load raises', Raised);
+    Check('a failed load still fires OnLoadEnd', (W.Begins = 2) and (W.Ends = 2));
+    Check('the cursor goes back after a failed load', GetCursor = Before);
+
+    // BusyCursor off: events still fire, cursor untouched.
+    L.BusyCursor := False;
+    L.FileName   := RoomFile;
+    L.LoadScene;
+    Check('without BusyCursor the events still fire', (W.Begins = 3) and (W.Ends = 3));
+    Check('without BusyCursor the cursor is left alone', W.CursorAtBegin = Before);
+  finally
+    L.Free;
+    Scene.Free;
+    W.Free;
+  end;
+end;
+
 begin
   try
     RegisterClasses([TvgScene, TvgSceneLoader_OBJ]);
@@ -387,6 +463,7 @@ begin
     TestPlacementMaths;
     TestComposition;
     TestDfm;
+    TestLoadEvents;
   except
     on E: Exception do
     begin
