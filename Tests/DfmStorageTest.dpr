@@ -21,11 +21,15 @@ program DfmStorageTest;
     - a renderer's global view-projection and lights descriptors, read back
       from a DFM with their type but no data, get their data again when
       validated (binding 0 was left unwritten: "Descriptor array has an
-      unwritten slot at index 0 (binding 0)"). }
+      unwritten slot at index 0 (binding 0)");
+    - a render device publishes its own Extensions and Layers, so the
+      Object Inspector shows them and the DFM keeps the user's modes, and
+      the items read back know the device that owns them. }
 
 uses
   System.SysUtils,
   System.Classes,
+  System.TypInfo,
   Vulkan,
   Vulkan_Components_Lookups,
   Vulkan_Components,
@@ -192,6 +196,55 @@ begin
 end;
 
 // ---------------------------------------------------------------------------
+procedure TestDeviceExtensions;
+var
+  Dev, Dev2 : TvgScreenRenderDevice;
+  E         : TvgExtension;
+  L         : TvgLayer;
+  S         : string;
+begin
+  Writeln('--- render device extensions and layers ---');
+
+  Check('screen device publishes Extensions', IsPublishedProp(TvgScreenRenderDevice, 'Extensions'), True);
+  Check('screen device publishes Layers', IsPublishedProp(TvgScreenRenderDevice, 'Layers'), True);
+  Check('logical device publishes Extensions', IsPublishedProp(TvgLogicalDevice, 'Extensions'), True);
+
+  Dev  := TvgScreenRenderDevice.Create(nil);
+  Dev2 := TvgScreenRenderDevice.Create(nil);
+  try
+    E := Dev.Extensions.Add;
+    TExtensionAccess(E).fExtMode := VGE_MUST_HAVE;         // as SetUpScreenExtensions does
+    E := Dev.Extensions.Add;
+    E.ExtMode := VGE_OPTIONAL;                             // as the Object Inspector does
+    L := TvgLayer(Dev.Layers.Add);
+    L.LayerMode := VGL_OPTIONAL;
+
+    S := AsText(Dev);
+    Check('device: extension mode set by code not saved', Has(S, 'VGE_MUST_HAVE'), False);
+    Check('device: extension mode set by the user saved', Has(S, 'ExtMode = VGE_OPTIONAL'), True);
+    Check('device: layer mode set by the user saved', Has(S, 'LayerMode = VGL_OPTIONAL'), True);
+
+    FromText(Dev2, S);
+    Check('device read back: two extensions', Dev2.Extensions.Count = 2, True);
+    Check('device read back: one layer', Dev2.Layers.Count = 1, True);
+    if Dev2.Extensions.Count = 2 then
+    begin
+      Check('device read back: user mode kept',
+            Dev2.Extensions.Items[1].ExtMode = VGE_OPTIONAL, True);
+      Check('device read back: extension owned by the device',
+            Dev2.Extensions.Items[1].vgOwner = Dev2, True);
+    end;
+    if Dev2.Layers.Count = 1 then
+      Check('device read back: layer owned by the device',
+            Dev2.Layers.Items[0].vgOwner = Dev2, True);
+  finally
+    Dev2.Free;
+    Dev.Free;
+  end;
+  Writeln;
+end;
+
+// ---------------------------------------------------------------------------
 procedure TestSceneState;
 var
   Scene : TvgScene;
@@ -273,6 +326,7 @@ begin
   try
     TestRenderPassStructure;
     TestExtensionModes;
+    TestDeviceExtensions;
     TestSceneState;
     TestGlobalDescriptors;
   except
