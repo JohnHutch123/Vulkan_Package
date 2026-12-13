@@ -134,11 +134,21 @@ type
     fVertMin,                          // instanced: the shared vertices' box,
     fVertMax   : TpvVector3D;          //   as stored (local to the instance)
     fHasVertBox: Boolean;
+    // Taken through a placement (an object edited after it was placed):
+    // the data it was taken from, and where, so baking there again gives
+    // those very bytes back rather than a float32 round trip of them.  An
+    // undo history compares an object's data with what it recorded.
+    fHasSource   : Boolean;
+    fSource      : TBytes;             // its vertices, or instances
+    fSourceAt    : TpvMatrix4x4D;
+    fSourceOrigin: TpvVector3D;
     function  GetCount: Integer;
   public
     { Takes the object's current data as rest geometry: its vertices (or
       instance matrices) are where aPlaced put them, so rest is them
-      through the inverse of aPlaced.  aOrigin is the scene's WorldOrigin. }
+      through the inverse of aPlaced.  aOrigin is the scene's WorldOrigin.
+      With aPlaced not the identity, baking with aPlaced again (same
+      origin) gives back exactly the data taken. }
     procedure Capture(aStore: TvgVulkanDataStore; aObjIndex: Integer;
                       const aOrigin: TpvVector3D; const aPlaced: TpvMatrix4x4D);
 
@@ -480,11 +490,24 @@ begin
   fPos := nil; fNrm := nil; fTan := nil; fBit := nil; fInst := nil;
   fInstanced  := False;
   fHasVertBox := False;
+  fHasSource  := False;
+  fSource     := nil;
   fCentre     := TpvVector3D.Create(0, 0, 0);
   if not Assigned(aStore) or (aObjIndex < 0) then Exit;
 
   Lay := TvgVertexLayout.OfStore(aStore);
   D   := aStore.GetObjectData(aObjIndex);
+
+  if not vgMatrixIsIdentity(aPlaced) then
+  begin
+    fHasSource    := True;
+    fSourceAt     := aPlaced;
+    fSourceOrigin := aOrigin;
+    if UseInstances(aStore, aObjIndex, Lay) then
+      fSource := Copy(D.Instances)
+    else
+      fSource := Copy(D.Vertices);
+  end;
 
   // Instanced: the instance matrices are the rest geometry.  Each places
   // the shared vertices into scene-local coordinates; in the world that is
@@ -575,6 +598,14 @@ end;
 function TvgObjectRest.Bake(aStore: TvgVulkanDataStore; aObjIndex: Integer;
   const aOrigin: TpvVector3D; const aWorld: TpvMatrix4x4D;
   out aData: TvgObjectData): Boolean;
+
+  function AtSource: Boolean;
+  begin
+    Result := fHasSource and vgMatrixSame(aWorld, fSourceAt) and
+              (aOrigin.x = fSourceOrigin.x) and (aOrigin.y = fSourceOrigin.y) and
+              (aOrigin.z = fSourceOrigin.z);
+  end;
+
 var
   Lay     : TvgVertexLayout;
   N, I, B : Integer;
@@ -597,6 +628,11 @@ begin
     ToLocal := aWorld * Translation(TpvVector3D.Create(-aOrigin.x, -aOrigin.y, -aOrigin.z));
     for I := 0 to N - 1 do
       WriteM4(aData.Instances, I * Lay.InstanceStride + Lay.InstanceMatrix, fInst[I] * ToLocal);
+    // Back where it was taken: the matrices it was taken from.
+    if AtSource and (Length(fSource) = Length(aData.Instances)) then
+      for I := 0 to N - 1 do
+        Move(fSource[I * Lay.InstanceStride + Lay.InstanceMatrix],
+             aData.Instances[I * Lay.InstanceStride + Lay.InstanceMatrix], 16 * SizeOf(Single));
     Exit(True);
   end;
 
@@ -619,6 +655,20 @@ begin
     if (Lay.BiTangent >= 0) and (I < Length(fBit)) then
       WriteV3(aData.Vertices, B + Lay.BiTangent, Unit3(aWorld.MulBasis(ToD(fBit[I]))));
   end;
+
+  // Back where it was taken: what it was taken from, for what baking writes.
+  if AtSource and (Length(fSource) = Length(aData.Vertices)) then
+    for I := 0 to N - 1 do
+    begin
+      B := I * Lay.Stride;
+      Move(fSource[B + Lay.Position], aData.Vertices[B + Lay.Position], 3 * SizeOf(Single));
+      if (Lay.Normal >= 0) and (I < Length(fNrm)) then
+        Move(fSource[B + Lay.Normal], aData.Vertices[B + Lay.Normal], 3 * SizeOf(Single));
+      if (Lay.Tangent >= 0) and (I < Length(fTan)) then
+        Move(fSource[B + Lay.Tangent], aData.Vertices[B + Lay.Tangent], 3 * SizeOf(Single));
+      if (Lay.BiTangent >= 0) and (I < Length(fBit)) then
+        Move(fSource[B + Lay.BiTangent], aData.Vertices[B + Lay.BiTangent], 3 * SizeOf(Single));
+    end;
   Result := True;
 end;
 

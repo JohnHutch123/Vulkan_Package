@@ -1595,6 +1595,17 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     // freed or replaced.  The base clears the selection.
     procedure SceneCleared; virtual;
 
+    // aSet's transform has changed from aOld to what it is now - once per
+    // TvgObjectSet.BeginTransformChange / EndTransformChange bracket, or per
+    // change made outside one (the Object Inspector, code).  The base does
+    // nothing; an undo history records it.
+    procedure ObjectSetTransformChanged(aSet: TvgObjectSet; const aOld: TvgSetPlacement); virtual;
+
+    // aSet is about to be freed (TvgScene.RemoveObjectSet).  Drop every
+    // reference to it.  Not called when the scene itself goes: SceneCleared
+    // comes first then.
+    procedure ObjectSetGone(aSet: TvgObjectSet); virtual;
+
     // The view changed - the camera orbited, panned or zoomed - or, with
     // aPlane, the plane a descendant draws on moved.  The base does nothing;
     // a descendant redraws what its tool drew in screen-sized terms.
@@ -4066,13 +4077,16 @@ begin
 end;
 
 procedure TvgObjectSet.ReportTransform(const aOld: TvgSetPlacement);
-  Var I : Integer;
+  Var I  : Integer;
+      TM : TvgToolManager;
 begin
   If aOld.Same(Transform.Placement) then exit;
   If not assigned(fScene) then exit;
   If assigned(fScene.fExtensions) then
     For I := 0 to fScene.fExtensions.Count - 1 do
       fScene.fExtensions[I].ObjectSetTransformChanged(Self, aOld);
+  For TM in fScene.GetToolManagers do
+    TM.ObjectSetTransformChanged(Self, aOld);
   fScene.NotifyObjectSetChanged(Self);
 end;
 
@@ -4226,7 +4240,6 @@ procedure TvgObjectSet.ApplyTransform;
       Live       : TDictionary<TvgObject, Boolean>;
       Keys       : TArray<TvgObject>;
       Handled    : Boolean;
-      Recaptured : Boolean;
 begin
   If fApplying then exit;
   If not assigned(fScene) then exit;
@@ -4243,7 +4256,6 @@ begin
   End;
 
   fApplying  := True;
-  Recaptured := False;
   Origin := fScene.WorldOrigin;
   Live   := TDictionary<TvgObject, Boolean>.Create;
   fScene.BeginUpdate;
@@ -4280,7 +4292,6 @@ begin
         If not Rest.Matches(S, Obj.ObjIndex, Origin, fPlaced) then
         Begin
           Rest.Capture(S, Obj.ObjIndex, Origin, fPlaced);
-          Recaptured := True;
         End;
 
         If Rest.Bake(S, Obj.ObjIndex, Origin, NewM, D) then
@@ -4299,9 +4310,9 @@ begin
     fPlacedValues := Transform.Placement;
     PlaceLights;
 
-    // An edited object's bounds are taken again next time.
-    If Recaptured then
-      fHasModelBounds := False;
+    // The model bounds stay as loaded, edits or not: the pivot is a point
+    // of them, and moving it would make the whole set jump the next time
+    // it is placed.
 
     If assigned(fScene.fExtensions) then
       For E := 0 to fScene.fExtensions.Count - 1 do
@@ -4654,6 +4665,7 @@ begin
 end;
 
 Procedure TvgScene.RemoveObjectSet(aSet: TvgObjectSet);
+  Var TM : TvgToolManager;
 begin
   If not assigned(aSet) or not assigned(fObjectSets) then exit;
   If fObjectSets.IndexOf(aSet) < 0 then exit;
@@ -4664,6 +4676,8 @@ begin
   else
     aSet.DataCleared;
   NotifyObjectSetChanged(aSet);
+  For TM in GetToolManagers do
+    TM.ObjectSetGone(aSet);
   fObjectSets.Remove(aSet);       // frees it
 end;
 
@@ -6033,6 +6047,16 @@ end;
 procedure TvgToolManager.SceneCleared;
 begin
   ClearSelection;
+end;
+
+procedure TvgToolManager.ObjectSetTransformChanged(aSet: TvgObjectSet; const aOld: TvgSetPlacement);
+begin
+  // Nothing recorded here; a descendant with an undo history overrides.
+end;
+
+procedure TvgToolManager.ObjectSetGone(aSet: TvgObjectSet);
+begin
+  // Nothing held per set here; a descendant may override.
 end;
 
 procedure TvgToolManager.ViewChanged(aPlane: Boolean);
