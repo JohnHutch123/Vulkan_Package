@@ -4240,7 +4240,6 @@ procedure TvgObjectSet.ApplyTransform;
       Live       : TDictionary<TvgObject, Boolean>;
       Keys       : TArray<TvgObject>;
       Handled    : Boolean;
-      Recaptured : Boolean;
 begin
   If fApplying then exit;
   If not assigned(fScene) then exit;
@@ -4257,7 +4256,6 @@ begin
   End;
 
   fApplying  := True;
-  Recaptured := False;
   Origin := fScene.WorldOrigin;
   Live   := TDictionary<TvgObject, Boolean>.Create;
   fScene.BeginUpdate;
@@ -4294,7 +4292,6 @@ begin
         If not Rest.Matches(S, Obj.ObjIndex, Origin, fPlaced) then
         Begin
           Rest.Capture(S, Obj.ObjIndex, Origin, fPlaced);
-          Recaptured := True;
         End;
 
         If Rest.Bake(S, Obj.ObjIndex, Origin, NewM, D) then
@@ -4313,9 +4310,9 @@ begin
     fPlacedValues := Transform.Placement;
     PlaceLights;
 
-    // An edited object's bounds are taken again next time.
-    If Recaptured then
-      fHasModelBounds := False;
+    // The model bounds stay as loaded, edits or not: the pivot is a point
+    // of them, and moving it would make the whole set jump the next time
+    // it is placed.
 
     If assigned(fScene.fExtensions) then
       For E := 0 to fScene.fExtensions.Count - 1 do
