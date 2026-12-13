@@ -127,6 +127,7 @@ var
   First, Again : TArray<TpvVector3D>;
   Rec          : TRecorder;
   TM           : TToolRecorder;
+  Edited       : TvgObjectData;
   P            : TvgSetPlacement;
   I            : Integer;
   Same         : Boolean;
@@ -213,12 +214,17 @@ begin
 
     // Edited after placing: the edit is kept when it is placed again.
     BearSet.Stores[0].GetObjectItem(0).Translate(TpvVector3D.Create(1, 0, 0));
+    Edited := BearSet.Stores[0].GetObjectItem(0).GetData;
     Bear.Transform.UniformScale := 0.02;
     // Rest taken again through the 1/100 placement: the edit is +100 in the
     // model, so +2 at 1/50 from the same pivot.
     Check('an edit made after placing is kept', BearSet.GetBounds(Lo, Hi) and
           Near(Lo.x, Corner.x + 1) and Near(Hi.x - Lo.x, 2));
     Bear.Transform.UniformScale := 0.01;
+    // Placed back where it was edited: the very bytes it had, so an undo
+    // history comparing them finds the object as it left it.
+    Check('placed back, an edited object has exactly its edited data',
+          BearSet.Stores[0].GetObjectItem(0).GetData.SameAs(Edited));
 
     // Unload: only the bear goes.
     RoomStore := RoomSet.Stores[0];
