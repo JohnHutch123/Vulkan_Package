@@ -1,8 +1,8 @@
-program Test2Prj;
+program Test2PRJ;
 
 uses
   Vcl.Forms,
-  test2MF in 'test2MF.pas' {Form1};
+  Test2MF in 'Test2MF.pas' {Form1};
 
 {$R *.res}
 
