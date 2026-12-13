@@ -107,7 +107,8 @@ begin
   Check('source UV preserved for per-map transforms', Near(Attribute(S, 0, 3, 0), 0.2) and Near(Attribute(S, 0, 3, 1), 0.3));
   Check('diffuse and opacity reach vertex data', Near(Attribute(S, 0, 1, 0), 0.4) and Near(Attribute(S, 0, 1, 3), 0.75));
   Check('Tr converts to opacity', Near(TvgOBJObjectStore(Scene.SceneData[1]).Material.Opacity, 0.8));
-  Check('no scene lights inferred from materials', Scene.Lights.Count = 0);
+  // The light added above is not the loader's: its set's load leaves it.
+  Check('no scene lights inferred from materials', Scene.Lights.Count = 1);
 
   // Registry owns and frees its temporary loader; material and image data must remain.
   vgLoadSceneFile(Scene, OBJPath);
@@ -115,6 +116,10 @@ begin
   Check('material outlives temporary loader', Near(S.Material.Specular.x, 0.7));
   T := TvgDescriptorArray_Texture(S.ObjectStoreRes.Descriptors[0].Descriptor);
   Check('texture outlives temporary loader', T.TextureData[0].TextureFrame[0].HasTextureSource);
+  // The loader's own loads go into its object set and leave the data loaded
+  // without it: back to the loader's data alone.
+  Scene.ClearScene;
+  Load(Mesh + 'f 1 2 3');
 
   Reject('bad UV index', Mesh + UVs + 'f 1/5 2/2 3/3');
   Reject('bad normal index', Mesh + 'vn 0 0 1'#10'f 1//2 2//1 3//1');
@@ -370,6 +375,8 @@ begin
   vgLoadSceneFile(Scene, OBJPath, W);
   Check('vgLoadSceneFile hands back a temporary loader''s warnings',
     (Length(W) = 1) and (Pos('"none.mtl"', W[0]) > 0));
+  // Loaded without the loader: the loader's next loads would leave it.
+  Scene.ClearScene;
 end;
 
 // Tangent (location 4) and bitangent (5) of a vertex, its normal (2).

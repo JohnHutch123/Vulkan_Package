@@ -52,12 +52,14 @@ type
     fColor: TpvVector4;
     fWeldTolerance: Single;
     procedure ReplaceScene(aStore: TvgSTLObjectStore);
+  protected
+    procedure DoLoadScene; override;
   public
     constructor Create(AOwner: TComponent); override;
-    procedure LoadScene; override;
     procedure StoreScene; override;
 
-    // Replaces the scene's contents with aMesh, as LoadScene does with a file.
+    // Replaces this loader's object set with aMesh, as LoadScene does with
+    // a file (the whole scene with ReplacesScene).
     procedure LoadMesh(const aMesh: TvgSTLMesh);
     // Every exportable triangle of the scene in world coordinates, unwelded.
     function SceneMesh: TvgSTLMesh;
@@ -176,10 +178,15 @@ procedure TvgSceneLoaderStorer_STL.LoadMesh(const aMesh: TvgSTLMesh);
 begin
   ClearWarnings;
   if not Assigned(fScene) then raise EvgSTLError.Create('STL loader requires a Scene');
-  ReplaceScene(BuildStore(aMesh, fWeldVertices, fColor, fWeldTolerance));
+  BeginLoadIntoSet;
+  try
+    ReplaceScene(BuildStore(aMesh, fWeldVertices, fColor, fWeldTolerance));
+  finally
+    EndLoadIntoSet;
+  end;
 end;
 
-procedure TvgSceneLoaderStorer_STL.LoadScene;
+procedure TvgSceneLoaderStorer_STL.DoLoadScene;
 var Mesh: TvgSTLMesh; Store: TvgSTLObjectStore; Dropped: Integer;
 begin
   ClearWarnings;

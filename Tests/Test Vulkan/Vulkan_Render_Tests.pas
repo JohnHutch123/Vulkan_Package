@@ -57,10 +57,10 @@ Type
    protected
      fMode : Integer;
 
+     Procedure DoLoadScene; Override;
+     //load scene into TvgScene
    public
 
-     Procedure LoadScene; Override;
-     //load scene into TvgScene
      Procedure StoreScene; Override;
 
      Property Mode:Integer read fMode write SetMode;
@@ -75,7 +75,7 @@ implementation
 { TvgSceneLoaderStorer_Test }
 
 
-procedure TvgSceneLoaderStorer_Test.LoadScene;
+procedure TvgSceneLoaderStorer_Test.DoLoadScene;
   Var ObjStore : TvgObjectStore;
    //   C:TvgCamera;
 

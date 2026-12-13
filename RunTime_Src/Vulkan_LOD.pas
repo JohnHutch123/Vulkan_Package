@@ -151,6 +151,10 @@ type
     procedure ObjectGone(aObject: TvgObject); override;
     procedure SceneCleared; override;
     procedure MoveTo(aTarget: TvgScene); override;
+    { An object set was placed somewhere else: every group with an object
+      of that set moves with it - its anchor frame, or its world centre,
+      radius and distance thresholds. }
+    procedure ObjectSetPlaced(aSet: TvgObjectSet; const aOld, aNew: TpvMatrix4x4D); override;
 
     { A new empty group of the scene: add levels, objects, thresholds and a
       centre, then Apply. }
@@ -543,6 +547,48 @@ function TvgLodGroups.GroupOf(aObject: TvgObject): TvgLodGroup;
 begin
   if not fIndex.TryGetValue(aObject, Result) then
     Result := nil;
+end;
+
+procedure TvgLodGroups.ObjectSetPlaced(aSet: TvgObjectSet; const aOld, aNew: TpvMatrix4x4D);
+var
+  G      : TvgLodGroup;
+  L      : TList<TvgObject>;
+  O      : TvgObject;
+  InSet  : Boolean;
+  D      : TpvMatrix4x4D;
+  S      : Double;
+  I      : Integer;
+begin
+  // world now = world before x Old^-1 x New
+  D := aOld.Inverse * aNew;
+  S := UniformScale(D);
+  for G in fGroups do
+  begin
+    InSet := False;
+    for L in G.fLevels do
+    begin
+      for O in L do
+        if Assigned(O.DataStore) and (O.DataStore.ObjectSet = aSet) then
+        begin
+          InSet := True;
+          Break;
+        end;
+      if InSet then Break;
+    end;
+    if not InSet then Continue;
+
+    if Assigned(G.fAnchor) then
+      G.AnchorMoved(G.fAnchorWorld * D)
+    else
+    begin
+      G.fCentre := D.MulHomogen(G.fCentre);
+      G.fRadius := G.fRadius * S;
+      if G.fMetric = lmDistance then
+        for I := 0 to High(G.fThresholds) do
+          G.fThresholds[I] := G.fThresholds[I] * S;
+      G.Apply;
+    end;
+  end;
 end;
 
 function TvgLodGroups.AnchoredTo(aObject: TvgObject): TArray<TvgLodGroup>;
