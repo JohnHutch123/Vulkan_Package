@@ -4701,14 +4701,17 @@ Function TvgScene.ZoomAll(aMargin: Double): Boolean;
   Var Cam       : TvgCamera;
       RE        : TvgBaseRenderEngine;
       BMin,BMax : TpvVector3D;
+      Target    : IvgGlobalDataTarget;
 begin
   Result := False;
   RE := ViewingRenderer;
   If not assigned(RE) then exit;
+  //GetViewportAspect is protected on the engine, public on its interface
+  If not Supports(RE, IvgGlobalDataTarget, Target) then exit;
   If not GetDataBounds(BMin, BMax) then exit;
   Cam := EnsureCamera;
   If not assigned(Cam) then exit;
-  Result := Cam.ZoomAll(BMin, BMax, RE.GetViewportAspect, aMargin);
+  Result := Cam.ZoomAll(BMin, BMax, Target.GetViewportAspect, aMargin);
 end;
 
 Function TvgScene.RunPendingZoom: Boolean;
@@ -4717,7 +4720,8 @@ Function TvgScene.RunPendingZoom: Boolean;
 begin
   Result := False;
   If not fZoomPending then exit;
-  If not assigned(ViewingRenderer) then exit;   //still pending
+  RE := ViewingRenderer;
+  If not assigned(RE) then exit;   //still pending
 
   //no data (an empty file, or cleared) is nothing to frame: done either way
   fZoomPending := False;
