@@ -779,6 +779,8 @@ type
     fEditShaderPrefix : String;
     fDeferLiveActivation : Boolean;
     fLoadBeginning       : Boolean;   // inside Load_Begin
+    fZoomAllOnLoad       : Boolean;
+    fZoomPending         : Boolean;   // a load ended; frame it once a window is up
 
     fPreviewStore     : TvgObjectStore;
     fPreviewObj       : TvgObject;
@@ -818,6 +820,13 @@ type
     // False when the store is not in this scene.
     Function DetachDataStore(aDataStore: TvgObjectStore): Boolean;
     Function DoDetachDataStore(aDataStore: TvgObjectStore; aKeepData: Boolean): Boolean;
+
+    // The renderer whose window can give an aspect ratio now (its swap
+    // chain is up), or nil.  Virtual so a test can stand in for a window.
+    Function ViewingRenderer: TvgBaseRenderEngine; Virtual;
+    // Runs the ZoomAll a load asked for, once ViewingRenderer has one.
+    // True when it ran.
+    Function RunPendingZoom: Boolean;
 
     Function SetDisabled :Boolean; Override;
     Function SetEnabled  :Boolean; Override;
@@ -1081,7 +1090,23 @@ type
    // nil until the first ShowPreview.
    Property PreviewStore     : TvgObjectStore read fPreviewStore;
 
+   { The active camera, after adding one named 'Default' when the scene has
+     none.  A scene with no camera draws through an identity view, which
+     shows almost nothing, so an enabled scene always has one. }
+   Function EnsureCamera: TvgCamera;
+
+   { Moves the active camera (EnsureCamera) back along its view direction
+     until all the data is in view, for the first window showing the
+     scene.  False when there is no data or no window up yet. }
+   Function ZoomAll(aMargin: Double = CAMERA_DEFAULT_ZOOM_MARGIN): Boolean;
+
   Published
+   { True: every load that ends (a loader, vgLoadSceneFile, a design-time
+     Load Scene) frames all the data with the active camera.  Loaded while
+     no window is up, the framing waits until the scene is enabled, so the
+     window's real aspect ratio is used.  Default True. }
+   Property ZoomAllOnLoad : Boolean read fZoomAllOnLoad write fZoomAllOnLoad default True;
+
    // WorldOrigin by component, so it can be set in the Object Inspector and
    // stored in a DFM.
    Property WorldOriginX : Double read GetWorldOriginX write SetWorldOriginX;
@@ -4636,10 +4661,84 @@ begin
 
   inherited;
 
+  If fZoomAllOnLoad then
+  Begin
+    fZoomPending := True;
+    RunPendingZoom;
+  End;
+
   If assigned(LoadedSet) then
     NotifyObjectSetChanged(LoadedSet)
   else
     NotifySceneReady;
+end;
+
+Function TvgScene.EnsureCamera: TvgCamera;
+begin
+  Result := nil;
+  If not assigned(fCameras) then exit;
+  fCameras.AddBaseCamera('Default');     //adds one only when there is none
+  Result := fCameras.GetActiveCamera;
+end;
+
+Function TvgScene.ViewingRenderer: TvgBaseRenderEngine;
+  Var I  : Integer;
+      RE : TvgBaseRenderEngine;
+begin
+  Result := nil;
+  If not assigned(fRendererList) then exit;
+  For I := 0 to fRendererList.Count - 1 do
+  Begin
+    RE := fRendererList.Items[I];
+    If assigned(RE) and assigned(RE.Linker) and
+       assigned(RE.Linker.SwapChain) and
+       assigned(RE.Linker.SwapChain.VulkanSwapChain) then
+      Exit(RE);
+  End;
+end;
+
+Function TvgScene.ZoomAll(aMargin: Double): Boolean;
+  Var Cam       : TvgCamera;
+      RE        : TvgBaseRenderEngine;
+      BMin,BMax : TpvVector3D;
+      Target    : IvgGlobalDataTarget;
+begin
+  Result := False;
+  RE := ViewingRenderer;
+  If not assigned(RE) then exit;
+  //GetViewportAspect is protected on the engine, public on its interface
+  If not Supports(RE, IvgGlobalDataTarget, Target) then exit;
+  If not GetDataBounds(BMin, BMax) then exit;
+  Cam := EnsureCamera;
+  If not assigned(Cam) then exit;
+  Result := Cam.ZoomAll(BMin, BMax, Target.GetViewportAspect, aMargin);
+end;
+
+Function TvgScene.RunPendingZoom: Boolean;
+  Var I  : Integer;
+      RE : TvgBaseRenderEngine;
+begin
+  Result := False;
+  If not fZoomPending then exit;
+  RE := ViewingRenderer;
+  If not assigned(RE) then exit;   //still pending
+
+  //no data (an empty file, or cleared) is nothing to frame: done either way
+  fZoomPending := False;
+  Result := ZoomAll;
+  If not Result then exit;
+
+  //the frames already recorded used the old view
+  If assigned(fRendererList) then
+    For I := 0 to fRendererList.Count - 1 do
+    Begin
+      RE := fRendererList.Items[I];
+      If assigned(RE) and RE.Active then
+      Begin
+        RE.FlagRebuildALLFrames;
+        RE.TriggerWindowRepaint;
+      End;
+    End;
 end;
 
 Procedure TvgScene.ClearObjectSetData(aSet: TvgObjectSet);
@@ -4899,6 +4998,8 @@ begin
   fEditPointSize    := 5.0;
   fEditShaderPrefix := 'Edit';
   fEditPreviewColor := TpvVector4.Create(1, 1, 1, 1);    // white
+
+  fZoomAllOnLoad    := True;
 
 end;
 
@@ -5414,6 +5515,9 @@ begin
   Result := inherited;
   If not Result then exit;   //the base could not enable: don't report success
 
+  //never draw through an identity view
+  EnsureCamera;
+
   CustomAssert(assigned(fSceneData),'Scene Data List NOT available',self);
   CustomAssert(assigned(fRendererList),'Renderer List NOT available',self);
 
@@ -5426,6 +5530,9 @@ begin
       If assigned(ObjStr) then
         ObjStr.Active := True;
     End;
+
+  //loaded while no window was up: frame it now the swap chain gives an aspect
+  RunPendingZoom;
 
 end;
 
