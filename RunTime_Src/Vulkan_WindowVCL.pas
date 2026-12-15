@@ -139,6 +139,8 @@ Type
     fWinReady     : Boolean;
     fClearColor   : TColor;
 
+    fDesignNavigation : Boolean;
+
     fMouseCapture : Boolean;  ///If true then when Button DOWN then all mouse moves are ssent to this window.  Release on Mouse Up
     ///  //default TRUE;
 
@@ -166,6 +168,12 @@ Type
     // Losing focus - another control, another application - means the key
     // releases go elsewhere: the tool manager drops its held keys.
     procedure WMKillFocusVG(var Message: TWMKillFocus); message WM_KILLFOCUS;
+
+    // The form designer keeps the mouse unless a control answers this with
+    // 1 for the point.  See DesignNavigation.
+    procedure CMDesignHitTestVG(var Message: TCMDesignHitTest); message CM_DESIGNHITTEST;
+    // True when, in the form designer, the mouse goes to the tool manager.
+    function  DesignNavigating: Boolean;
 
    procedure Notification(AComponent: TComponent; Operation: TOperation); override;
 
@@ -223,6 +231,17 @@ Type
     Property Color;
     Property ClearColor : TColor read GetClearColor Write SetClearColor;
     Property VulkanLink : TvgLinker read GetLinker write SetLinker ;
+
+    { True: in the form designer, while Vulkan is active and the linker has
+      a tool manager, the mouse in this window orbits, pans and dollies the
+      camera (the tool manager's OrbitButton / PanButton / DollyButton)
+      instead of going to the designer.  Only navigation: nothing is
+      selected or edited at design time.  The camera is not stored in the
+      form, so moving it does not mark the form modified.  While it is on,
+      select the window in the Structure view or Object Inspector, or
+      deactivate first.  Wheel and keys still go to the designer.  Inactive,
+      the designer behaves as usual.  Default True. }
+    Property DesignNavigation : Boolean read fDesignNavigation write fDesignNavigation default True;
   end;
 
 implementation
@@ -237,6 +256,7 @@ begin
 
   fClearColor :=   0;  //black
   fMouseCapture := True;
+  fDesignNavigation := True;
   // Capture is managed here (see MouseDown/MouseUp) for every button.  VCL's
   // own left-button capture would release it on left-up before MouseUp runs,
   // cutting short drags that still hold another button.
@@ -244,6 +264,23 @@ begin
 
   // Focusable, so keys reach the tool manager.
   TabStop := True;
+end;
+
+function TvgWindowVCL.DesignNavigating: Boolean;
+begin
+  Result := fDesignNavigation and
+            (csDesigning in ComponentState) and
+            assigned(fLinker) and fLinker.Active and
+            assigned(fLinker.ToolManager);
+end;
+
+procedure TvgWindowVCL.CMDesignHitTestVG(var Message: TCMDesignHitTest);
+begin
+  //a drag already under way keeps the mouse until its last button is up
+  If DesignNavigating or (fCaptureButtons <> []) then
+    Message.Result := 1
+  else
+    Message.Result := 0;
 end;
 
 procedure TvgWindowVCL.WMGetDlgCode(var Message: TWMGetDlgCode);
@@ -473,7 +510,8 @@ begin
   If not assigned(fLinker) then exit;
 
   // A click gives the window focus, so the keys that follow go to its tools.
-  If CanFocus and not Focused then
+  // Not in the form designer: keys go to the designer there.
+  If not (csDesigning in ComponentState) and CanFocus and not Focused then
     SetFocus;
 
   If fMouseCapture then
