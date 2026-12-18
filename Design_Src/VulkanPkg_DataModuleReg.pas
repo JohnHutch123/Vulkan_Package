@@ -137,6 +137,13 @@ type
     procedure GetValues(Proc: TGetStrProc); override;
   end;
 
+  { TvgScene.DefaultCamera: the scene's camera names. }
+  TvgSceneDefaultCameraProperty = class(TStringProperty)
+  public
+    function  GetAttributes: TPropertyAttributes; override;
+    procedure GetValues(Proc: TGetStrProc); override;
+  end;
+
   { RendererType: the registered renderers. }
   TvgRendererTypeProperty = class(TStringProperty)
   public
@@ -379,6 +386,7 @@ begin
   RegisterPropertyEditor(TypeInfo(string), TvgVulkanDataModule, 'SceneLoaderType', TvgSceneLoaderTypeProperty);
   RegisterPropertyEditor(TypeInfo(string), TvgVulkanDataModule, 'SceneFileName',   TvgSceneFileNameProperty);
   RegisterPropertyEditor(TypeInfo(string), TvgVulkanDataModule, 'RendererType',    TvgRendererTypeProperty);
+  RegisterPropertyEditor(TypeInfo(string), TvgScene,            'DefaultCamera',   TvgSceneDefaultCameraProperty);
 
   //every scene loader's FileName, PRO's too, gets the file-open button
   RegisterPropertyEditor(TypeInfo(string), TvgSceneLoaderStorer, 'FileName',        TvgLoaderFileNameProperty);
@@ -921,6 +929,23 @@ procedure TvgSceneLoaderTypeProperty.GetValues(Proc: TGetStrProc);
 begin
   For Info in SceneLoaders do
     Proc(Info.Name);
+end;
+
+{ TvgSceneDefaultCameraProperty }
+
+function TvgSceneDefaultCameraProperty.GetAttributes: TPropertyAttributes;
+begin
+  Result := [paValueList, paSortList, paRevertable];
+end;
+
+procedure TvgSceneDefaultCameraProperty.GetValues(Proc: TGetStrProc);
+  Var Scene : TvgScene;
+      Name  : String;
+begin
+  If not (GetComponent(0) is TvgScene) then exit;
+  Scene := TvgScene(GetComponent(0));
+  For Name in Scene.Cameras.GetCameraNames do
+    Proc(Name);
 end;
 
 { TvgRendererTypeProperty }

@@ -734,6 +734,15 @@ type
     procedure SetWorldOriginX(const Value: Double);
     procedure SetWorldOriginY(const Value: Double);
     procedure SetWorldOriginZ(const Value: Double);
+    procedure SetCameras(const Value: TvgCameraManager);
+    function  GetDefaultCamera: String;
+    procedure SetDefaultCamera(const Value: String);
+    // The DFM keeps only the cameras with SaveWithForm True, as CameraList.
+    function  HasSavedCameras: Boolean;
+    procedure ReadCameraList(Reader: TReader);
+    procedure WriteCameraList(Writer: TWriter);
+    // Cameras.OnChange: repaints every window showing the scene.
+    procedure CamerasChanged(Sender: TObject);
 
 //Scene holds and owns RenderNodes in a list
  //RenderNodes are added to the renderers for use
@@ -827,6 +836,8 @@ type
     // Runs the ZoomAll a load asked for, once ViewingRenderer has one.
     // True when it ran.
     Function RunPendingZoom: Boolean;
+
+    procedure DefineProperties(Filer: TFiler); override;
 
     Function SetDisabled :Boolean; Override;
     Function SetEnabled  :Boolean; Override;
@@ -1040,7 +1051,6 @@ type
    Property OnObjectSetChanged : TvgObjectSetEvent read fOnObjectSetChanged write fOnObjectSetChanged;
 
    Property SceneData : TObjectList<TvgObjectStore> Read fSceneData  ;
-   Property Cameras   : TvgCameraManager read fCameras;
 
    // Punctual lights (KHR_lights_punctual) a loader found in the scene, in
    // world space.  Data only - nothing here uploads them to the GPU or
@@ -1106,6 +1116,19 @@ type
      no window is up, the framing waits until the scene is enabled, so the
      window's real aspect ratio is used.  Default True. }
    Property ZoomAllOnLoad : Boolean read fZoomAllOnLoad write fZoomAllOnLoad default True;
+
+   { The scene's cameras (TvgCameraItem): add, remove and edit them in the
+     Object Inspector's collection editor, and pick the one the scene draws
+     with by IsDefault or DefaultCamera.  The DFM keeps the cameras whose
+     SaveWithForm is True - not those a loader added from its file - as
+     CameraList (see DefineProperties), so this is not stored itself.  An
+     enabled scene always has one ('Default', see EnsureCamera). }
+   Property Cameras   : TvgCameraManager read fCameras write SetCameras stored False;
+
+   { The name of the camera the scene draws with (Cameras.ActiveName); the
+     Object Inspector drops down the camera names.  Stored by the camera's
+     IsDefault, not here. }
+   Property DefaultCamera : String read GetDefaultCamera write SetDefaultCamera stored False;
 
    // WorldOrigin by component, so it can be set in the Object Inspector and
    // stored in a DFM.
@@ -4673,6 +4696,97 @@ begin
     NotifySceneReady;
 end;
 
+procedure TvgScene.SetCameras(const Value: TvgCameraManager);
+begin
+  If assigned(Value) and (Value <> fCameras) then
+    fCameras.Assign(Value);
+end;
+
+function TvgScene.GetDefaultCamera: String;
+begin
+  Result := '';
+  If assigned(fCameras) then
+    Result := fCameras.ActiveName;
+end;
+
+procedure TvgScene.SetDefaultCamera(const Value: String);
+begin
+  If not assigned(fCameras) then exit;
+  If not assigned(fCameras.FindItem(Value)) then exit;   // not a camera of ours
+  fCameras.ActiveName := Value;
+  CamerasChanged(fCameras);
+end;
+
+function TvgScene.HasSavedCameras: Boolean;
+  Var I : Integer;
+begin
+  Result := False;
+  If not assigned(fCameras) then exit;
+  For I := 0 to fCameras.Count - 1 do
+    If fCameras[I].SaveWithForm then
+      Exit(True);
+end;
+
+procedure TvgScene.DefineProperties(Filer: TFiler);
+begin
+  inherited DefineProperties(Filer);
+  Filer.DefineProperty('CameraList', ReadCameraList, WriteCameraList, HasSavedCameras);
+end;
+
+procedure TvgScene.ReadCameraList(Reader: TReader);
+  Var Active : TvgCamera;
+begin
+  Reader.ReadValue;                 // vaCollection
+  Reader.ReadCollection(fCameras);  // replaces what is there
+  Active := fCameras.GetActiveCamera;   // Assigned() needs a variable
+  If (fCameras.Count > 0) and not assigned(Active) then
+    fCameras.AddBaseCamera('Default');   // makes the first one active
+end;
+
+procedure TvgScene.WriteCameraList(Writer: TWriter);
+  Var Saved  : TvgCameraManager;
+      Item   : TvgCameraItem;
+      Active : TvgCamera;
+      I      : Integer;
+begin
+  // A copy holding only the cameras to keep: a collection writes all its
+  // items.
+  Saved := TvgCameraManager.Create(nil);
+  try
+    Active := fCameras.GetActiveCamera;
+    For I := 0 to fCameras.Count - 1 do
+      If fCameras[I].SaveWithForm then
+      Begin
+        Item := Saved.Add;
+        Item.Assign(fCameras[I]);
+        If fCameras[I].Camera = Active then
+          Item.IsDefault := True;
+      End;
+    Writer.WriteCollection(Saved);
+  finally
+    Saved.Free;
+  end;
+end;
+
+procedure TvgScene.CamerasChanged(Sender: TObject);
+  Var I  : Integer;
+      RE : TvgBaseRenderEngine;
+begin
+  If (csLoading in ComponentState) or (csDestroying in ComponentState) then exit;
+  // A loader may add cameras off the main thread; the window repaints on
+  // its next frame then.
+  If TThread.CurrentThread.ThreadID <> MainThreadID then exit;
+  If not assigned(fRendererList) then exit;
+  For I := 0 to fRendererList.Count - 1 do
+  Begin
+    RE := fRendererList.Items[I];
+    If not assigned(RE) then Continue;
+    RE.FlagRebuildALLFrames;
+    If RE.Active and (fUpdateDepth = 0) then
+      RE.TriggerWindowRepaint;
+  End;
+end;
+
 Function TvgScene.EnsureCamera: TvgCamera;
 begin
   Result := nil;
@@ -4986,7 +5100,8 @@ begin
   fSceneData.OwnsObjects := True;
   //important
 
-  fCameras   := TvgCameraManager.Create;
+  fCameras   := TvgCameraManager.Create(Self);
+  fCameras.OnChange := CamerasChanged;
   fLights    := TList<TvgLight>.Create;
   fExtensions := TObjectList<TvgSceneExtension>.Create(True);
   fObjectSets := TObjectList<TvgObjectSet>.Create(True);

@@ -648,19 +648,140 @@ type
     property Stereo: TvgStereoSettings read FStereo write SetStereo;
   end;
 
-  { Helper: Camera manager for a scene }
-  TvgCameraManager = class
+  TvgCameraManager = class;
+
+  { One camera of a scene, as the Object Inspector and a DFM see it: a
+    TvgCamera (owned) with its settings published.  TvgScene.Cameras is a
+    collection of these, so the IDE's collection editor adds, removes and
+    edits cameras, and IsDefault picks the one the scene draws with.
+
+    SaveWithForm: whether the camera is kept in the form's DFM.  True for a
+    camera made in the collection editor, or by AddBaseCamera ('Default');
+    False for one handed over in code (AddCamera) - a loader's glTF camera or
+    VRML Viewpoint comes back from the file, so a DFM does not keep it.  Set
+    it True to keep such a camera.  Default True. }
+  TvgCameraItem = class(TCollectionItem)
   private
-    FCameras         : TObjectDictionary<string, TvgCamera>;
+    fCamera       : TvgCamera;
+    fName         : string;
+    fSaveWithForm : Boolean;
+    fUpRead       : TpvVector3D;   // up as a DFM sets it, one part at a time
+    function  GetManager: TvgCameraManager;
+    procedure SetName(const Value: string);
+    function  GetIsDefault: Boolean;
+    procedure SetIsDefault(const Value: Boolean);
+    function  GetPos(Index: Integer): Double;
+    procedure SetPos(Index: Integer; const Value: Double);
+    function  GetTargetPos(Index: Integer): Double;
+    procedure SetTargetPos(Index: Integer; const Value: Double);
+    function  GetUp(Index: Integer): Double;
+    procedure SetUp(Index: Integer; const Value: Double);
+    function  GetProjectionType: TCameraProjectionType;
+    procedure SetProjectionType(const Value: TCameraProjectionType);
+    function  GetFieldOfView: Double;
+    procedure SetFieldOfView(const Value: Double);
+    function  GetNearPlane: Double;
+    procedure SetNearPlane(const Value: Double);
+    function  GetFarPlane: Double;
+    procedure SetFarPlane(const Value: Double);
+    function  GetOrthoHeight: Double;
+    procedure SetOrthoHeight(const Value: Double);
+    function  GetStereo: TvgStereoSettings;
+    procedure SetStereo(const Value: TvgStereoSettings);
+    function  FovStored: Boolean;
+    function  NearStored: Boolean;
+    function  FarStored: Boolean;
+    function  OrthoStored: Boolean;
+  protected
+    function  GetDisplayName: string; override;
+    // Holds aCamera in place of the camera it has, which is freed.
+    procedure TakeCamera(aCamera: TvgCamera);
+    // Copies every setting of aSource onto this item's camera.
+    procedure CopyCamera(aSource: TvgCamera);
+  public
+    constructor Create(Collection: TCollection); override;
+    destructor Destroy; override;
+    // Name, SaveWithForm and every camera setting; not IsDefault.
+    procedure Assign(Source: TPersistent); override;
+
+    property Camera  : TvgCamera read fCamera;
+    property Manager : TvgCameraManager read GetManager;
+  published
+    // Unique within the scene (any case).  GetCamera looks cameras up by it.
+    property Name         : string  read fName write SetName;
+    // The camera the scene draws with (GetActiveCamera).  Setting it True
+    // makes this one the default; there is always exactly one.
+    property IsDefault    : Boolean read GetIsDefault write SetIsDefault stored GetIsDefault;
+    property SaveWithForm : Boolean read fSaveWithForm write fSaveWithForm default True;
+
+    // World coordinates (double).
+    property PositionX : Double index 0 read GetPos write SetPos;
+    property PositionY : Double index 1 read GetPos write SetPos;
+    property PositionZ : Double index 2 read GetPos write SetPos;
+    property TargetX   : Double index 0 read GetTargetPos write SetTargetPos;
+    property TargetY   : Double index 1 read GetTargetPos write SetTargetPos;
+    property TargetZ   : Double index 2 read GetTargetPos write SetTargetPos;
+    property UpX       : Double index 0 read GetUp write SetUp;
+    property UpY       : Double index 1 read GetUp write SetUp;
+    property UpZ       : Double index 2 read GetUp write SetUp;
+
+    { Switching to ptOrthographic sizes the view (OrthoHeight) to what the
+      perspective view showed at the target, so the picture keeps its scale. }
+    property ProjectionType : TCameraProjectionType read GetProjectionType write SetProjectionType default ptPerspective;
+    // Degrees, vertical; perspective only.
+    property FieldOfView    : Double read GetFieldOfView write SetFieldOfView stored FovStored;
+    // Height of the orthographic view in scene units; the width follows the
+    // window.  Setting it keeps the projection type.
+    property OrthoHeight    : Double read GetOrthoHeight write SetOrthoHeight stored OrthoStored;
+    property NearPlane      : Double read GetNearPlane write SetNearPlane stored NearStored;
+    property FarPlane       : Double read GetFarPlane write SetFarPlane stored FarStored;
+    property Stereo         : TvgStereoSettings read GetStereo write SetStereo;
+  end;
+
+  { A scene's cameras: a collection of TvgCameraItem, so it can be published
+    (TvgScene.Cameras) and edited in the IDE.  Each item owns its TvgCamera.
+    The camera methods (AddCamera, GetCamera, GetActiveCamera ...) are as they
+    were when this was a dictionary; names are now matched in any case.
+
+    OnChange fires after an item is added, removed or edited through its
+    published properties - the scene repaints on it. }
+  TvgCameraManager = class(TOwnedCollection)
+  private
     FActiveCamera    : TvgCamera;
     FCriticalSection : TCriticalSection;
+    FOnChange        : TNotifyEvent;
+    function  GetItem(Index: Integer): TvgCameraItem;
+    function  GetActiveName: string;
+    procedure SetActiveName(const Value: string);
+    // Inside BeginUpdate / EndUpdate - while a DFM is read, for one.
+    // (TCollection.UpdateCount is protected.)
+    function  IsUpdating: Boolean;
+    // Makes the first camera other than aExcept's active (nil for none).
+    procedure PickActiveExcept(aExcept: TvgCameraItem);
+  protected
+    procedure Update(Item: TCollectionItem); override;
   public
-    constructor Create;
+    constructor Create(aOwner: TPersistent = nil);
     destructor Destroy; override;
+    // The active (default) camera is matched by name.
+    procedure Assign(Source: TPersistent); override;
+
+    // A new item with a new default camera, named Camera1, Camera2 ...
+    function  Add: TvgCameraItem;
+    // The item named aName (any case), or nil.
+    function  FindItem(const aName: string): TvgCameraItem;
+    // The item holding aCamera, or nil.
+    function  ItemOf(aCamera: TvgCamera): TvgCameraItem;
+    // aBase when no item has that name, else aBase1, aBase2 ...
+    function  UniqueName(const aBase: string): string;
 
     Procedure AddBaseCamera(aName:String);
-    //Only adds a camera if none exist
+    //Only adds a camera if none exist (and then makes the first one active
+    //if none is)
 
+    { Hands aCamera to the scene, named aName: the manager owns it from now
+      on.  A camera already called aName is replaced (and freed).  A camera
+      the manager already holds is renamed.  Its SaveWithForm is False. }
     procedure AddCamera(const aName: string; aCamera: TvgCamera);
     function GetCamera(const aName: string): TvgCamera;
     procedure RemoveCamera(const aName: string);
@@ -674,6 +795,11 @@ type
     Procedure SetAspectRatio(aWidth, aHeight :Integer);
 
     procedure ClearAll;
+
+    property Items[Index: Integer]: TvgCameraItem read GetItem; default;
+    // The active camera's name; setting it makes that camera active.
+    property ActiveName: string read GetActiveName write SetActiveName;
+    property OnChange: TNotifyEvent read FOnChange write FOnChange;
   end;
 
 { Reports whether aProjection maps the near plane to z_ndc = 0 (the Vulkan
@@ -2504,39 +2630,491 @@ begin
 end;
 
 { ============================================================================ }
+{ TvgCameraItem Implementation                                               }
+{ ============================================================================ }
+
+constructor TvgCameraItem.Create(Collection: TCollection);
+begin
+  // Ready before the collection hears of it (Add fires OnChange).
+  fCamera       := TvgCamera.Create;
+  fSaveWithForm := True;
+  fUpRead       := TpvVector3D.Create(0, 0, 0);
+  if Collection is TvgCameraManager then
+    fName := TvgCameraManager(Collection).UniqueName('Camera')
+  else
+    fName := 'Camera';
+  fCamera.Name := fName;
+
+  inherited Create(Collection);
+
+  if Assigned(Manager) and not Assigned(Manager.FActiveCamera) then
+    Manager.FActiveCamera := fCamera;
+end;
+
+destructor TvgCameraItem.Destroy;
+begin
+  if Assigned(Manager) and (Manager.FActiveCamera = fCamera) then
+    Manager.PickActiveExcept(Self);
+  FreeAndNil(fCamera);
+  inherited Destroy;
+end;
+
+function TvgCameraItem.GetManager: TvgCameraManager;
+begin
+  if Collection is TvgCameraManager then
+    Result := TvgCameraManager(Collection)
+  else
+    Result := nil;
+end;
+
+function TvgCameraItem.GetDisplayName: string;
+begin
+  Result := fName;
+  if Result = '' then
+    Result := inherited GetDisplayName;
+end;
+
+procedure TvgCameraItem.TakeCamera(aCamera: TvgCamera);
+var
+  Old : TvgCamera;
+begin
+  if not Assigned(aCamera) or (aCamera = fCamera) then Exit;
+  Old     := fCamera;
+  fCamera := aCamera;
+  fCamera.Name := fName;
+  if Assigned(Manager) and (Manager.FActiveCamera = Old) then
+    Manager.FActiveCamera := fCamera;
+  Old.Free;
+end;
+
+procedure TvgCameraItem.CopyCamera(aSource: TvgCamera);
+begin
+  if not Assigned(aSource) or (aSource = fCamera) then Exit;
+  fCamera.LookAt(aSource.Position, aSource.Target, aSource.UpVector);
+  // The orthographic box, then the perspective lens, then the type: each
+  // Set* switches the type, so it goes last.
+  fCamera.SetOrthographic(aSource.OrthLeft, aSource.OrthRight, aSource.OrthTop,
+                          aSource.OrthBottom, aSource.NearPlane, aSource.FarPlane);
+  fCamera.SetPerspective(aSource.FieldOfView, aSource.AspectRatio,
+                         aSource.NearPlane, aSource.FarPlane);
+  fCamera.ProjectionType := aSource.ProjectionType;
+  fCamera.Stereo := aSource.Stereo;
+end;
+
+procedure TvgCameraItem.Assign(Source: TPersistent);
+begin
+  if Source is TvgCameraItem then
+  begin
+    fName         := TvgCameraItem(Source).fName;
+    fCamera.Name  := fName;
+    fSaveWithForm := TvgCameraItem(Source).fSaveWithForm;
+    CopyCamera(TvgCameraItem(Source).fCamera);
+    Changed(False);
+  end
+  else
+    inherited Assign(Source);
+end;
+
+procedure TvgCameraItem.SetName(const Value: string);
+var
+  Other : TvgCameraItem;
+begin
+  if Value = fName then Exit;
+  if Trim(Value) = '' then
+    raise EArgumentException.Create('A camera needs a name');
+  if Assigned(Manager) then
+  begin
+    Other := Manager.FindItem(Value);
+    if Assigned(Other) and (Other <> Self) then
+      raise EArgumentException.CreateFmt('There is already a camera named "%s"', [Value]);
+  end;
+  fName := Value;
+  fCamera.Name := Value;
+  Changed(False);
+end;
+
+function TvgCameraItem.GetIsDefault: Boolean;
+begin
+  Result := Assigned(Manager) and (Manager.GetActiveCamera = fCamera);
+end;
+
+procedure TvgCameraItem.SetIsDefault(const Value: Boolean);
+begin
+  // There is always one default: setting False changes nothing, set another
+  // camera True instead.
+  if not Value or not Assigned(Manager) then Exit;
+  if Manager.GetActiveCamera = fCamera then Exit;
+  Manager.FCriticalSection.Enter;
+  try
+    Manager.FActiveCamera := fCamera;
+  finally
+    Manager.FCriticalSection.Leave;
+  end;
+  Changed(True);   // every item's IsDefault may have changed
+end;
+
+function TvgCameraItem.GetPos(Index: Integer): Double;
+var
+  V : TpvVector3D;
+begin
+  V := fCamera.Position;
+  case Index of
+    0: Result := V.x;
+    1: Result := V.y;
+  else Result := V.z;
+  end;
+end;
+
+procedure TvgCameraItem.SetPos(Index: Integer; const Value: Double);
+var
+  V : TpvVector3D;
+begin
+  V := fCamera.Position;
+  case Index of
+    0: V.x := Value;
+    1: V.y := Value;
+  else V.z := Value;
+  end;
+  fCamera.Position := V;
+  Changed(False);
+end;
+
+function TvgCameraItem.GetTargetPos(Index: Integer): Double;
+var
+  V : TpvVector3D;
+begin
+  V := fCamera.Target;
+  case Index of
+    0: Result := V.x;
+    1: Result := V.y;
+  else Result := V.z;
+  end;
+end;
+
+procedure TvgCameraItem.SetTargetPos(Index: Integer; const Value: Double);
+var
+  V : TpvVector3D;
+begin
+  V := fCamera.Target;
+  case Index of
+    0: V.x := Value;
+    1: V.y := Value;
+  else V.z := Value;
+  end;
+  fCamera.Target := V;
+  Changed(False);
+end;
+
+function TvgCameraItem.GetUp(Index: Integer): Double;
+var
+  V : TpvVector3D;
+begin
+  V := fCamera.UpVector;
+  case Index of
+    0: Result := V.x;
+    1: Result := V.y;
+  else Result := V.z;
+  end;
+end;
+
+procedure TvgCameraItem.SetUp(Index: Integer; const Value: Double);
+var
+  V : TpvVector3D;
+begin
+  // SetUpVector normalises, so while a DFM is read (the collection is
+  // updating) the parts are gathered from zero: starting from the camera's
+  // up, (0,0,-1) read over (0,1,0) would pass through (0,1,-1).
+  if Assigned(Manager) and Manager.IsUpdating then
+    V := fUpRead
+  else
+    V := fCamera.UpVector;
+  case Index of
+    0: V.x := Value;
+    1: V.y := Value;
+  else V.z := Value;
+  end;
+  fUpRead := V;
+  // A zero vector has no direction: wait for the next part.
+  if IsZero(V.x) and IsZero(V.y) and IsZero(V.z) then Exit;
+  fCamera.UpVector := V;
+  Changed(False);
+end;
+
+function TvgCameraItem.GetProjectionType: TCameraProjectionType;
+begin
+  Result := fCamera.ProjectionType;
+end;
+
+procedure TvgCameraItem.SetProjectionType(const Value: TCameraProjectionType);
+var
+  H : Double;
+begin
+  if Value = fCamera.ProjectionType then Exit;
+  if (Value = ptOrthographic) and (fCamera.ProjectionType = ptPerspective) then
+  begin
+    // What the perspective view showed at the target.  A DFM sets
+    // OrthoHeight after this, so a saved height wins.
+    H := 2.0 * fCamera.Distance * Tan(DegToRad(fCamera.FieldOfView) * 0.5);
+    if H > 0 then
+      SetOrthoHeight(H);
+  end;
+  fCamera.ProjectionType := Value;
+  Changed(False);
+end;
+
+function TvgCameraItem.GetFieldOfView: Double;
+begin
+  Result := fCamera.FieldOfView;
+end;
+
+procedure TvgCameraItem.SetFieldOfView(const Value: Double);
+begin
+  fCamera.FieldOfView := Value;
+  Changed(False);
+end;
+
+function TvgCameraItem.GetNearPlane: Double;
+begin
+  Result := fCamera.NearPlane;
+end;
+
+procedure TvgCameraItem.SetNearPlane(const Value: Double);
+begin
+  fCamera.NearPlane := Value;
+  Changed(False);
+end;
+
+function TvgCameraItem.GetFarPlane: Double;
+begin
+  Result := fCamera.FarPlane;
+end;
+
+procedure TvgCameraItem.SetFarPlane(const Value: Double);
+begin
+  fCamera.FarPlane := Value;
+  Changed(False);
+end;
+
+function TvgCameraItem.GetOrthoHeight: Double;
+begin
+  Result := fCamera.OrthTop - fCamera.OrthBottom;
+end;
+
+procedure TvgCameraItem.SetOrthoHeight(const Value: Double);
+var
+  Kind         : TCameraProjectionType;
+  HalfH, HalfW : Double;
+begin
+  if Value <= 0 then Exit;
+  HalfH := Value * 0.5;
+  HalfW := HalfH * fCamera.AspectRatio;
+  // SetOrthographic switches to orthographic; keep the type the user chose.
+  Kind := fCamera.ProjectionType;
+  fCamera.SetOrthographic(-HalfW, HalfW, HalfH, -HalfH, fCamera.NearPlane, fCamera.FarPlane);
+  fCamera.ProjectionType := Kind;
+  Changed(False);
+end;
+
+function TvgCameraItem.GetStereo: TvgStereoSettings;
+begin
+  Result := fCamera.Stereo;
+end;
+
+procedure TvgCameraItem.SetStereo(const Value: TvgStereoSettings);
+begin
+  fCamera.Stereo := Value;
+  Changed(False);
+end;
+
+function TvgCameraItem.FovStored: Boolean;
+begin
+  Result := not SameValue(fCamera.FieldOfView, CAMERA_DEFAULT_FOV);
+end;
+
+function TvgCameraItem.NearStored: Boolean;
+begin
+  Result := not SameValue(fCamera.NearPlane, CAMERA_DEFAULT_NEAR);
+end;
+
+function TvgCameraItem.FarStored: Boolean;
+begin
+  Result := not SameValue(fCamera.FarPlane, CAMERA_DEFAULT_FAR);
+end;
+
+function TvgCameraItem.OrthoStored: Boolean;
+begin
+  Result := fCamera.ProjectionType = ptOrthographic;
+end;
+
+{ ============================================================================ }
 { TvgCameraManager Implementation                                            }
 { ============================================================================ }
 
-constructor TvgCameraManager.Create;
+constructor TvgCameraManager.Create(aOwner: TPersistent);
 begin
-  inherited Create;
+  // Before inherited: the items use it as soon as they exist.
   FCriticalSection := TCriticalSection.Create;
-  FCameras      := TObjectDictionary<string, TvgCamera>.Create([doOwnsValues]);
-  FActiveCamera := nil;
+  FActiveCamera    := nil;
+  inherited Create(aOwner, TvgCameraItem);
 end;
 
 destructor TvgCameraManager.Destroy;
 begin
-  FCameras.Free;
+  FOnChange := nil;
+  inherited Destroy;           // frees the items, which use the lock
   FCriticalSection.Free;
-  inherited Destroy;
+end;
+
+procedure TvgCameraManager.Assign(Source: TPersistent);
+begin
+  inherited Assign(Source);
+  if Source is TvgCameraManager then
+    SetActiveCamera(TvgCameraManager(Source).ActiveName);
+end;
+
+function TvgCameraManager.IsUpdating: Boolean;
+begin
+  Result := UpdateCount > 0;
+end;
+
+procedure TvgCameraManager.Update(Item: TCollectionItem);
+begin
+  inherited Update(Item);
+  if Assigned(FOnChange) then
+    FOnChange(Self);
+end;
+
+function TvgCameraManager.GetItem(Index: Integer): TvgCameraItem;
+begin
+  Result := TvgCameraItem(inherited GetItem(Index));
+end;
+
+function TvgCameraManager.Add: TvgCameraItem;
+begin
+  FCriticalSection.Enter;
+  try
+    Result := TvgCameraItem(inherited Add);
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+function TvgCameraManager.FindItem(const aName: string): TvgCameraItem;
+var
+  I : Integer;
+begin
+  FCriticalSection.Enter;
+  try
+    for I := 0 to Count - 1 do
+      if SameText(Items[I].fName, aName) then
+        Exit(Items[I]);
+    Result := nil;
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+function TvgCameraManager.ItemOf(aCamera: TvgCamera): TvgCameraItem;
+var
+  I : Integer;
+begin
+  Result := nil;
+  if not Assigned(aCamera) then Exit;
+  FCriticalSection.Enter;
+  try
+    for I := 0 to Count - 1 do
+      if Items[I].fCamera = aCamera then
+        Exit(Items[I]);
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+function TvgCameraManager.UniqueName(const aBase: string): string;
+var
+  N : Integer;
+begin
+  Result := aBase;
+  if not Assigned(FindItem(Result)) and (aBase <> 'Camera') then Exit;
+  N := 1;
+  repeat
+    Result := aBase + IntToStr(N);
+    Inc(N);
+  until not Assigned(FindItem(Result));
+end;
+
+procedure TvgCameraManager.PickActiveExcept(aExcept: TvgCameraItem);
+var
+  I : Integer;
+begin
+  FCriticalSection.Enter;
+  try
+    FActiveCamera := nil;
+    for I := 0 to Count - 1 do
+      if (Items[I] <> aExcept) and Assigned(Items[I].fCamera) then
+      begin
+        FActiveCamera := Items[I].fCamera;
+        Break;
+      end;
+  finally
+    FCriticalSection.Leave;
+  end;
 end;
 
 procedure TvgCameraManager.AddBaseCamera(aName: String);
+var
+  Item : TvgCameraItem;
 begin
-  If FCameras.Count>0 then exit;
-
-  AddCamera(aName,TvgCamera.Create);
-
+  FCriticalSection.Enter;
+  try
+    if Count > 0 then
+    begin
+      if not Assigned(FActiveCamera) then
+        PickActiveExcept(nil);
+      Exit;
+    end;
+    Item := Add;
+    Item.fName := aName;
+    Item.fCamera.Name := aName;
+  finally
+    FCriticalSection.Leave;
+  end;
 end;
 
 procedure TvgCameraManager.AddCamera(const aName: string; aCamera: TvgCamera);
+var
+  Holder, Named : TvgCameraItem;
 begin
   if not Assigned(aCamera) then Exit;
 
   FCriticalSection.Enter;
   try
-    FCameras.AddOrSetValue(aName, aCamera);
+    Holder := ItemOf(aCamera);
+    Named  := FindItem(aName);
+
+    if Assigned(Holder) then
+    begin
+      // Already ours: a rename.  Owning it twice would free it twice.
+      if Assigned(Named) and (Named <> Holder) then
+        Named.Free;
+      Holder.fName := aName;
+      aCamera.Name := aName;
+      Holder.Changed(False);
+    end
+    else if Assigned(Named) then
+    begin
+      Named.TakeCamera(aCamera);
+      Named.fSaveWithForm := False;
+      Named.Changed(False);
+    end
+    else
+    begin
+      Named := Add;
+      Named.fName := aName;
+      Named.fSaveWithForm := False;
+      Named.TakeCamera(aCamera);
+    end;
+
     if not Assigned(FActiveCamera) then
       FActiveCamera := aCamera;
   finally
@@ -2545,23 +3123,25 @@ begin
 end;
 
 function TvgCameraManager.GetCamera(const aName: string): TvgCamera;
+var
+  Item : TvgCameraItem;
 begin
-  FCriticalSection.Enter;
-  try
-    if not FCameras.TryGetValue(aName, Result) then
-      Result := nil;
-  finally
-    FCriticalSection.Leave;
-  end;
+  Item := FindItem(aName);
+  if Assigned(Item) then
+    Result := Item.fCamera
+  else
+    Result := nil;
 end;
 
 procedure TvgCameraManager.RemoveCamera(const aName: string);
+var
+  Item : TvgCameraItem;
 begin
   FCriticalSection.Enter;
   try
-    if FActiveCamera = FCameras[aName] then
-      FActiveCamera := nil;
-    FCameras.Remove(aName);
+    Item := FindItem(aName);
+    if Assigned(Item) then
+      Item.Free;               // the next camera becomes active if it was
   finally
     FCriticalSection.Leave;
   end;
@@ -2571,7 +3151,7 @@ function TvgCameraManager.GetCameraCount: Integer;
 begin
   FCriticalSection.Enter;
   try
-    Result := FCameras.Count;
+    Result := Count;
   finally
     FCriticalSection.Leave;
   end;
@@ -2580,14 +3160,14 @@ end;
 function TvgCameraManager.GetCameraNames: TArray<string>;
 var
   L : TList<string>;
-  S : string;
+  I : Integer;
 begin
   L := TList<string>.Create;
   try
     FCriticalSection.Enter;
     try
-      for S in FCameras.Keys do
-        L.Add(S);
+      for I := 0 to Count - 1 do
+        L.Add(Items[I].fName);
     finally
       FCriticalSection.Leave;
     end;
@@ -2600,29 +3180,45 @@ end;
 
 procedure TvgCameraManager.SetActiveCamera(const aName: string);
 var
-  cam: TvgCamera;
+  Item : TvgCameraItem;
 begin
   FCriticalSection.Enter;
   try
-    if FCameras.TryGetValue(aName, cam) then
-      FActiveCamera := cam;
+    Item := FindItem(aName);
+    if Assigned(Item) then
+      FActiveCamera := Item.fCamera;
   finally
     FCriticalSection.Leave;
   end;
 end;
 
+function TvgCameraManager.GetActiveName: string;
+var
+  Item : TvgCameraItem;
+begin
+  Item := ItemOf(GetActiveCamera);
+  if Assigned(Item) then
+    Result := Item.fName
+  else
+    Result := '';
+end;
+
+procedure TvgCameraManager.SetActiveName(const Value: string);
+begin
+  SetActiveCamera(Value);
+end;
+
 procedure TvgCameraManager.SetAspectRatio(aWidth, aHeight :Integer);
-  Var C: TvgCamera;
+  Var I: Integer;
       R: Double;
 begin
   If  (aWidth=0) or (aHeight=0) then exit;
-  If fCameras.Count=0 then exit;
 
   FCriticalSection.Enter;
   try
      R := aWidth/aHeight;  //check
-     For C in fCameras.values do
-        C.AspectRatio := R;
+     For I := 0 to Count - 1 do
+        Items[I].fCamera.AspectRatio := R;
   finally
     FCriticalSection.Leave;
   end;
@@ -2642,7 +3238,7 @@ procedure TvgCameraManager.ClearAll;
 begin
   FCriticalSection.Enter;
   try
-    FCameras.Clear;
+    Clear;
     FActiveCamera := nil;
   finally
     FCriticalSection.Leave;
