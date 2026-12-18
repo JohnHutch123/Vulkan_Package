@@ -4734,10 +4734,12 @@ begin
 end;
 
 procedure TvgScene.ReadCameraList(Reader: TReader);
+  Var Active : TvgCamera;
 begin
   Reader.ReadValue;                 // vaCollection
   Reader.ReadCollection(fCameras);  // replaces what is there
-  If (fCameras.Count > 0) and not assigned(fCameras.GetActiveCamera) then
+  Active := fCameras.GetActiveCamera;   // Assigned() needs a variable
+  If (fCameras.Count > 0) and not assigned(Active) then
     fCameras.AddBaseCamera('Default');   // makes the first one active
 end;
 
