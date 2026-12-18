@@ -135,7 +135,9 @@ begin
     Check('lens reaches the camera', Near(C1.Camera.FieldOfView, 60) and
           Near(C1.Camera.NearPlane, 0.5) and Near(C1.Camera.FarPlane, 500));
 
-    Expected := 2 * 30 * Tan(DegToRad(60) / 2);
+    // Pi / 6 = half of 60 degrees.  Not DegToRad(60): a constant picks its
+    // Single overload, off in the seventh digit.
+    Expected := 2 * 30 * Tan(Pi / 6);
     C1.ProjectionType := ptOrthographic;
     Check('orthographic', C1.Camera.ProjectionType = ptOrthographic);
     if not Near(C1.OrthoHeight, Expected) then
