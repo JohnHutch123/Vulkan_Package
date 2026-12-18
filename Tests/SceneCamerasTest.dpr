@@ -163,7 +163,7 @@ begin
     Scene.DefaultCamera := 'Camera2';
     Scene.Cameras.RemoveCamera('Camera2');
     Check('removing the active camera makes another active',
-          Assigned(Scene.Cameras.GetActiveCamera) and (Scene.Cameras.Count = 3));
+          (Scene.Cameras.GetActiveCamera <> nil) and (Scene.Cameras.Count = 3));
   finally
     Scene.Free;
   end;
