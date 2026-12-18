@@ -753,6 +753,9 @@ type
     function  GetItem(Index: Integer): TvgCameraItem;
     function  GetActiveName: string;
     procedure SetActiveName(const Value: string);
+    // Inside BeginUpdate / EndUpdate - while a DFM is read, for one.
+    // (TCollection.UpdateCount is protected.)
+    function  IsUpdating: Boolean;
     // Makes the first camera other than aExcept's active (nil for none).
     procedure PickActiveExcept(aExcept: TvgCameraItem);
   protected
@@ -2821,7 +2824,7 @@ begin
   // SetUpVector normalises, so while a DFM is read (the collection is
   // updating) the parts are gathered from zero: starting from the camera's
   // up, (0,0,-1) read over (0,1,0) would pass through (0,1,-1).
-  if Assigned(Collection) and (Collection.UpdateCount > 0) then
+  if Assigned(Manager) and Manager.IsUpdating then
     V := fUpRead
   else
     V := fCamera.UpVector;
@@ -2967,6 +2970,11 @@ begin
   inherited Assign(Source);
   if Source is TvgCameraManager then
     SetActiveCamera(TvgCameraManager(Source).ActiveName);
+end;
+
+function TvgCameraManager.IsUpdating: Boolean;
+begin
+  Result := UpdateCount > 0;
 end;
 
 procedure TvgCameraManager.Update(Item: TCollectionItem);
