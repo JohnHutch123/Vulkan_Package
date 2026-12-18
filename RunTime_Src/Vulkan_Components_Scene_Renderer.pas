@@ -7423,6 +7423,11 @@ begin
 
   End;
 
+  // In the form designer only the camera moves (see DesignNavigation on
+  // the window): no tool, no pick.
+  If csDesigning in ComponentState then
+    exit;
+
   // A descendant's tool first; what it leaves falls through to the camera.
   If ToolMouseDown(aButton, Shift, X, Y) then
     exit;
@@ -7463,6 +7468,18 @@ procedure TvgToolManager.DoMouseMove(Shift: TShiftState; X, Y: Integer);
   Var
     dX, dY : Single;
 begin
+
+  // In the form designer every held-button drag is a camera gesture,
+  // whatever the ActionMode: nothing is selected or edited there.
+  If csDesigning in ComponentState then
+  Begin
+    If fMouseButtons = [] then exit;
+    dX := (X - fLastMouseX) * fMouseSensitivity;
+    dY := (Y - fLastMouseY) * fMouseSensitivity;
+    If (dX <> 0.0) or (dY <> 0.0) then
+      DispatchCameraGesture(Shift, dX, dY);
+    exit;
+  End;
 
   // A descendant's tool sees every move, button or not, so it can follow
   // the cursor between clicks.
@@ -7529,6 +7546,9 @@ end;
 procedure TvgToolManager.DoMouseUp(aButton: TvgMouseButton;
                                     Shift: TShiftState; X, Y: Integer);
 begin
+  If csDesigning in ComponentState then
+    exit;
+
   If ToolMouseUp(aButton, Shift, X, Y) then
     exit;
 
@@ -7552,8 +7572,10 @@ end;
 procedure TvgToolManager.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer);
 begin
   // A descendant's tool first (Add Line sets the camera plane's depth with
-  // it); otherwise the wheel zooms, whatever the mode.
-  If ToolMouseWheel(Shift, WheelDelta) then
+  // it); otherwise the wheel zooms, whatever the mode.  In the form
+  // designer only the zoom.
+  If not (csDesigning in ComponentState) and
+     ToolMouseWheel(Shift, WheelDelta) then
     exit;
 
   // Flying or walking, the wheel sets the speed: zooming towards a target
