@@ -138,6 +138,9 @@ begin
     Expected := 2 * 30 * Tan(DegToRad(60) / 2);
     C1.ProjectionType := ptOrthographic;
     Check('orthographic', C1.Camera.ProjectionType = ptOrthographic);
+    if not Near(C1.OrthoHeight, Expected) then
+      Writeln(Format('       OrthoHeight %.9f expected %.9f, distance %.9f, fov %.9f',
+                     [C1.OrthoHeight, Expected, C1.Camera.Distance, C1.Camera.FieldOfView]));
     Check('sized to the perspective view at the target', Near(C1.OrthoHeight, Expected));
     C1.OrthoHeight := 8;
     Check('OrthoHeight sets the box', Near(C1.Camera.OrthTop - C1.Camera.OrthBottom, 8));
