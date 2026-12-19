@@ -14209,12 +14209,9 @@ begin
 
 
   Except
-     On E:EpvVulkanResultException do
-     Begin
-
-
-     End;
-
+    // Let the frame retire an acquired image and cancel the linker cycle.
+    fRenderLock := False;
+    raise;
   End;
 
 end;
@@ -26557,6 +26554,7 @@ begin
 
   CustomAssert( assigned(fFrameImageBuffer),'Frame Image Buffer not created',Self);
 
+  if not Assigned(fFrameImageCommandBufferPool) then Exit;
   L := fFrameImageCommandBufferPool.CommandCount;
   if L=0 then exit;
   if fLinker.StereoActive then exit;   //two images, composed by RecordPresentBlit
@@ -26809,6 +26807,8 @@ begin
 
   if fFrameRenderLock then exit;
   fFrameRenderLock := True;
+  Acquired := False;
+  try
 
   {$IFDEF TIMINGON}
   fStopWatch.Reset;
@@ -26841,7 +26841,6 @@ begin
   //  ends, which is what lets the offscreen blit go into the same command
   //  buffer as the render - see RecordPresentBlit.
   //--------------------------------------------------------------------------
-  Acquired := False;
   try
     Acquired := fLinker.SwapChain.AcquireNextImage(fImageAvailableSemaphore, nil);
   finally
@@ -26893,6 +26892,21 @@ begin
                       //needs to be inside the Aquire/Present loop
   End;
 
+  except
+    // An acquired image and its signaled semaphore cannot be reused after
+    // abandoned recording. Rebuild before the next acquire to retire both.
+    fRenderNeeded := True;
+    fLinker.fRenderer.fRenderLock := False;
+    fImageIndex := -1;
+    if Acquired then
+      fLinker.FlagSwapChainRebuild;
+    if fFrameRenderLock then
+    begin
+      fFrameRenderLock := False;
+      fLinker.VulkanPaint_Cancel;
+    end;
+    raise;
+  end;
 end;
 
 
@@ -27825,7 +27839,8 @@ begin
              //could never overlap.  The wait now happens when this slot comes
              //round again, in ResetPrepareCommandBuffer -> PrepareForRecording.
              fFramePrepareCommandBuffer.ExecuteCommand( fGraphicQueue,
-                                                        TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
+                                                        TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT) or
+                                                        TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
                                                         fImageAvailableSemaphore,                 //wait for the acquire
                                                         fRenderFinishedSemaphores[fImageIndex],   //signal when finished
                                                         True,      //use a fence
@@ -27889,8 +27904,7 @@ begin
 end;
 
 Function TvgFrame.SetEnabled : Boolean;
-  Var I :Integer;
-      CI:Integer;
+  Var CI:Integer;
 
     Procedure BuildSemaphores;
       Var J : Integer;
@@ -27964,26 +27978,6 @@ begin
       fFrameImageBuffer.Usage := [IU_COLOR_ATTACHMENT_BIT, IU_TRANSFER_SRC_BIT, IU_TRANSFER_DST_BIT];
 
     fFrameImageBuffer.Active        := True;
-
-    fFrameImageCommandBufferPool := TvgCommandBufferPool.Create(self);
-    fFrameImageCommandBufferPool.Device   := fLinker.ScreenDevice;
-
-    fFrameImageCommandBufferPool.SetSubComponent(True)  ;
-    fFrameImageCommandBufferPool.QueueCreateFlags := [CP_TRANSIENT, CP_RESET_COMMAND_BUFFER]; //important for RESET
-    fFrameImageCommandBufferPool.QueueFamilyType  :=  VGT_GRAPHIC;
-    fFrameImageCommandBufferPool.SetUpBufferArrays(CI);       //correct - one command per swap chain image
-
-    fFrameImageCommandBufferPool.Active          := True;
-
-    for I := 0 to fFrameImageCommandBufferPool.CommandCount-1 do
-    Begin
-      fFrameImageCommandBufferPool.AcquireFrameCommand(I);
-
-      //  RequestCommand(I, CB_PRIMARY,  [BU_SIMULTANEOUS_USE_BIT]);
-    //  fFrameImageCommandBufferPool.CommandBuffer[I].Active := True;
-    end;
-
-    FrameToScreenCopy_Record;  //record transfer commands one per swap chain image
 
   End;
 
