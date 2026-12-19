@@ -1599,9 +1599,18 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     procedure DoMouseUp   (aButton: TvgMouseButton; Shift: TShiftState; X, Y: Integer); Override;
     procedure DoMouseWheel(Shift: TShiftState; WheelDelta: Integer);                    Override;
 
+    { The HUD's world cursor: where the ray under X, Y meets the drag plane
+      (DragPlaneAxis, through the scene's WorldOrigin) - the plane a picked
+      object moves in. }
+    function  DoHUDCursorWorld(X, Y: Integer; out aWorld: TpvVector3D): Boolean; Override;
+
   public
     constructor Create(AOwner: TComponent); Override;
     destructor  Destroy; override;
+
+    { The HUD's view line: NavigationMode and the active camera's
+      projection, e.g. 'Orbit, perspective'. }
+    function  HUDViewModeText: string; Override;
 
     // Clears the selection and resets drag state
     procedure ClearSelection;
@@ -6119,12 +6128,38 @@ end;
 //  First-person navigation
 // ---------------------------------------------------------------------------
 
+function TvgToolManager.DoHUDCursorWorld(X, Y: Integer; out aWorld: TpvVector3D): Boolean;
+begin
+  Result := ScreenRayHitsPlane(X, Y, GetDragPlaneNormal, GetDragPlaneAnchor, aWorld);
+end;
+
+function TvgToolManager.HUDViewModeText: string;
+  Var Cam : TvgCamera;
+begin
+  Case fNavigationMode of
+    nmOrbit : Result := 'Orbit';
+    nmFly   : Result := 'Fly';
+    nmWalk  : Result := 'Walk';
+  else
+    Result := '';
+  End;
+
+  Cam := GetActiveCamera;
+  If Assigned(Cam) then
+    Case Cam.ProjectionType of
+      ptPerspective  : Result := Result + ', perspective';
+      ptOrthographic : Result := Result + ', orthographic';
+    End;
+end;
+
 procedure TvgToolManager.SetNavigationMode(const Value: TvgNavigationMode);
 begin
   If fNavigationMode = Value then exit;
   If Assigned(fFirstPerson) then
     fFirstPerson.ReleaseAll;
   fNavigationMode := Value;
+  If Assigned(fLinker) then
+    fLinker.HUDContentChanged;
 
   // Not while loading from the DFM: there is no camera or data yet, and the
   // walk would start (BeginWalk) from wherever the camera happens to be.

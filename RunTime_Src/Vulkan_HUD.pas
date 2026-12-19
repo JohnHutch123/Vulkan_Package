@@ -3,6 +3,7 @@
  ******************************************************************************
  * HUD overlay rasterizer.  CPU-side RGBA atlas: status panel + crosshair.   *
  * Blitted onto the swapchain after the scene (render or cached blit).       *
+ * TvgHUDManager: the HUD's settings, TvgLinker's subcomponent Linker.HUD.   *
  ******************************************************************************)
 
 unit Vulkan_HUD;
@@ -13,6 +14,7 @@ interface
 
 uses
   System.SysUtils,
+  System.Classes,
   System.Math,
   PasVulkan.Math.Double,
   Vulkan_WorldAxes,
@@ -36,8 +38,39 @@ const
   HUD_GIZMO_LEN       = 22;  // axis arm length
 
 type
+  { What the HUD panel shows: one entry per line, and the axis gizmo.
+    TvgHUDManager.Items picks them.  The panel closes up around hidden
+    lines; with none shown and no gizmo only the crosshair is left. }
+  TvgHUDItem = (
+    hiAxisConvention,   // "HUD  axis Z-up"
+    hiScreenCursor,     // cursor in window pixels
+    hiWorldCursor,      // cursor in world units, on the tool manager's work plane
+    hiSceneState,       // "Scene: redraw" / "Scene: blit (unchanged)"
+    hiToolMode,         // the tool manager's mode, or its active tool
+    hiViewMode,         // navigation (orbit/fly/walk) and projection
+    hiCameraPosition,   // camera "Pos"
+    hiCameraForward,    // camera "Fwd"
+    hiCameraUp,         // camera "Up"
+    hiCameraRight,      // camera "Rt"
+    hiText,             // TvgHUDManager.Text
+    hiAxisGizmo         // the X/Y/Z gizmo, top right of the panel
+  );
+  TvgHUDItems = set of TvgHUDItem;
+
+const
+  vgHUDAllItems     = [Low(TvgHUDItem)..High(TvgHUDItem)];
+  vgHUDDefaultItems = [Low(TvgHUDItem)..High(TvgHUDItem)];
+
+type
   TvgHUDInfo = record
+    Items            : TvgHUDItems;
+    Precision        : Integer;       // decimals of world values
     CursorX, CursorY : Integer;
+    HasWorldCursor   : Boolean;
+    WorldCursor      : TpvVector3D;
+    HasToolManager   : Boolean;
+    ToolModeText     : string;
+    ViewModeText     : string;
     HasCamera        : Boolean;
     CameraPos        : TpvVector3D;
     CameraForward    : TpvVector3D;
@@ -47,6 +80,74 @@ type
     SceneReused      : Boolean;
     PanelOpaque      : Boolean;
     CrossHairON      : Boolean;
+  end;
+
+  //What changed in a TvgHUDManager.  hcEnabled: switched on or off.
+  //hcContent: anything else that changes what is drawn.
+  TvgHUDChange      = (hcEnabled, hcContent);
+  TvgHUDChangeEvent = procedure(Sender: TObject; aChange: TvgHUDChange) of object;
+
+  { The HUD's settings.  TvgLinker creates one as its subcomponent HUD, so
+    they are edited in the Object Inspector under Linker.HUD and stored in
+    the form with the linker.  Self-contained: it knows nothing of the
+    linker, which hears of every change through OnChange and redraws.
+
+    Items picks what the panel shows.  The live readouts (world cursor, tool
+    mode, view mode) come from the linker's tool manager - see
+    TvgBaseToolManager.HUDCursorWorld, HUDToolModeText and HUDViewModeText -
+    so a descendant tool manager can say more. }
+  TvgHUDManager = class(TComponent)
+  private
+    fEnabled            : Boolean;
+    fText               : string;
+    fPanelOpaque        : Boolean;
+    fMouseMoveThreshold : Integer;
+    fItems              : TvgHUDItems;
+    fPrecision          : Integer;
+    fOnChange           : TvgHUDChangeEvent;
+    procedure SetEnabled(const Value: Boolean);
+    procedure SetText(const Value: string);
+    procedure SetPanelOpaque(const Value: Boolean);
+    procedure SetMouseMoveThreshold(const Value: Integer);
+    procedure SetItems(const Value: TvgHUDItems);
+    procedure SetPrecision(const Value: Integer);
+  protected
+    procedure Changed(aChange: TvgHUDChange); virtual;
+  public
+    constructor Create(AOwner: TComponent); override;
+    procedure Assign(Source: TPersistent); override;
+
+    //Shows or hides one item.
+    procedure ShowItem(aItem: TvgHUDItem; aShow: Boolean);
+    function  ItemShown(aItem: TvgHUDItem): Boolean;
+
+    //Copies the settings the rasterizer reads into aInfo: Items, Precision,
+    //Text and PanelOpaque.
+    procedure FillInfo(var aInfo: TvgHUDInfo);
+
+    //Set by the owner (TvgLinker) to hear of changes.
+    property OnChange : TvgHUDChangeEvent read fOnChange write fOnChange;
+
+  published
+    property Enabled     : Boolean read fEnabled write SetEnabled default False;
+    //Shown on its own line while hiText is in Items.
+    property Text        : string  read fText write SetText;
+    //True (default): panel/crosshair get an opaque backing so they composite
+    //with a single blit each (see MouseMoveThreshold - this is what keeps
+    //HUD-on redraws cheap).  False: transparent backing, letting the scene
+    //show through, at the cost of falling back to one GPU blit per opaque
+    //glyph run - can be hundreds of blits per redraw again.
+    property PanelOpaque : Boolean read fPanelOpaque write SetPanelOpaque default True;
+    //Minimum cursor movement (pixels, either axis) between HUD-triggered
+    //redraws on MouseMove.  Each redraw re-rasterises and re-uploads the HUD
+    //atlas and recomposites it, so redrawing on every WM_MOUSEMOVE (which
+    //Windows can send on every pixel of motion) is wasteful.  0 disables
+    //throttling and redraws on every move.
+    property MouseMoveThreshold : Integer read fMouseMoveThreshold write SetMouseMoveThreshold default 2;
+    //The lines, and the axis gizmo, the panel shows.
+    property Items       : TvgHUDItems read fItems write SetItems default vgHUDDefaultItems;
+    //Decimal places of world values (world cursor, camera position), 0..6.
+    property Precision   : Integer read fPrecision write SetPrecision default 2;
   end;
 
 procedure vgClearHUDInfo(out aInfo: TvgHUDInfo);
@@ -164,8 +265,131 @@ const
 
 procedure vgClearHUDInfo(out aInfo: TvgHUDInfo);
 begin
-  FillChar(aInfo, SizeOf(aInfo), 0);
-  aInfo.ExtraText := '';
+  //The record holds strings: zero them through the compiler, then the rest.
+  aInfo.ToolModeText := '';
+  aInfo.ViewModeText := '';
+  aInfo.ExtraText    := '';
+  aInfo.CursorX      := 0;
+  aInfo.CursorY      := 0;
+  aInfo.HasWorldCursor := False;
+  aInfo.WorldCursor  := TpvVector3D.Create(0, 0, 0);
+  aInfo.HasToolManager := False;
+  aInfo.HasCamera    := False;
+  aInfo.CameraPos    := TpvVector3D.Create(0, 0, 0);
+  aInfo.CameraForward := TpvVector3D.Create(0, 0, 0);
+  aInfo.CameraUp     := TpvVector3D.Create(0, 0, 0);
+  aInfo.CameraRight  := TpvVector3D.Create(0, 0, 0);
+  aInfo.SceneReused  := False;
+  aInfo.PanelOpaque  := False;
+  aInfo.CrossHairON  := False;
+  aInfo.Items        := vgHUDDefaultItems;
+  aInfo.Precision    := 2;
+end;
+
+{ TvgHUDManager }
+
+constructor TvgHUDManager.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  fEnabled            := False;
+  fPanelOpaque        := True;
+  fMouseMoveThreshold := 2;
+  fItems              := vgHUDDefaultItems;
+  fPrecision          := 2;
+end;
+
+procedure TvgHUDManager.Assign(Source: TPersistent);
+var
+  Src : TvgHUDManager;
+begin
+  if Source is TvgHUDManager then
+  begin
+    Src := TvgHUDManager(Source);
+    fText               := Src.fText;
+    fPanelOpaque        := Src.fPanelOpaque;
+    fMouseMoveThreshold := Src.fMouseMoveThreshold;
+    fItems              := Src.fItems;
+    fPrecision          := Src.fPrecision;
+    Changed(hcContent);
+    Enabled := Src.fEnabled;
+  end
+  else
+    inherited Assign(Source);
+end;
+
+procedure TvgHUDManager.Changed(aChange: TvgHUDChange);
+begin
+  if Assigned(fOnChange) then
+    fOnChange(Self, aChange);
+end;
+
+procedure TvgHUDManager.SetEnabled(const Value: Boolean);
+begin
+  if fEnabled = Value then
+    Exit;
+  fEnabled := Value;
+  Changed(hcEnabled);
+end;
+
+procedure TvgHUDManager.SetText(const Value: string);
+begin
+  if fText = Value then
+    Exit;
+  fText := Value;
+  Changed(hcContent);
+end;
+
+procedure TvgHUDManager.SetPanelOpaque(const Value: Boolean);
+begin
+  if fPanelOpaque = Value then
+    Exit;
+  fPanelOpaque := Value;
+  Changed(hcContent);
+end;
+
+procedure TvgHUDManager.SetMouseMoveThreshold(const Value: Integer);
+begin
+  fMouseMoveThreshold := Max(0, Value);
+end;
+
+procedure TvgHUDManager.SetItems(const Value: TvgHUDItems);
+begin
+  if fItems = Value then
+    Exit;
+  fItems := Value;
+  Changed(hcContent);
+end;
+
+procedure TvgHUDManager.SetPrecision(const Value: Integer);
+var
+  V : Integer;
+begin
+  V := EnsureRange(Value, 0, 6);
+  if fPrecision = V then
+    Exit;
+  fPrecision := V;
+  Changed(hcContent);
+end;
+
+procedure TvgHUDManager.ShowItem(aItem: TvgHUDItem; aShow: Boolean);
+begin
+  if aShow then
+    Items := fItems + [aItem]
+  else
+    Items := fItems - [aItem];
+end;
+
+function TvgHUDManager.ItemShown(aItem: TvgHUDItem): Boolean;
+begin
+  Result := aItem in fItems;
+end;
+
+procedure TvgHUDManager.FillInfo(var aInfo: TvgHUDInfo);
+begin
+  aInfo.Items       := fItems;
+  aInfo.Precision   := fPrecision;
+  aInfo.ExtraText   := fText;
+  aInfo.PanelOpaque := fPanelOpaque;
 end;
 
 procedure vgRasterizeHUD(const aInfo: TvgHUDInfo; out aPixels: TBytes; out aPanelHeight: Integer);
@@ -274,9 +498,38 @@ var
     end;
   end;
 
-  function VecText(const aPrefix: string; const aV: TpvVector3D): string;
+  function VecText(const aPrefix: string; const aV: TpvVector3D; aDecimals: Integer): string;
   begin
-    Result := Format('%s %6.2f %6.2f %6.2f', [aPrefix, aV.X, aV.Y, aV.Z]);
+    Result := Format('%s %6.*f %6.*f %6.*f',
+                     [aPrefix, aDecimals, aV.X, aDecimals, aV.Y, aDecimals, aV.Z]);
+  end;
+
+  // The opaque backing goes in after the text, under it: every pixel of the
+  // panel the text and gizmo left empty.  Done last because how tall the
+  // panel is depends on which lines are shown.
+  procedure FillBacking(aHeight: Integer; aR, aG, aB: Byte);
+  var
+    X, Y: Integer;
+    P   : PHudRGB;
+  begin
+    for Y := 0 to aHeight - 1 do
+      for X := 0 to HUD_PANEL_WIDTH - 1 do
+      begin
+        P := Pix(X, Y);
+        if P^.A = 0 then
+        begin
+          P^.R := aR;
+          P^.G := aG;
+          P^.B := aB;
+          P^.A := 255;
+        end;
+      end;
+  end;
+
+  procedure TextLine(var aY: Integer; const aText: string; aR, aG, aB: Byte; aGap: Integer = 12);
+  begin
+    DrawText(8, aY, aText, aR, aG, aB);
+    Inc(aY, aGap);
   end;
 
   procedure DrawAxisGizmo;
@@ -342,74 +595,118 @@ var
   end;
 
 var
-  AxisName, SceneLine: string;
-  LineY: Integer;
+  AxisName, Line: string;
+  LineY, Decs, GizmoBottom: Integer;
+  Shown: TvgHUDItems;
 begin
   W := HUD_ATLAS_WIDTH;
   H := HUD_ATLAS_HEIGHT;
   SetLength(aPixels, W * H * 4);
   FillChar(aPixels[0], Length(aPixels), 0);
 
+  Shown := aInfo.Items;
+  Decs  := EnsureRange(aInfo.Precision, 0, 6);
+  LineY := 6;
+
+  if hiAxisConvention in Shown then
+  begin
+    if vgAxisConvention = acZUp then
+      AxisName := 'Z-up'
+    else
+      AxisName := 'Y-up';
+    TextLine(LineY, 'HUD  axis ' + AxisName, 200, 210, 230);
+  end;
+
+  if hiScreenCursor in Shown then
+    TextLine(LineY, Format('Cursor  %d, %d', [aInfo.CursorX, aInfo.CursorY]), 255, 220, 80);
+
+  if hiWorldCursor in Shown then
+  begin
+    if aInfo.HasWorldCursor then
+      Line := Format('World  %.*f, %.*f, %.*f',
+                     [Decs, aInfo.WorldCursor.X, Decs, aInfo.WorldCursor.Y, Decs, aInfo.WorldCursor.Z])
+    else if aInfo.HasToolManager then
+      Line := 'World  (off the work plane)'
+    else
+      Line := 'World  (no tool manager)';
+    TextLine(LineY, Line, 255, 200, 120);
+  end;
+
+  if hiSceneState in Shown then
+  begin
+    if aInfo.SceneReused then
+      Line := 'Scene: blit (unchanged)'
+    else
+      Line := 'Scene: redraw';
+    TextLine(LineY, Line, 180, 200, 160, 14);
+  end;
+
+  if hiToolMode in Shown then
+  begin
+    if aInfo.ToolModeText <> '' then
+      Line := 'Tool: ' + aInfo.ToolModeText
+    else
+      Line := 'Tool: (none)';
+    TextLine(LineY, Line, 150, 220, 220);
+  end;
+
+  if hiViewMode in Shown then
+  begin
+    if aInfo.ViewModeText <> '' then
+      Line := 'View: ' + aInfo.ViewModeText
+    else
+      Line := 'View: (none)';
+    TextLine(LineY, Line, 150, 220, 220);
+  end;
+
+  if Shown * [hiCameraPosition, hiCameraForward, hiCameraUp, hiCameraRight] <> [] then
+  begin
+    if aInfo.HasCamera then
+    begin
+      if hiCameraPosition in Shown then
+        TextLine(LineY, VecText('Pos', aInfo.CameraPos, Decs), 210, 210, 210);
+      if hiCameraForward in Shown then
+        TextLine(LineY, VecText('Fwd', aInfo.CameraForward, 2), 60, 120, 255);
+      if hiCameraUp in Shown then
+        TextLine(LineY, VecText('Up ', aInfo.CameraUp, 2), 60, 200, 80);
+      if hiCameraRight in Shown then
+        TextLine(LineY, VecText('Rt ', aInfo.CameraRight, 2), 220, 60, 60);
+    end
+    else
+      TextLine(LineY, 'Camera: (none)', 160, 160, 160);
+  end;
+
+  if (hiText in Shown) and (aInfo.ExtraText <> '') then
+    TextLine(LineY, aInfo.ExtraText, 200, 200, 140);
+
+  if hiAxisGizmo in Shown then
+    DrawAxisGizmo;
+
+  // How tall the content actually is, so the caller blits just that much
+  // instead of the full fixed-size panel.  The gizmo sits at a fixed
+  // position whatever the text, so a short text block must not clip it.
+  // Nothing shown at all: no panel, only the crosshair.
+  if LineY > 6 then
+    aPanelHeight := LineY + 2
+  else
+    aPanelHeight := 0;
+  if hiAxisGizmo in Shown then
+  begin
+    GizmoBottom := HUD_GIZMO_CY + HUD_GIZMO_LEN + HUD_CHAR_H + 4;
+    if aPanelHeight < GizmoBottom then
+      aPanelHeight := GizmoBottom;
+  end;
+  if aPanelHeight > HUD_PANEL_HEIGHT then
+    aPanelHeight := HUD_PANEL_HEIGHT;
+
   //The crosshair deliberately gets no backing in either mode - it is small
   //enough to composite as opaque spans, and a solid box following the mouse
   //around looks worse than the halo does.
-  if aInfo.PanelOpaque then
-    FillRect(0, 0, HUD_PANEL_WIDTH, HUD_PANEL_HEIGHT, 18, 22, 30);
-
-  if vgAxisConvention = acZUp then
-    AxisName := 'Z-up'
-  else
-    AxisName := 'Y-up';
-
-  if aInfo.SceneReused then
-    SceneLine := 'Scene: blit (unchanged)'
-  else
-    SceneLine := 'Scene: redraw';
-
-  LineY := 6;
-  DrawText(8, LineY, 'HUD  axis ' + AxisName, 200, 210, 230);
-  Inc(LineY, 12);
-  DrawText(8, LineY, Format('Cursor  %d, %d', [aInfo.CursorX, aInfo.CursorY]), 255, 220, 80);
-  Inc(LineY, 12);
-  DrawText(8, LineY, SceneLine, 180, 200, 160);
-  Inc(LineY, 14);
-
-  if aInfo.HasCamera then
-  begin
-    DrawText(8, LineY, VecText('Pos', aInfo.CameraPos), 210, 210, 210);
-    Inc(LineY, 12);
-    DrawText(8, LineY, VecText('Fwd', aInfo.CameraForward), 60, 120, 255);
-    Inc(LineY, 12);
-    DrawText(8, LineY, VecText('Up ', aInfo.CameraUp), 60, 200, 80);
-    Inc(LineY, 12);
-    DrawText(8, LineY, VecText('Rt ', aInfo.CameraRight), 220, 60, 60);
-    Inc(LineY, 12);
-  end else
-  begin
-    DrawText(8, LineY, 'Camera: (none)', 160, 160, 160);
-    Inc(LineY, 12);
-  end;
-
-  if aInfo.ExtraText <> '' then
-  begin
-    DrawText(8, LineY, aInfo.ExtraText, 200, 200, 140);
-    Inc(LineY, HUD_CHAR_H + 4);  // this row wasn't followed by an Inc above
-  end;
-
-  DrawAxisGizmo;
+  if aInfo.PanelOpaque and (aPanelHeight > 0) then
+    FillBacking(aPanelHeight, 18, 22, 30);
 
   If aInfo.CrossHairON then
     DrawCrosshair;
-
-  // Report how tall the content actually is so the caller can blit just
-  // that much instead of the full fixed-size panel.  The gizmo sits at a
-  // fixed position regardless of text length, so don't let a short text
-  // block (e.g. no camera, no extra text) clip it.
-  aPanelHeight := LineY + 2;
-  if aPanelHeight < (HUD_GIZMO_CY + HUD_GIZMO_LEN + HUD_CHAR_H + 4) then
-    aPanelHeight := HUD_GIZMO_CY + HUD_GIZMO_LEN + HUD_CHAR_H + 4;
-  if aPanelHeight > HUD_PANEL_HEIGHT then
-    aPanelHeight := HUD_PANEL_HEIGHT;
 end;
 
 end.
