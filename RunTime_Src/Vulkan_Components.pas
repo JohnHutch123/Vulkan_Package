@@ -4884,9 +4884,21 @@ TvgBaseComponent = class(TComponent)
     procedure SetScreenDevice(const Value: TvgScreenRenderDevice);
     procedure SetWindowReady(const Value: Boolean);
     procedure SetNeedSurfaceRebuild(const Value: Boolean);
+    function  GetHUDEnabled: Boolean;
     procedure SetHUDEnabled(const Value: Boolean);
+    function  GetHUDText: string;
     procedure SetHUDText(const Value: string);
+    function  GetHUDPanelOpaque: Boolean;
     procedure SetHUDPanelOpaque(const Value: Boolean);
+    function  GetHUDMouseMoveThreshold: Integer;
+    procedure SetHUDMouseMoveThreshold(const Value: Integer);
+    procedure SetHUD(const Value: TvgHUDManager);
+    procedure HUDChanged(Sender: TObject; aChange: TvgHUDChange);
+    //Linker HUD* properties as earlier forms stored them, before Linker.HUD.
+    procedure ReadLegacyHUDEnabled(Reader: TReader);
+    procedure ReadLegacyHUDText(Reader: TReader);
+    procedure ReadLegacyHUDPanelOpaque(Reader: TReader);
+    procedure ReadLegacyHUDMouseMoveThreshold(Reader: TReader);
     function  GetRenderTarget: TvgRenderPassTarget;
     procedure SetStereo(const Value: Boolean);
     procedure SetStereoLayout(const Value: TvgStereoLayout);
@@ -4954,13 +4966,10 @@ TvgBaseComponent = class(TComponent)
     fMsgList             : TStringList;
     fMsgEvent            : TvgLinkerMessagesEvent;
 
-    fHUDEnabled          : Boolean;
-    fHUDText             : string;
-    fHUDPanelOpaque      : Boolean;
+    fHUD                 : TvgHUDManager;   //subcomponent: the HUD's settings
     fCursorX,
     fCursorY             : Integer;
     fLastCameraRevision  : UInt64;
-    fHUDMouseMoveThreshold : Integer;
     fLastHUDCursorX,
     fLastHUDCursorY        : Integer;
 
@@ -4975,6 +4984,7 @@ TvgBaseComponent = class(TComponent)
 
     Procedure Loaded ; Override;
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
+    procedure DefineProperties(Filer: TFiler); override;
 
     Function SetDisabled : Boolean;  override;
     Function SetEnabled  : Boolean;   override  ;
@@ -5128,6 +5138,18 @@ TvgBaseComponent = class(TComponent)
     Property MsgON           : Boolean Read fMsgON write SetMsgON;
     Property MsgList         : TStringList Read fMsgList;
 
+    //Redraws when the HUD is on - for anything outside Linker.HUD that the
+    //HUD shows, such as the tool manager's tool or view mode.
+    Procedure HUDContentChanged;
+
+    //Shortcuts to HUD.Enabled, HUD.Text, HUD.PanelOpaque and
+    //HUD.MouseMoveThreshold, kept for code written before Linker.HUD.
+    //Forms that stored them under these names still load.
+    Property HUDEnabled        : Boolean read GetHUDEnabled write SetHUDEnabled;
+    Property HUDText           : string  read GetHUDText write SetHUDText;
+    Property HUDPanelOpaque    : Boolean read GetHUDPanelOpaque write SetHUDPanelOpaque;
+    Property HUDMouseMoveThreshold : Integer read GetHUDMouseMoveThreshold write SetHUDMouseMoveThreshold;
+
   {$IFDEF TIMINGON}
     Property PrepareFrameTime : Int64 read fPrepareFrameTime;
     Property PresentFrameTime : Int64 read fPresentFrameTime;
@@ -5173,20 +5195,10 @@ TvgBaseComponent = class(TComponent)
     Property StereoDisplay  : TvgStereoDisplay read fStereoDisplay write SetStereoDisplay default sdPlain;
     Property ViewerProfile  : TvgViewerProfile read fViewerProfile write SetViewerProfile;
 
-    Property HUDEnabled        : Boolean read fHUDEnabled write SetHUDEnabled default False;
-    Property HUDText           : string  read fHUDText write SetHUDText;
-    //True (default): panel/crosshair get an opaque backing so they composite
-    //with a single blit each (see HUDMouseMoveThreshold comment - this is
-    //what keeps HUD-on redraws cheap).  False: transparent backing, letting
-    //the scene show through, at the cost of falling back to one GPU blit per
-    //opaque glyph run - can be hundreds of blits per redraw again.
-    Property HUDPanelOpaque    : Boolean read fHUDPanelOpaque write SetHUDPanelOpaque default True;
-    //Minimum cursor movement (pixels, either axis) between HUD-triggered
-    //redraws on MouseMove.  Each redraw re-rasterises and re-uploads the HUD
-    //atlas and recomposites it, so redrawing on every WM_MOUSEMOVE (which
-    //Windows can send on every pixel of motion) is wasteful.  0 disables
-    //throttling and redraws on every move, matching the old behaviour.
-    Property HUDMouseMoveThreshold : Integer read fHUDMouseMoveThreshold write fHUDMouseMoveThreshold default 2;
+    { The HUD: switched on, what it shows, how it looks.  Edit it in the
+      Object Inspector under HUD (Enabled, Items, Text, PanelOpaque,
+      MouseMoveThreshold, Precision).  Assigning copies the settings. }
+    Property HUD               : TvgHUDManager read fHUD write SetHUD;
 
     Property OnEnabled         : TvgWindowLinkEnableEvent read fOnEnabled write fOnEnabled; //allow specific setup prior to enabling
     Property RenderMessages    : TvgLinkerMessagesEvent Read fMsgEvent write fMsgEvent;
@@ -5468,6 +5480,11 @@ TvgBaseComponent = class(TComponent)
     procedure BeginInput; Virtual;
     procedure EndInput;   Virtual;
 
+    { HUDCursorWorld's work: X, Y are in the view's viewport (as for the Do*
+      mouse handlers).  The base has no scene to look into and returns
+      False. }
+    function  DoHUDCursorWorld(X, Y: Integer; out aWorld: TpvVector3D): Boolean; Virtual;
+
   public
     constructor Create(AOwner: TComponent); Override;
     destructor  Destroy; override;
@@ -5508,9 +5525,21 @@ TvgBaseComponent = class(TComponent)
     // The buttons held right now.
     property MouseButtons : TvgMouseButtons read fMouseButtons;
 
+    // --- What the linker's HUD shows (TvgLinker.HUD) ---------------------
+
+    { The world point under a window pixel (aWindowX, aWindowY - the
+      linker's cursor, either view in stereo), for the HUD's world cursor
+      line.  False when there is none.  Calls DoHUDCursorWorld with the
+      pixel in its view's coordinates; InputView is left as it was. }
+    function  HUDCursorWorld(aWindowX, aWindowY: Integer; out aWorld: TpvVector3D): Boolean;
+    // The HUD's tool line.  The base names ToolMode.
+    function  HUDToolModeText: string; Virtual;
+    // The HUD's view line.  The base has none ('').
+    function  HUDViewModeText: string; Virtual;
+
   Published
     property Linker           : TvgLinker          read GetLinker   write SetLinker;
-    property ToolMode         : TvgToolManagerMode read fToolMode   write SetToolMode  default TMM_CAMERA;
+    property ToolMode        : TvgToolManagerMode read fToolMode   write SetToolMode  default TMM_CAMERA;
     property MouseSensitivity : Single             read fMouseSensitivity write fMouseSensitivity;
     // See IsDragging.  0 makes any move with a button held a drag.
     property DragThreshold    : Integer            read fDragThreshold write fDragThreshold default 4;
@@ -23739,10 +23768,13 @@ begin
   fFrameCount      := MaxFramesInFlight;
 
   fMsgList             := TStringList.Create;
-  fHUDEnabled          := False;
-  fHUDPanelOpaque      := True;
+
+  fHUD                 := TvgHUDManager.Create(Self);   //subcomponent
+  fHUD.Name            := 'HUD';
+  fHUD.SetSubComponent(True);
+  fHUD.OnChange        := HUDChanged;
+
   fLastCameraRevision  := 0;
-  fHUDMouseMoveThreshold := 2;
   fLastHUDCursorX      := -MaxInt;
   fLastHUDCursorY      := -MaxInt;
 
@@ -23776,6 +23808,12 @@ Begin
       fSurface.SetSubComponent(False);
       RemoveFreeNotification(fSurface);
       FreeAndNil(fSurface);
+    End;
+
+    If assigned(fHUD) then
+    Begin
+      fHUD.OnChange := nil;
+      FreeAndNil(fHUD);
     End;
 
     If assigned(fWindowIntf) then
@@ -23957,13 +23995,13 @@ Begin
   // otherwise triggers a full acquire/prepare/submit/present cycle (plus a
   // full HUD atlas rebuild) on every WM_MOUSEMOVE message, which Windows can
   // send on every pixel of motion.
-  if (fHUDEnabled and InClient) or
+  if (HUDEnabled and InClient) or
      (Assigned(fToolManager) and (fToolManager.MouseButtons <> [])) then
   Begin
     //Int64: the start value -MaxInt ("no position yet") overflows an
     //Integer subtraction with overflow checking on
-    if (Abs(Int64(X) - fLastHUDCursorX) >= fHUDMouseMoveThreshold) or
-       (Abs(Int64(Y) - fLastHUDCursorY) >= fHUDMouseMoveThreshold) then
+    if (Abs(Int64(X) - fLastHUDCursorX) >= HUDMouseMoveThreshold) or
+       (Abs(Int64(Y) - fLastHUDCursorY) >= HUDMouseMoveThreshold) then
     Begin
       fLastHUDCursorX := X;
       fLastHUDCursorY := Y;
@@ -24023,7 +24061,7 @@ begin
     fToolManager.HandleMouseWheel(Shift, WheelDelta);
 
   //Not again if the wheel's edits (a tool's overlay) already drew it.
-  if fHUDEnabled and (fRepaintSerial = Serial) then
+  if HUDEnabled and (fRepaintSerial = Serial) then
     TriggerDraw;
 end;
 
@@ -24069,6 +24107,9 @@ begin
 
                   If (aComponent is TvgBaseToolManager) and (TvgBaseToolManager(aComponent) = fToolManager) then
                     SetToolManager(nil);
+
+                  If aComponent = fHUD then
+                    fHUD := nil;
 
                 end;
   End;
@@ -24920,34 +24961,112 @@ begin
   End;
 end;
 
+function TvgLinker.GetHUDEnabled: Boolean;
+begin
+  Result := Assigned(fHUD) and fHUD.Enabled;
+end;
+
 procedure TvgLinker.SetHUDEnabled(const Value: Boolean);
 begin
-  if fHUDEnabled = Value then
-    Exit;
-  fHUDEnabled := Value;
-  //A headset's HUD is part of the eye images: without it they are drawn again.
-  if fHeadsetActive then
-    FlagALLFrameRebuild;
-  if fState = vgcsActive then
-    TriggerDraw;
+  If Assigned(fHUD) then
+    fHUD.Enabled := Value;
+end;
+
+function TvgLinker.GetHUDText: string;
+begin
+  If Assigned(fHUD) then
+    Result := fHUD.Text
+  else
+    Result := '';
 end;
 
 procedure TvgLinker.SetHUDText(const Value: string);
 begin
-  if fHUDText = Value then
-    Exit;
-  fHUDText := Value;
-  if fHUDEnabled and (fState = vgcsActive) then
-    TriggerDraw;
+  If Assigned(fHUD) then
+    fHUD.Text := Value;
+end;
+
+function TvgLinker.GetHUDPanelOpaque: Boolean;
+begin
+  Result := not Assigned(fHUD) or fHUD.PanelOpaque;
 end;
 
 procedure TvgLinker.SetHUDPanelOpaque(const Value: Boolean);
 begin
-  if fHUDPanelOpaque = Value then
-    Exit;
-  fHUDPanelOpaque := Value;
-  if fHUDEnabled and (fState = vgcsActive) then
+  If Assigned(fHUD) then
+    fHUD.PanelOpaque := Value;
+end;
+
+function TvgLinker.GetHUDMouseMoveThreshold: Integer;
+begin
+  If Assigned(fHUD) then
+    Result := fHUD.MouseMoveThreshold
+  else
+    Result := 2;
+end;
+
+procedure TvgLinker.SetHUDMouseMoveThreshold(const Value: Integer);
+begin
+  If Assigned(fHUD) then
+    fHUD.MouseMoveThreshold := Value;
+end;
+
+procedure TvgLinker.SetHUD(const Value: TvgHUDManager);
+begin
+  If Assigned(fHUD) and Assigned(Value) and (Value <> fHUD) then
+    fHUD.Assign(Value);
+end;
+
+procedure TvgLinker.HUDChanged(Sender: TObject; aChange: TvgHUDChange);
+begin
+  Case aChange of
+    hcEnabled : Begin
+                  //A headset's HUD is part of the eye images: without it they
+                  //are drawn again.
+                  if fHeadsetActive then
+                    FlagALLFrameRebuild;
+                  if fState = vgcsActive then
+                    TriggerDraw;
+                End;
+  else
+    HUDContentChanged;
+  End;
+end;
+
+procedure TvgLinker.HUDContentChanged;
+begin
+  if HUDEnabled and (fState = vgcsActive) then
     TriggerDraw;
+end;
+
+procedure TvgLinker.DefineProperties(Filer: TFiler);
+begin
+  inherited DefineProperties(Filer);
+  //Read only: Linker.HUD stores them now.
+  Filer.DefineProperty('HUDEnabled',            ReadLegacyHUDEnabled,            nil, False);
+  Filer.DefineProperty('HUDText',               ReadLegacyHUDText,               nil, False);
+  Filer.DefineProperty('HUDPanelOpaque',        ReadLegacyHUDPanelOpaque,        nil, False);
+  Filer.DefineProperty('HUDMouseMoveThreshold', ReadLegacyHUDMouseMoveThreshold, nil, False);
+end;
+
+procedure TvgLinker.ReadLegacyHUDEnabled(Reader: TReader);
+begin
+  HUDEnabled := Reader.ReadBoolean;
+end;
+
+procedure TvgLinker.ReadLegacyHUDText(Reader: TReader);
+begin
+  HUDText := Reader.ReadString;
+end;
+
+procedure TvgLinker.ReadLegacyHUDPanelOpaque(Reader: TReader);
+begin
+  HUDPanelOpaque := Reader.ReadBoolean;
+end;
+
+procedure TvgLinker.ReadLegacyHUDMouseMoveThreshold(Reader: TReader);
+begin
+  HUDMouseMoveThreshold := Reader.ReadInteger;
 end;
 
 procedure TvgLinker.MarkSceneDirtyIfCameraChanged;
@@ -24974,11 +25093,24 @@ var
 begin
   vgClearHUDInfo(aInfo);
 
+  If Assigned(fHUD) then
+    fHUD.FillInfo(aInfo);
   aInfo.CursorX      := fCursorX;
   aInfo.CursorY      := fCursorY;
-  aInfo.ExtraText    := fHUDText;
   aInfo.SceneReused  := aSceneReused;
-  aInfo.PanelOpaque  := fHUDPanelOpaque;
+
+  //The live readouts come from the tool manager, and only when shown: the
+  //world cursor costs a ray cast.
+  If Assigned(fToolManager) then
+  Begin
+    aInfo.HasToolManager := True;
+    If hiWorldCursor in aInfo.Items then
+      aInfo.HasWorldCursor := fToolManager.HUDCursorWorld(fCursorX, fCursorY, aInfo.WorldCursor);
+    If hiToolMode in aInfo.Items then
+      aInfo.ToolModeText := fToolManager.HUDToolModeText;
+    If hiViewMode in aInfo.Items then
+      aInfo.ViewModeText := fToolManager.HUDViewModeText;
+  End;
 
   if Assigned(fRenderer) then
   begin
@@ -33843,6 +33975,45 @@ begin
   fToolMode     := Value;
   fIsDragging   := False;
   fMouseButtons := [];
+  If Assigned(fLinker) then
+    fLinker.HUDContentChanged;
+end;
+
+function TvgBaseToolManager.HUDCursorWorld(aWindowX, aWindowY: Integer; out aWorld: TpvVector3D): Boolean;
+  Var X, Y, Saved : Integer;
+begin
+  aWorld := TpvVector3D.Create(0, 0, 0);
+  X      := aWindowX;
+  Y      := aWindowY;
+  Saved  := fInputView;
+  try
+    EnterView(X, Y, True);
+    Result := DoHUDCursorWorld(X, Y, aWorld);
+  finally
+    fInputView := Saved;
+  end;
+end;
+
+function TvgBaseToolManager.DoHUDCursorWorld(X, Y: Integer; out aWorld: TpvVector3D): Boolean;
+begin
+  aWorld := TpvVector3D.Create(0, 0, 0);
+  Result := False;
+end;
+
+function TvgBaseToolManager.HUDToolModeText: string;
+begin
+  Case fToolMode of
+    TMM_NONE        : Result := 'None';
+    TMM_CAMERA      : Result := 'Camera';
+    TMM_OBJECT_EDIT : Result := 'Object edit';
+  else
+    Result := '';
+  End;
+end;
+
+function TvgBaseToolManager.HUDViewModeText: string;
+begin
+  Result := '';
 end;
 
 
