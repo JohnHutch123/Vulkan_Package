@@ -23692,6 +23692,10 @@ begin
     If (csLoading in ComponentState) then exit;
 
     CustomAssert(Assigned(fScreenDevice),'Screen Device not assigned.',Self);
+    //Release builds carry on past the assert: with no device there is
+    //nothing to connect, and going on read fScreenDevice.PhysicalDevice
+    //through nil (a linker loaded from a DFM without a ScreenDevice).
+    If not Assigned(fScreenDevice) then exit;
 
     CustomAssert(Assigned(fSurface),'Internal Surface not created.',Self);
     If not fSurface.Active then
