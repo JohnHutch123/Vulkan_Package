@@ -208,6 +208,11 @@ type
 
   TTransferState = (tsIdle, tsTransferring, tsCompleted);
 
+  TvgDirtyRange = record
+    All: Boolean;
+    First, Limit: Integer;
+  end;
+
   TvgVulkanDataStore = class(TvgBaseObjectStore)
   private
     FCriticalSection    : TCriticalSection;
@@ -243,13 +248,10 @@ type
     FNumFrames         : Integer;
     FDataDirty         : TArray<Boolean>;
 
-    //Per frame.  When only vertices were written since that frame's last
-    //upload (SetVertexRangeDirty), [FVertexDirtyLo, FVertexDirtyHi) is the
-    //vertex range to send.  FVertexDirtyAll means send everything: any other
-    //change, new buffers, or a cut-short upload.
-    FVertexDirtyAll    : TArray<Boolean>;
-    FVertexDirtyLo     : TArray<Integer>;
-    FVertexDirtyHi     : TArray<Integer>;
+    // Each actual frame (and therefore each window) owns a separate slot.
+    FFrameOwners: TList<TvgFrame>;
+    FDirtyRanges: array[TvgStoreBuffer] of TArray<TvgDirtyRange>;
+    FUploadReceipts: TArray<IvgSubmissionReceipt>;
 
     //Staging buffers kept from one upload to the next, one per frame and
     //array.  A frame's buffers are reused only when that frame is recorded
@@ -258,6 +260,7 @@ type
     FInstanceStaging   : TArray<TpvVulkanBuffer>;
     FIndexStaging      : TArray<TpvVulkanBuffer>;
     FBuffersCreated    : Boolean;
+    FBufferSlotsReady  : Integer;
     FTransferState     : TTransferState;
     FValidateWrites    : Boolean;
 
@@ -267,8 +270,6 @@ type
     //Diagnostic only; maintained inside FCriticalSection with the draw loop.
     FLastCulledCount   : Integer;
     FLastLodSkippedCount : Integer;   //the same, for level-of-detail bands
-
-    StageBufferList    : TList<TpvVulkanBuffer>;
 
     //Elements of each array that no live object owns: the old range left
     //behind when an object is relocated to grow, and ranges freed by a delete,
@@ -312,10 +313,12 @@ type
     procedure SetObjectVertexRunLocked(ObjectIndex, AFirst, ACount: Integer;
       ADataType: TvgVertexDataType; const AData);
 
+    function StorageFrameCount: Integer;
+    procedure SetBufferRangeDirty(ABuffer: TvgStoreBuffer; AFirst, ACount: Integer);
+    procedure ValidateIndexValue(AValue: Cardinal);
     procedure SizeFrameArrays;
     procedure SetVertexRangeDirty(AFirst, ACount: Integer);
     procedure NeedFullUpload;
-    procedure FrameUploaded(aFrameIndex: Integer; aTruncated: Boolean);
     procedure FreeStagingBuffers;
     procedure SetInstanceAttributeData(AIndex: Integer; ADataType: TInstanceDataType; const AData);
 
@@ -414,7 +417,6 @@ type
     procedure AutoCompact;
 
   protected
-
     // Vulkan resources
     FVulkanDevice      : TpvVulkanDevice;
 
@@ -427,6 +429,15 @@ type
     FVertexBuffers     : TArray<TVulkanBufferInfo>;    // Per frame
     FInstanceBuffers   : TArray<TVulkanBufferInfo>;    // Per frame
     FIndexBuffers      : TArray<TVulkanBufferInfo>;    // Per frame
+
+    procedure Notification(AComponent: TComponent; Operation: TOperation); override;
+    function FrameSlot(aFrame: TvgFrame): Integer;
+    procedure FrameUploaded(aFrameIndex: Integer; aTruncated: Boolean);
+    procedure UploadRecorded(aSlot: Integer; aTruncated: Boolean;
+                             const aReceipt: IvgSubmissionReceipt);
+    procedure GetUploadRange(ABuffer: TvgStoreBuffer; aSlot: Integer;
+                             out aFirst, aCount: Integer);
+
 
     Procedure SetEnabled; Override;
     Procedure SetDisabled; Override;
@@ -737,6 +748,8 @@ type
     Procedure DeleteVulkanDataBuffers; Override;
 
     Procedure UploadAllData(aPool: TvgCommandBufferPool; aFrameIndex: Integer); Override;
+    procedure UploadFrameData(aCmd: TvgCommandBuffer; aPool: TvgCommandBufferPool;
+                             aFrame: TvgFrame); override;
     Procedure UploadAllDataUsingCommand(aCmd: TvgCommandBuffer; aFrameIndex: Integer; IncBarrier: Boolean = True); Override;
 
     Procedure UploadResourceDataToVulkan(aPool: TvgCommandBufferPool; aFrameIndex, aSubPassIndex: Integer); Override;
@@ -960,7 +973,7 @@ begin
   
   FCriticalSection := TCriticalSection.Create;
   FDataObjects     := TList<TvgVulkanObjectRecord>.Create;
-  StageBufferList  := TList<TpvVulkanBuffer>.Create;
+  FFrameOwners     := TList<TvgFrame>.Create;
   
   FVertexTypes    := [];
   FInstanceTypes  := [];
@@ -995,27 +1008,12 @@ begin
 end;
 
 destructor TvgVulkanDataStore.Destroy;
-var
-  I: Integer;
-  SB: TpvVulkanBuffer;
 begin
   DeleteVulkanDataBuffers;
   FreeStagingBuffers;
-
-  if Assigned(StageBufferList) then
-  begin
-    for I := 0 to StageBufferList.Count - 1 do
-    begin
-      SB := StageBufferList[I];
-      if Assigned(SB) then
-        SB.Free;
-    end;
-    StageBufferList.Free;
-  end;
-  
+  FFrameOwners.Free;
   FDataObjects.Free;
   FCriticalSection.Free;
-  
   inherited;
 end;
 
@@ -1065,31 +1063,10 @@ begin
 end;
 
 procedure TvgVulkanDataStore.SetDisabled;
-var
-  I: Integer;
-  SB: TpvVulkanBuffer;
 begin
-  // Always delete device-local buffers if they were created.
-  // DeleteVulkanDataBuffers itself guards on FBuffersCreated and clears it.
-  if FBuffersCreated then
-    DeleteVulkanDataBuffers;
-
-  // Free all staging buffers owned by this store.
-  if Assigned(StageBufferList) and (StageBufferList.Count > 0) then
-  begin
-    for I := 0 to StageBufferList.Count - 1 do
-    begin
-      SB := StageBufferList[I];
-      if Assigned(SB) then
-        SB.Free;
-    end;
-    StageBufferList.Clear;
-  end;
-
-  // Drop the device reference; CPU-side arrays are kept so a reconnect
-  // can re-upload them.
+  if FBuffersCreated then DeleteVulkanDataBuffers;
+  // CPU arrays survive a reconnect; the device and its staging buffers do not.
   FVulkanDevice := nil;
-
   inherited;
 end;
 
@@ -1579,10 +1556,20 @@ begin
   end;
 end;
 
+procedure TvgVulkanDataStore.ValidateIndexValue(AValue: Cardinal);
+begin
+  if FIndexType = itNONE then
+    raise EVulkanDataStoreException.Create('The store has no index buffer');
+  if (FIndexType = itUInt16) and (AValue > $FFFF) then
+    raise EVulkanDataStoreException.CreateFmt(
+      'Index %d does not fit a 16-bit index buffer', [AValue]);
+end;
+
 procedure TvgVulkanDataStore.WriteIndexValue(AGlobalIndex: Integer; AValue: Cardinal);
 var
   Offset : Integer;
 begin
+  ValidateIndexValue(AValue);
   Offset := AGlobalIndex * Integer(GetIndexElementSize(FIndexType));
   case FIndexType of
     itUInt16: PWord(@FIndexData[Offset])^     := Word(AValue);
@@ -2074,10 +2061,17 @@ var
   Start, Count : Integer;
   Size, Want   : Integer;
   Bytes        : TBytes;
+  Payloads     : array[TvgStoreBuffer] of TBytes;
+  Counts       : array[TvgStoreBuffer] of Integer;
+  Required     : Integer;
 begin
   FCriticalSection.Enter;
   try
     Obj := CheckLiveObject(ObjectIndex);
+    FillChar(Counts, SizeOf(Counts), 0);
+    Payloads[sbVertex] := AData.Vertices;
+    Payloads[sbInstance] := AData.Instances;
+    Payloads[sbIndex] := AData.Indices;
     for B := Low(TvgStoreBuffer) to High(TvgStoreBuffer) do
     begin
       case B of
@@ -2096,8 +2090,29 @@ begin
       end;
       if (Length(Bytes) mod Size) <> 0 then
         raise EVulkanDataStoreException.Create('SetObjectData: data does not match this store''s layout');
-      Want := Length(Bytes) div Size;
+      Counts[B] := Length(Bytes) div Size;
+      if (B = sbInstance) and (Counts[B] > 0) and not Obj.HasInstances then
+        raise EVulkanDataStoreException.Create('Object has no instance support');
+    end;
 
+    // Allocations may fail; perform them before any logical edit is committed.
+    for B := Low(TvgStoreBuffer) to High(TvgStoreBuffer) do
+    begin
+      GetObjectRange(Obj, B, Start, Count);
+      Want := Counts[B];
+      if Want <= Count then Continue;
+      Required := BufferUsed(B) + Want - Count;
+      if (Start >= 0) and (Start + Count <> BufferUsed(B)) then
+        Inc(Required, Count);
+      EnsureBufferCapacity(B, Required);
+    end;
+
+    for B := Low(TvgStoreBuffer) to High(TvgStoreBuffer) do
+    begin
+      Bytes := Payloads[B];
+      Size := BufferElementSize(B);
+      if Size <= 0 then Continue;
+      Want := Counts[B];
       GetObjectRange(Obj, B, Start, Count);
       if Want > Count then
         GrowObjectRange(Obj, B, Want - Count)
@@ -2230,8 +2245,8 @@ begin
     Exit;
 
   NewCapacity := GrownCapacity(FVertexCapacity, ARequiredCount);
+  SetLength(FVertexData, NewCapacity * Integer(FVertexStride));
   FVertexCapacity := NewCapacity;
-  SetLength(FVertexData, FVertexCapacity * Integer(FVertexStride));
 end;
 
 procedure TvgVulkanDataStore.EnsureInstanceCapacity(ARequiredCount: Integer);
@@ -2242,8 +2257,8 @@ begin
     Exit;
     
   NewCapacity := GrownCapacity(FInstanceCapacity, ARequiredCount);
+  SetLength(FInstanceData, NewCapacity * Integer(FInstanceStride));
   FInstanceCapacity := NewCapacity;
-  SetLength(FInstanceData, FInstanceCapacity * Integer(FInstanceStride));
 end;
 
 procedure TvgVulkanDataStore.EnsureIndexCapacity(ARequiredCount: Integer);
@@ -2255,9 +2270,9 @@ begin
     Exit;
     
   NewCapacity := GrownCapacity(FIndexCapacity, ARequiredCount);
-  FIndexCapacity := NewCapacity;
   ElementSize := GetIndexElementSize(FIndexType);
-  SetLength(FIndexData, FIndexCapacity * ElementSize);
+  SetLength(FIndexData, NewCapacity * ElementSize);
+  FIndexCapacity := NewCapacity;
 end;
 
 function TvgVulkanDataStore.GetIndexElementSize(AType: TIndexType): Cardinal;
@@ -2464,6 +2479,7 @@ begin
   FCriticalSection.Enter;
   try
     Obj := CheckLiveObject(ObjectIndex);
+    ValidateIndexValue(IndexValue);
 
     GrowObjectRange(Obj, sbIndex, 1);
     FDataObjects[ObjectIndex] := Obj;
@@ -2481,10 +2497,28 @@ begin
 end;
 
 procedure TvgVulkanDataStore.AddObjectTriangle(ObjectIndex: Integer; I1, I2, I3: Cardinal);
+var
+  Obj: TvgVulkanObjectRecord;
+  First: Integer;
 begin
-  AddObjectIndex(ObjectIndex, I1);
-  AddObjectIndex(ObjectIndex, I2);
-  AddObjectIndex(ObjectIndex, I3);
+  FCriticalSection.Enter;
+  try
+    Obj := CheckLiveObject(ObjectIndex);
+    ValidateIndexValue(I1);
+    ValidateIndexValue(I2);
+    ValidateIndexValue(I3);
+    GrowObjectRange(Obj, sbIndex, 3);
+    First := Obj.IndexStart + Obj.IndexCount - 3;
+    WriteIndexValue(First, I1);
+    WriteIndexValue(First + 1, I2);
+    WriteIndexValue(First + 2, I3);
+    FDataObjects[ObjectIndex] := Obj;
+    SetDataDirty;
+    AutoCompact;
+  finally
+    FCriticalSection.Leave;
+  end;
+  EnsureGPUCapacity;
 end;
 
 procedure TvgVulkanDataStore.SetVertexAttributeData(AIndex: Integer; ADataType: TvgVertexDataType; const AData);
@@ -2817,7 +2851,7 @@ begin
     Data[0]     := ID1;
     Data[1]     := ID2;
     SetInstanceAttributeData(GlobalIndex, idtObjID, Data);
-    SetDataDirty;
+    SetBufferRangeDirty(sbInstance, GlobalIndex, 1);
   finally
     FCriticalSection.Leave;
   end;
@@ -2833,7 +2867,7 @@ begin
     GlobalIndex := InstanceGlobalIndex(ObjectIndex, LocalIndex);
     Data[0] := R; Data[1] := G; Data[2] := B; Data[3] := A;
     SetInstanceAttributeData(GlobalIndex, idtColor, Data);
-    SetDataDirty;
+    SetBufferRangeDirty(sbInstance, GlobalIndex, 1);
   finally
     FCriticalSection.Leave;
   end;
@@ -2849,7 +2883,7 @@ begin
     GlobalIndex := InstanceGlobalIndex(ObjectIndex, LocalIndex);
     Data[0] := X; Data[1] := Y; Data[2] := Z;
     SetInstanceAttributeData(GlobalIndex, idtNormal, Data);
-    SetDataDirty;
+    SetBufferRangeDirty(sbInstance, GlobalIndex, 1);
   finally
     FCriticalSection.Leave;
   end;
@@ -2865,7 +2899,7 @@ begin
     GlobalIndex := InstanceGlobalIndex(ObjectIndex, LocalIndex);
     Data[0] := X; Data[1] := Y; Data[2] := Z;
     SetInstanceAttributeData(GlobalIndex, idtTangent, Data);
-    SetDataDirty;
+    SetBufferRangeDirty(sbInstance, GlobalIndex, 1);
   finally
     FCriticalSection.Leave;
   end;
@@ -2881,7 +2915,7 @@ begin
     GlobalIndex := InstanceGlobalIndex(ObjectIndex, LocalIndex);
     Data[0] := X; Data[1] := Y; Data[2] := Z;
     SetInstanceAttributeData(GlobalIndex, idtVector, Data);
-    SetDataDirty;
+    SetBufferRangeDirty(sbInstance, GlobalIndex, 1);
   finally
     FCriticalSection.Leave;
   end;
@@ -2905,7 +2939,7 @@ begin
     Obj.BoundsDirty := True;
     FDataObjects[ObjectIndex] := Obj;
 
-    SetDataDirty;
+    SetBufferRangeDirty(sbInstance, GlobalIndex, 1);
   finally
     FCriticalSection.Leave;
   end;
@@ -2919,7 +2953,7 @@ begin
   try
     GlobalIndex := InstanceGlobalIndex(ObjectIndex, LocalIndex);
     SetInstanceAttributeData(GlobalIndex, idtIndex, I);
-    SetDataDirty;
+    SetBufferRangeDirty(sbInstance, GlobalIndex, 1);
   finally
     FCriticalSection.Leave;
   end;
@@ -2941,14 +2975,13 @@ begin
         'Indices %d..%d are out of range for object %d (it has %d)',
         [AFirst, AFirst + Length(AData) - 1, ObjectIndex, Obj.IndexCount]);
 
+    // Validate the whole batch before the first write.
+    for I := 0 to High(AData) do ValidateIndexValue(AData[I]);
     Offset := (Obj.IndexStart + AFirst) * Integer(GetIndexElementSize(FIndexType));
     case FIndexType of
       itUInt16:
         for I := 0 to High(AData) do
         begin
-          if AData[I] > $FFFF then
-            raise EVulkanDataStoreException.CreateFmt(
-              'Index %d does not fit a 16-bit index buffer', [AData[I]]);
           PWord(@FIndexData[Offset + I * 2])^ := Word(AData[I]);
         end;
       itUInt32:
@@ -2957,7 +2990,7 @@ begin
       raise EVulkanDataStoreException.Create('The store has no index buffer');
     end;
 
-    SetDataDirty;
+    SetBufferRangeDirty(sbIndex, Obj.IndexStart + AFirst, Length(AData));
   finally
     FCriticalSection.Leave;
   end;
@@ -3032,6 +3065,7 @@ begin
     if (LocalIndex < 0) or (LocalIndex >= Obj.IndexCount) then
       raise EVulkanDataStoreException.CreateFmt('Invalid local index: %d', [LocalIndex]);
       
+    ValidateIndexValue(AValue);
     GlobalIndex := Obj.IndexStart + LocalIndex;
     ElementSize := GetIndexElementSize(FIndexType);
     Offset := GlobalIndex * ElementSize;
@@ -3041,20 +3075,17 @@ begin
       itUInt32: PCardinal(@FIndexData[Offset])^ := AValue;
     end;
     
-    SetDataDirty;
+    SetBufferRangeDirty(sbIndex, GlobalIndex, 1);
   finally
     FCriticalSection.Leave;
   end;
 end;
 
 procedure TvgVulkanDataStore.SetObjectTriangle(ObjectIndex, TriangleIndex: Integer; I1, I2, I3: Cardinal);
-var
-  BaseIndex: Integer;
 begin
-  BaseIndex := TriangleIndex * 3;
-  SetObjectIndex(ObjectIndex, BaseIndex, I1);
-  SetObjectIndex(ObjectIndex, BaseIndex + 1, I2);
-  SetObjectIndex(ObjectIndex, BaseIndex + 2, I3);
+  if (TriangleIndex < 0) or (TriangleIndex > (MaxInt div 3)) then
+    raise EVulkanDataStoreException.Create('Invalid triangle index');
+  SetObjectIndices(ObjectIndex, TriangleIndex * 3, [I1, I2, I3]);
 end;
 
 { Frustum culling bounds }
@@ -3612,32 +3643,109 @@ begin
   NeedFullUpload;
 end;
 
+function TvgVulkanDataStore.StorageFrameCount: Integer;
+begin
+  Result := Max(FNumFrames, FFrameOwners.Count);
+end;
+
 procedure TvgVulkanDataStore.SizeFrameArrays;
 var
-  I, Old: Integer;
+  I, Old, Count: Integer;
+  B: TvgStoreBuffer;
 begin
-  Old := Length(FVertexDirtyAll);
-  SetLength(FDataDirty,     FNumFrames);
-  SetLength(FVertexDirtyAll, FNumFrames);
-  SetLength(FVertexDirtyLo,  FNumFrames);
-  SetLength(FVertexDirtyHi,  FNumFrames);
-  //A new slot has never had an upload, so its first one sends everything.
-  for I := Old to FNumFrames - 1 do
-    FVertexDirtyAll[I] := True;
+  Old := Length(FDataDirty);
+  while FFrameOwners.Count < FNumFrames do FFrameOwners.Add(nil);
+  Count := StorageFrameCount;
+  SetLength(FDataDirty, Count);
+  SetLength(FUploadReceipts, Count);
+  for B := Low(TvgStoreBuffer) to High(TvgStoreBuffer) do
+  begin
+    SetLength(FDirtyRanges[B], Count);
+    for I := Old to Count - 1 do FDirtyRanges[B][I].All := True;
+  end;
+  for I := Old to Count - 1 do FDataDirty[I] := True;
+end;
+
+function TvgVulkanDataStore.FrameSlot(aFrame: TvgFrame): Integer;
+var
+  I: Integer;
+begin
+  if not Assigned(aFrame) then
+    raise EArgumentNilException.Create('aFrame');
+  FCriticalSection.Enter;
+  try
+    Result := FFrameOwners.IndexOf(aFrame);
+    if Result >= 0 then Exit;
+    Result := aFrame.FrameIndex;
+    if (Result < 0) or (Result >= FFrameOwners.Count) or
+       Assigned(FFrameOwners[Result]) then
+    begin
+      Result := -1;
+      for I := 0 to FFrameOwners.Count - 1 do
+        if not Assigned(FFrameOwners[I]) then
+        begin
+          Result := I;
+          Break;
+        end;
+    end;
+    if Result < 0 then Result := FFrameOwners.Add(aFrame)
+    else FFrameOwners[Result] := aFrame;
+    aFrame.FreeNotification(Self);
+    SizeFrameArrays;
+    FDataDirty[Result] := True;
+    for var B := Low(TvgStoreBuffer) to High(TvgStoreBuffer) do
+      FDirtyRanges[B][Result].All := True;
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+procedure TvgVulkanDataStore.Notification(AComponent: TComponent; Operation: TOperation);
+var
+  Slot: Integer;
+begin
+  inherited;
+  if (Operation <> opRemove) or not Assigned(FFrameOwners) or
+     not (AComponent is TvgFrame) then Exit;
+  FCriticalSection.Enter;
+  try
+    Slot := FFrameOwners.IndexOf(TvgFrame(AComponent));
+    if Slot < 0 then Exit;
+    FBufferSlotsReady := -1;
+    // TvgFrame.Destroy deactivates its command buffer and waits for its fence
+    // before component notifications. Other windows own different buffers.
+    if Slot < Length(FVertexBuffers) then DestroyVulkanBuffer(FVertexBuffers[Slot]);
+    if Slot < Length(FInstanceBuffers) then DestroyVulkanBuffer(FInstanceBuffers[Slot]);
+    if Slot < Length(FIndexBuffers) then DestroyVulkanBuffer(FIndexBuffers[Slot]);
+    if Slot < Length(FVertexStaging) then FreeAndNil(FVertexStaging[Slot]);
+    if Slot < Length(FInstanceStaging) then FreeAndNil(FInstanceStaging[Slot]);
+    if Slot < Length(FIndexStaging) then FreeAndNil(FIndexStaging[Slot]);
+    FUploadReceipts[Slot] := nil;
+    FFrameOwners[Slot] := nil;
+  finally
+    FCriticalSection.Leave;
+  end;
 end;
 
 procedure TvgVulkanDataStore.NeedFullUpload;
 var
   I: Integer;
+  B: TvgStoreBuffer;
 begin
   for I := 0 to High(FDataDirty) do
   begin
-    FDataDirty[I]     := True;
-    FVertexDirtyAll[I] := True;
+    FDataDirty[I] := True;
+    for B := Low(TvgStoreBuffer) to High(TvgStoreBuffer) do
+      FDirtyRanges[B][I].All := True;
   end;
 end;
 
 procedure TvgVulkanDataStore.SetVertexRangeDirty(AFirst, ACount: Integer);
+begin
+  SetBufferRangeDirty(sbVertex, AFirst, ACount);
+end;
+
+procedure TvgVulkanDataStore.SetBufferRangeDirty(ABuffer: TvgStoreBuffer; AFirst, ACount: Integer);
 var
   I: Integer;
 begin
@@ -3645,29 +3753,56 @@ begin
   Inc(FChangeStamp);
   for I := 0 to High(FDataDirty) do
   begin
-    if not FVertexDirtyAll[I] then
+    if not FDirtyRanges[ABuffer][I].All then
     begin
-      if not FDataDirty[I] then
+      if FDirtyRanges[ABuffer][I].Limit <= FDirtyRanges[ABuffer][I].First then
       begin
-        FVertexDirtyLo[I] := AFirst;
-        FVertexDirtyHi[I] := AFirst + ACount;
+        FDirtyRanges[ABuffer][I].First := AFirst;
+        FDirtyRanges[ABuffer][I].Limit := AFirst + ACount;
       end
       else
       begin
-        FVertexDirtyLo[I] := Min(FVertexDirtyLo[I], AFirst);
-        FVertexDirtyHi[I] := Max(FVertexDirtyHi[I], AFirst + ACount);
+        FDirtyRanges[ABuffer][I].First := Min(FDirtyRanges[ABuffer][I].First, AFirst);
+        FDirtyRanges[ABuffer][I].Limit := Max(FDirtyRanges[ABuffer][I].Limit, AFirst + ACount);
       end;
     end;
     FDataDirty[I] := True;
   end;
 end;
 
-procedure TvgVulkanDataStore.FrameUploaded(aFrameIndex: Integer; aTruncated: Boolean);
+procedure TvgVulkanDataStore.GetUploadRange(ABuffer: TvgStoreBuffer; aSlot: Integer;
+  out aFirst, aCount: Integer);
 begin
-  //Cut short by buffers an edit outgrew: stay dirty, and send everything
-  //once EnsureGPUCapacity has replaced them.
-  FDataDirty[aFrameIndex]     := aTruncated;
-  FVertexDirtyAll[aFrameIndex] := aTruncated;
+  if FDirtyRanges[ABuffer][aSlot].All then
+  begin
+    aFirst := 0;
+    aCount := BufferUsed(ABuffer);
+  end
+  else
+  begin
+    aFirst := Max(0, FDirtyRanges[ABuffer][aSlot].First);
+    aCount := Max(0, Min(BufferUsed(ABuffer), FDirtyRanges[ABuffer][aSlot].Limit) - aFirst);
+  end;
+end;
+
+procedure TvgVulkanDataStore.FrameUploaded(aFrameIndex: Integer; aTruncated: Boolean);
+var
+  B: TvgStoreBuffer;
+begin
+  FDataDirty[aFrameIndex] := aTruncated;
+  for B := Low(TvgStoreBuffer) to High(TvgStoreBuffer) do
+  begin
+    FDirtyRanges[B][aFrameIndex].All := aTruncated;
+    FDirtyRanges[B][aFrameIndex].First := 0;
+    FDirtyRanges[B][aFrameIndex].Limit := 0;
+  end;
+end;
+
+procedure TvgVulkanDataStore.UploadRecorded(aSlot: Integer; aTruncated: Boolean;
+  const aReceipt: IvgSubmissionReceipt);
+begin
+  FrameUploaded(aSlot, aTruncated);
+  FUploadReceipts[aSlot] := aReceipt;
 end;
 
 procedure TvgVulkanDataStore.FreeStagingBuffers;
@@ -3687,10 +3822,16 @@ end;
 
 function TvgVulkanDataStore.GetDataDirty(aFrameIndex: Integer): Boolean;
 begin
-  if (aFrameIndex >= 0) and (aFrameIndex < Length(FDataDirty)) then
-    Result := FDataDirty[aFrameIndex]
-  else
-    Result := False;
+  FCriticalSection.Enter;
+  try
+    Result := (aFrameIndex >= 0) and (aFrameIndex < Length(FDataDirty));
+    if Result then
+      Result := FDataDirty[aFrameIndex] or
+        (Assigned(FUploadReceipts[aFrameIndex]) and
+         not FUploadReceipts[aFrameIndex].WasSubmitted);
+  finally
+    FCriticalSection.Leave;
+  end;
 end;
 
 { Vulkan Buffer Management }
@@ -3751,18 +3892,6 @@ var
   end;
 
 begin
-  // Load_End / the first upload task can run while the store is still empty
-  // (a compute-driven store is added to the scene before AllocateVertices).  The
-  // old latch set FBuffersCreated True with Length(FVertexBuffers)=0, so the
-  // later real allocation was a silent no-op and VulkanDraw bound nothing.
-  if fBuffersCreated then
-  begin
-    if (FVertexStride > 0) and (FVertexCount > 0) and (Length(FVertexBuffers) = 0) then
-      fBuffersCreated := False
-    else
-      Exit;
-  end;
-
   If not assigned(FVulkanDevice) then
     FVulkanDevice := fBaseScene.GetVulkanDevice;
 
@@ -3773,65 +3902,80 @@ begin
            FExtraBufferUsage;
   MemProps := TVkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   
-  // Create vertex buffers
-  if FVertexStride > 0 then
-  begin
-    Size := TVkDeviceSize(GPUElementCount(FVertexCount, FVertexCapacity)) * FVertexStride;
-    if Size > 0 then
+  FCriticalSection.Enter;
+  try
+    if fBuffersCreated and (FBufferSlotsReady = StorageFrameCount) then Exit;
+    fBuffersCreated := True;
+    // Create vertex buffers
+    if FVertexStride > 0 then
     begin
-      SetLength(FVertexBuffers, FNumFrames);
-      for Frame := 0 to FNumFrames - 1 do
-        CreateVulkanBuffer(FVulkanDevice, Size, Usage, MemProps, FVertexBuffers[Frame]);
-    end;
-  end;
-  
-  // Create instance buffers
-  if FInstanceStride > 0 then
-  begin
-    Size := TVkDeviceSize(GPUElementCount(FInstanceCount, FInstanceCapacity)) * FInstanceStride;
-    if Size > 0 then
-    begin
-      SetLength(FInstanceBuffers, FNumFrames);
-      for Frame := 0 to FNumFrames - 1 do
-        CreateVulkanBuffer(FVulkanDevice, Size, Usage, MemProps, FInstanceBuffers[Frame]);
-    end;
-  end;
-  
-  // Create index buffers
-  if FIndexType <> itNONE then
-  begin
-    Size := TVkDeviceSize(GPUElementCount(FIndexCount, FIndexCapacity)) * GetIndexElementSize(FIndexType);
-    if Size > 0 then
-    begin
-      SetLength(FIndexBuffers, FNumFrames);
-      for Frame := 0 to FNumFrames - 1 do
+      Size := TVkDeviceSize(GPUElementCount(FVertexCount, FVertexCapacity)) * FVertexStride;
+      if Size > 0 then
       begin
-        CreateVulkanBuffer(FVulkanDevice,
-          Size,
-          TVkBufferUsageFlags(VK_BUFFER_USAGE_INDEX_BUFFER_BIT) or
-          TVkBufferUsageFlags(VK_BUFFER_USAGE_TRANSFER_DST_BIT),
-          MemProps,
-          FIndexBuffers[Frame]);
+        SetLength(FVertexBuffers, StorageFrameCount);
+        for Frame := 0 to StorageFrameCount - 1 do
+          if not Assigned(FVertexBuffers[Frame].Buffer) then
+            CreateVulkanBuffer(FVulkanDevice, Size, Usage, MemProps, FVertexBuffers[Frame]);
       end;
     end;
-  end;
   
-  fBuffersCreated := True;
+    // Create instance buffers
+    if FInstanceStride > 0 then
+    begin
+      Size := TVkDeviceSize(GPUElementCount(FInstanceCount, FInstanceCapacity)) * FInstanceStride;
+      if Size > 0 then
+      begin
+        SetLength(FInstanceBuffers, StorageFrameCount);
+        for Frame := 0 to StorageFrameCount - 1 do
+          if not Assigned(FInstanceBuffers[Frame].Buffer) then
+            CreateVulkanBuffer(FVulkanDevice, Size, Usage, MemProps, FInstanceBuffers[Frame]);
+      end;
+    end;
+  
+    // Create index buffers
+    if FIndexType <> itNONE then
+    begin
+      Size := TVkDeviceSize(GPUElementCount(FIndexCount, FIndexCapacity)) * GetIndexElementSize(FIndexType);
+      if Size > 0 then
+      begin
+        SetLength(FIndexBuffers, StorageFrameCount);
+        for Frame := 0 to StorageFrameCount - 1 do
+        begin
+          if Assigned(FIndexBuffers[Frame].Buffer) then Continue;
+          CreateVulkanBuffer(FVulkanDevice,
+            Size,
+            TVkBufferUsageFlags(VK_BUFFER_USAGE_INDEX_BUFFER_BIT) or
+            TVkBufferUsageFlags(VK_BUFFER_USAGE_TRANSFER_DST_BIT),
+            MemProps,
+            FIndexBuffers[Frame]);
+        end;
+      end;
+    end;
+  
+    fBuffersCreated := True;
+    FBufferSlotsReady := StorageFrameCount;
 
-  //New buffers hold nothing yet.
-  NeedFullUpload;
+  finally
+    FCriticalSection.Leave;
+  end;
 end;
 
 function TvgVulkanDataStore.GPUBuffersTooSmallLocked: Boolean;
 
   function Short(const aBuffers: TArray<TVulkanBufferInfo>; aCount, aElementSize: Integer): Boolean;
+  var
+    Info: TVulkanBufferInfo;
+    Found: Boolean;
   begin
     if (aCount <= 0) or (aElementSize <= 0) then Exit(False);
-    // Every frame's buffer is made the same size, so frame 0 speaks for all.
-    // No buffer at all while there is data - an array that was empty when
-    // the buffers were made - is short too.
-    Result := (Length(aBuffers) = 0) or
-              (aBuffers[0].Size < TVkDeviceSize(aCount) * TVkDeviceSize(aElementSize));
+    Found := False;
+    for Info in aBuffers do
+      if Assigned(Info.Buffer) then
+      begin
+        Found := True;
+        if Info.Size < TVkDeviceSize(aCount) * TVkDeviceSize(aElementSize) then Exit(True);
+      end;
+    Result := not Found;
   end;
 
 begin
@@ -3944,6 +4088,7 @@ begin
 
     //No frame is in flight now (FinishFramesInFlight above).
     FreeStagingBuffers;
+    for Frame := 0 to High(FUploadReceipts) do FUploadReceipts[Frame] := nil;
 
     fBuffersCreated := False;
 
@@ -3956,13 +4101,25 @@ begin
   end;
 end;
 
+procedure TvgVulkanDataStore.UploadFrameData(aCmd: TvgCommandBuffer;
+  aPool: TvgCommandBufferPool; aFrame: TvgFrame);
+var
+  Slot: Integer;
+begin
+  Slot := FrameSlot(aFrame);
+  CreateVulkanDataBuffers;
+  UploadAllDataUsingCommand(aCmd, Slot);
+end;
+
 procedure TvgVulkanDataStore.UploadAllDataUsingCommand(aCmd: TvgCommandBuffer; aFrameIndex: Integer; IncBarrier: Boolean = True);
 var
   pData: TpvPointer;
   CopyRegion: TVkBufferCopy;
   BarrierCount: Integer;
   Barriers: array[0..2] of TVkBufferMemoryBarrier;
-  VOffset, VEnd, VSize, ISize, XSize: TVkDeviceSize;
+  VOffset, IOffset, XOffset, VSize, ISize, XSize: TVkDeviceSize;
+  First, Count: Integer;
+  B: TvgStoreBuffer;
   Truncated: Boolean;
 
   // Bytes of an array to copy into this frame's buffer: all of it, or as
@@ -3970,17 +4127,21 @@ var
   // EnsureGPUCapacity replaces them on the main thread, and until then the
   // draw skips objects that do not fit (ObjectFitsBuffers), so the part
   // that fits is exactly what gets drawn.
-  function CopySize(aCount: Integer; aElementSize: TVkDeviceSize;
-                    const aBuffers: TArray<TVulkanBufferInfo>): TVkDeviceSize;
+  function CopySize(ABuffer: TvgStoreBuffer; aElementSize: TVkDeviceSize;
+                    const aBuffers: TArray<TVulkanBufferInfo>; out AOffset: TVkDeviceSize): TVkDeviceSize;
   begin
+    GetUploadRange(ABuffer, aFrameIndex, First, Count);
+    AOffset := TVkDeviceSize(First) * aElementSize;
     Result := 0;
-    if (aCount <= 0) or (aFrameIndex >= Length(aBuffers)) or
+    if (Count <= 0) or (aFrameIndex >= Length(aBuffers)) or
        not Assigned(aBuffers[aFrameIndex].Buffer) then
       Exit;
-    Result := TVkDeviceSize(aCount) * aElementSize;
-    if Result > aBuffers[aFrameIndex].Buffer.Size then
+    Result := TVkDeviceSize(Count) * aElementSize;
+    if AOffset + Result > aBuffers[aFrameIndex].Buffer.Size then
     begin
-      Result    := aBuffers[aFrameIndex].Buffer.Size;
+      if AOffset < aBuffers[aFrameIndex].Buffer.Size then
+        Result := aBuffers[aFrameIndex].Buffer.Size - AOffset
+      else Result := 0;
       Truncated := True;
     end;
   end;
@@ -4020,10 +4181,7 @@ var
     begin
       if Assigned(AStage) and (AStage.Size < ASize) then
       begin
-        // An earlier frame's commands may still read it: free it later, the
-        // way staging buffers were always freed.
-        StageBufferList.Add(AStage);
-        AStage := nil;
+        FreeAndNil(AStage);
       end;
 
       if not Assigned(AStage) then
@@ -4091,57 +4249,51 @@ begin
   if not FBuffersCreated then
     raise EVulkanDataStoreException.Create('Buffers must be created before uploading data');
 
-  if (aFrameIndex < 0) or (aFrameIndex >= FNumFrames) then
+  if (aFrameIndex < 0) or (aFrameIndex >= StorageFrameCount) then
     raise EVulkanDataStoreException.CreateFmt('Invalid frame index %d, must be 0..%d',
-      [aFrameIndex, FNumFrames - 1]);
-
-  if not FDataDirty[aFrameIndex] then
-    Exit;
+      [aFrameIndex, StorageFrameCount - 1]);
 
   FCriticalSection.Enter;
   try
-    if Length(FVertexStaging) < FNumFrames then
+    if Assigned(FUploadReceipts[aFrameIndex]) and
+       not FUploadReceipts[aFrameIndex].WasSubmitted then
     begin
-      SetLength(FVertexStaging,   FNumFrames);
-      SetLength(FInstanceStaging, FNumFrames);
-      SetLength(FIndexStaging,    FNumFrames);
+      if FUploadReceipts[aFrameIndex] = aCmd.SubmissionReceipt then
+      begin
+        if FDataDirty[aFrameIndex] then
+          raise EVulkanDataStoreException.Create('Store edited during frame recording; retry frame');
+        Exit; // Already recorded into this primary, e.g. another subpass.
+      end;
+      // The earlier recording was discarded. It never initialized this slot.
+      FDataDirty[aFrameIndex] := True;
+      for B := Low(TvgStoreBuffer) to High(TvgStoreBuffer) do
+        FDirtyRanges[B][aFrameIndex].All := True;
+    end;
+    if not FDataDirty[aFrameIndex] then Exit;
+    if not Assigned(aCmd.SubmissionReceipt) then
+      raise EVulkanDataStoreException.Create('Uploads require a recording primary command');
+    if Length(FVertexStaging) < StorageFrameCount then
+    begin
+      SetLength(FVertexStaging,   StorageFrameCount);
+      SetLength(FInstanceStaging, StorageFrameCount);
+      SetLength(FIndexStaging,    StorageFrameCount);
     end;
 
     Truncated := False;
-    VOffset   := 0;
-    VSize := CopySize(FVertexCount, TVkDeviceSize(FVertexStride), FVertexBuffers);
-
-    if FVertexDirtyAll[aFrameIndex] then
-    begin
-      ISize := CopySize(FInstanceCount, TVkDeviceSize(FInstanceStride), FInstanceBuffers);
-      XSize := CopySize(FIndexCount,    TVkDeviceSize(GetIndexElementSize(FIndexType)), FIndexBuffers);
-    end
-    else
-    begin
-      // Only vertices were written since this frame's last upload: send
-      // just that range, and leave instances and indices as they are.
-      ISize   := 0;
-      XSize   := 0;
-      VOffset := TVkDeviceSize(Max(FVertexDirtyLo[aFrameIndex], 0)) * TVkDeviceSize(FVertexStride);
-      VEnd    := TVkDeviceSize(Max(FVertexDirtyHi[aFrameIndex], 0)) * TVkDeviceSize(FVertexStride);
-      if VEnd > VSize then
-        VEnd := VSize;
-      if VEnd > VOffset then
-        VSize := VEnd - VOffset
-      else
-        VSize := 0;
-    end;
+    VSize := CopySize(sbVertex, TVkDeviceSize(FVertexStride), FVertexBuffers, VOffset);
+    ISize := CopySize(sbInstance, TVkDeviceSize(FInstanceStride), FInstanceBuffers, IOffset);
+    XSize := CopySize(sbIndex, TVkDeviceSize(GetIndexElementSize(FIndexType)), FIndexBuffers, XOffset);
 
     if VSize > 0 then
       DoBufferCopy(FVertexData, VOffset, VSize, FVertexBuffers[aFrameIndex].Buffer,
                    FVertexStaging[aFrameIndex]);
 
     if ISize > 0 then
-      DoBufferCopy(FInstanceData, 0, ISize, FInstanceBuffers[aFrameIndex].Buffer,
+      DoBufferCopy(FInstanceData, IOffset, ISize, FInstanceBuffers[aFrameIndex].Buffer,
                    FInstanceStaging[aFrameIndex]);
 
     if XSize > 0 then
-      DoBufferCopy(FIndexData, 0, XSize, FIndexBuffers[aFrameIndex].Buffer,
+      DoBufferCopy(FIndexData, XOffset, XSize, FIndexBuffers[aFrameIndex].Buffer,
                    FIndexStaging[aFrameIndex]);
 
     if IncBarrier then
@@ -4155,11 +4307,11 @@ begin
 
       if ISize > 0 then
         AddBarrier(FInstanceBuffers[aFrameIndex].Buffer,
-                   TVkAccessFlags(VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT), 0, ISize);
+                   TVkAccessFlags(VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT), IOffset, ISize);
 
       if XSize > 0 then
         AddBarrier(FIndexBuffers[aFrameIndex].Buffer,
-                   TVkAccessFlags(VK_ACCESS_INDEX_READ_BIT), 0, XSize);
+                   TVkAccessFlags(VK_ACCESS_INDEX_READ_BIT), XOffset, XSize);
 
       if BarrierCount > 0 then
       begin
@@ -4173,7 +4325,7 @@ begin
       end;
     end;
 
-    FrameUploaded(aFrameIndex, Truncated);
+    UploadRecorded(aFrameIndex, Truncated, aCmd.SubmissionReceipt);
   finally
     FCriticalSection.Leave;
   end;
@@ -4199,7 +4351,7 @@ begin
     raise EVulkanDataStoreException.CreateFmt('Invalid frame index %d, must be 0..%d',
       [aFrameIndex, FNumFrames - 1]);
 
-  if not FDataDirty[aFrameIndex] then
+  if not GetDataDirty(aFrameIndex) then
     Exit;
 
   FCriticalSection.Enter;
@@ -4237,16 +4389,13 @@ begin
       end
       else
       begin
-        FrameUploaded(aFrameIndex, False);
+        // A host-visible upload recorded no GPU copy. The data is already
+        // written, and no command submission is needed to commit the upload.
+        FUploadReceipts[aFrameIndex] := nil;
       end;
     finally
       aPool.ReleaseCommand(Cmd);
 
-      while StageBufferList.Count > 0 do
-      begin
-        StageBufferList.Items[0].free;
-        StageBufferList.Delete(0);
-      end;
 
     end;
   finally
@@ -4350,17 +4499,20 @@ begin
     //draw against the missing slot binds nothing and presents as a blank frame,
     //so refuse the draw and leave a trace instead of failing silently.
     FI := Integer(aFrameIndex);
-    if (FI < 0) or (FI >= FNumFrames) then
+    if Assigned(aPipe) and Assigned(aPipe.Renderer) and
+       Assigned(aPipe.Renderer.CurrentPrepareFrame) then
+      FI := FrameSlot(aPipe.Renderer.CurrentPrepareFrame);
+    if (FI < 0) or (FI >= StorageFrameCount) then
     begin
       CustomAssert(False,
         System.SysUtils.Format('VulkanDraw: frame index %d out of range, store holds %d frame slots',
-                               [FI, FNumFrames]), Self);
+                               [FI, StorageFrameCount]), Self);
       Exit;
     end;
 
-    VertexBuffer   := GetVulkanVertexBuffer(aFrameIndex);
-    InstanceBuffer := GetVulkanInstanceBuffer(aFrameIndex);
-    IndexBuffer    := GetVulkanIndexBuffer(aFrameIndex);
+    VertexBuffer   := GetVulkanVertexBuffer(FI);
+    InstanceBuffer := GetVulkanInstanceBuffer(FI);
+    IndexBuffer    := GetVulkanIndexBuffer(FI);
 
     //An edit has grown the store past these buffers and EnsureGPUCapacity
     //has not replaced them yet.  A transient state, not a fault: objects that

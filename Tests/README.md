@@ -24,11 +24,29 @@ Build output and logs go to `Tests\Win32\`, which is ignored by git.
 To run a single test, build it the same way and run the exe, or just run
 `Tests\Win32\AABBTest.exe` after a full run.
 
+The optional storage GPU smoke test runs separately:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Tests\RunStorageGpuTest.ps1
+```
+
+It detects the same Delphi and PasVulkan locations as the console runner, or
+accepts `-BdsPath` and `-PasVulkanPath`. It builds with `dcc64` and writes to
+`Tests\Win64`. A Vulkan device is required; no window or swapchain is created.
+The test requests Khronos synchronization validation and prints whether the
+layer is actually active. Install the matching 64-bit SDK layer to validate.
+It checks independent buffers for frame objects with the same local index,
+reverse submission order, two stores uploaded by one primary command,
+abandoned-recording retries, partial-copy offsets and adding more window
+frames than `NumFrames` without replacing existing buffers. Validation
+errors fail the test. This does not test actual presentation or frame rate.
+
 
 ## What is covered
 
 | Program | Unit under test | Covers |
 |---|---|---|
+| `StorageUploadTest.dpr` | `Vulkan_Components`, `Vulkan_Components_DataStore` | CPU regressions for distinct window/frame slots, slot reuse, independent vertex/instance/index dirty ranges, upload submission receipts and retries, atomic restore/batch/triangle rejection, and consistent 16-bit index validation. Included in `RunTests.bat`. |
 | `FrustumTest.dpr` | `Vulkan_Components_Camera` | Frustum plane extraction: normalisation, signed distance to the near and far planes, and inside/outside for points straddling each of the six planes. Runs perspective at two aspect ratios, the camera's own aspect, and orthographic. |
 | `AABBTest.dpr` | `Vulkan_Components_Camera` | `TvgAABB` growth, union, centre/extent/size/radius, and `Transform` under identity, translation, scale and rotation. Then `vgFrustumTestAABB` against boxes behind the camera, past the far plane, off each side, straddling the near plane, enclosing the frustum, and centred outside the frustum while still overlapping it. |
 | `BoundsTest.dpr` | `Vulkan_Components_DataStore` | The per-object bounds the store maintains: accumulation from vertex writes, the union over instance matrices, the three cull modes, that two objects sharing the interleaved vertex array keep separate boxes, and the whole thing tested against a real camera frustum. Drives the store with no Vulkan device, since bounds live in its CPU arrays. |

@@ -2963,6 +2963,21 @@ TvgBaseComponent = class(TComponent)
     procedure Advance;
   end;
 
+  // A receipt belongs to one recording, not the command buffer's lifetime.
+  // Stores retain it to retry uploads from a frame that was never submitted.
+  IvgSubmissionReceipt = interface
+    function WasSubmitted: Boolean;
+    procedure MarkSubmitted;
+  end;
+
+  TvgSubmissionReceipt = class(TInterfacedObject, IvgSubmissionReceipt)
+  private
+    fSubmitted: Boolean;
+  public
+    function WasSubmitted: Boolean;
+    procedure MarkSubmitted;
+  end;
+
   TvgCommandBuffer = class(TvgBaseObject)
   private
     procedure SubmitChained(aQueue: TpvVulkanQueue; aWaitStage: TVkPipelineStageFlags;
@@ -2981,6 +2996,7 @@ TvgBaseComponent = class(TComponent)
     fFenceSet            : Boolean;
     fUnfencedQueue       : TpvVulkanQueue;
     fChains: TArray<IvgSubmissionChain>;
+    fSubmissionReceipt: IvgSubmissionReceipt;
     fIsSingleUse         : Boolean;
 
     fCommandLevel        : TvgCommandBufferLevel;
@@ -3035,6 +3051,7 @@ TvgBaseComponent = class(TComponent)
                             const aSignalSemaphore:TpvVulkanSemaphore;
                             const aUseFence:boolean;
                             const aDoWaitAndResetFence:boolean);
+     property SubmissionReceipt: IvgSubmissionReceipt read fSubmissionReceipt;
      procedure OrderSubmission(const aChain: IvgSubmissionChain);
      Function WaitOnFence : Boolean;
      procedure Reset;
@@ -5734,6 +5751,11 @@ TvgBaseComponent = class(TComponent)
     Procedure UploadAllData(aPool:TvgCommandBufferPool;aFrameIndex:Integer);                                      Virtual ; Abstract;
     Procedure UploadAllDataUsingCommand(aCmd : TvgCommandBuffer; aFrameIndex:Integer; IncBarrier:Boolean = True);  Virtual ; Abstract;
 
+    // Called once per store before beginning the render pass. Descendants can
+    // record copies in the frame primary; legacy stores keep their upload API.
+    procedure UploadFrameData(aCmd: TvgCommandBuffer; aPool: TvgCommandBufferPool;
+                             aFrame: TvgFrame); virtual;
+
     Procedure UploadResourceDataToVulkan(aPool:TvgCommandBufferPool; aFrameIndex, aSubPassIndex : Integer);           Virtual ;
     Procedure BindObjectResources(aCommandBuf: TvgCommandBuffer;  aWorkerIndex, aSubPassIndex, aSetValue: TvkUint32); Virtual ;
 
@@ -6078,6 +6100,7 @@ TvgBaseComponent = class(TComponent)
     Procedure DisconnectWorkers;
 
     Procedure PrepareGlobalAndSceneDescriptors(aFrameIndex : TvkUint32);
+    procedure PrepareSceneObjectData(aFrame: TvgFrame);
 
     Function SelectON : Boolean;
 
@@ -13991,6 +14014,34 @@ begin
                          0, 0, nil, 0, nil, 2, @Barriers[0]);
 end;
 
+procedure TvgBaseRenderEngine.PrepareSceneObjectData(aFrame: TvgFrame);
+var
+  Seen: TDictionary<TvgBaseObjectStore, Byte>;
+  SP: TvgSubPass;
+  Store: TvgBaseObjectStore;
+  Pair: TPair<TvgGraphicPipeline, TvgBaseObjectStore>;
+  I: Integer;
+begin
+  if not Assigned(fRenderPass) or (fRenderWorkers.Count = 0) then Exit;
+  Seen := TDictionary<TvgBaseObjectStore, Byte>.Create;
+  try
+    for I := 0 to fRenderPass.SubPasses.Count - 1 do
+    begin
+      SP := fRenderPass.SubPasses.Items[I];
+      for Pair in SP.fGraphicPipeList do
+      begin
+        Store := Pair.Value;
+        if not Assigned(Store) or Seen.ContainsKey(Store) then Continue;
+        Seen.Add(Store, 0);
+        Store.UploadFrameData(aFrame.FrameCommandBuffer,
+                              fRenderWorkers[0].fGraphicCommandPool, aFrame);
+      end;
+    end;
+  finally
+    Seen.Free;
+  end;
+end;
+
 procedure TvgBaseRenderEngine.StartRenderEnginePrepare(ImageIndex:Integer; aFrame:TvgFrame);
   Var
       VK_presentToClear  : TVkImageMemoryBarrier  ;
@@ -14111,6 +14162,10 @@ begin
     Begin
         fCurrentPrepareFrame.FrameCommandBuffer.PrepareForRecording ;
         fCurrentPrepareFrame.FrameCommandBuffer.BeginRecording;
+
+        // All copies precede either kind of render pass and share its submit
+        // and fence. No CPU/GPU round trip for every dirty store.
+        PrepareSceneObjectData(fCurrentPrepareFrame);
 
         If DynamicPath then
         Begin
@@ -15074,6 +15129,7 @@ begin
   CustomAssert(fCommandLevel=CB_PRIMARY ,'Command Buffer is NOT Primary');
 
   fChains := nil;
+  fSubmissionReceipt := TvgSubmissionReceipt.Create;
   fVulkanCommandBuffer.BeginRecording(aFlags);
   fIsSingleUse := (BU_ONE_TIME_SUBMIT_BIT in GetUseFlags) or
     ((aFlags and TVkCommandBufferUsageFlags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)) <> 0);
@@ -15089,6 +15145,7 @@ begin
   CustomAssert(fCommandLevel=CB_PRIMARY ,'Command Buffer is NOT Primary');
 
   fChains := nil;
+  fSubmissionReceipt := TvgSubmissionReceipt.Create;
   fVulkanCommandBuffer.BeginRecordingPrimary;
   fIsSingleUse := BU_ONE_TIME_SUBMIT_BIT in GetUseFlags;
 
@@ -15923,6 +15980,16 @@ end;
 var
   SubmissionChainLock: TCriticalSection;
 
+function TvgSubmissionReceipt.WasSubmitted: Boolean;
+begin
+  Result := fSubmitted;
+end;
+
+procedure TvgSubmissionReceipt.MarkSubmitted;
+begin
+  fSubmitted := True;
+end;
+
 constructor TvgSubmissionChain.Create(aDevice: TpvVulkanDevice);
 begin
   inherited Create;
@@ -16049,6 +16116,7 @@ begin
   else
     fVulkanCommandBuffer.Execute(aQueue, aWaitDstStageFlags, aWaitSemaphore,
                                aSignalSemaphore, Fence, False);
+  if Assigned(fSubmissionReceipt) then fSubmissionReceipt.MarkSubmitted;
   fFenceSet := Assigned(Fence);
   if not fFenceSet then fUnfencedQueue := aQueue;
   fBufferState := cbsPending;
@@ -16169,6 +16237,7 @@ Begin
       if vkResetCommandBuffer(fVulkanCommandBuffer.Handle, 0) <> VK_SUCCESS then
         raise Exception.Create('Failed to reset command buffer');
 
+      fSubmissionReceipt := nil;
       fBufferState := cbsInitial;
       fCommandCount := 0;
   End;
@@ -16189,6 +16258,7 @@ procedure TvgCommandBuffer.SetDisabled;
 begin
   if fBufferState = cbsPending then WaitOnFence;
   fChains := nil;
+  fSubmissionReceipt := nil;
   Inherited;
 
   If assigned(fVulkanCommandBuffer) then
@@ -29402,6 +29472,13 @@ begin
   Result := False;
 end;
 
+procedure TvgBaseObjectStore.UploadFrameData(aCmd: TvgCommandBuffer;
+  aPool: TvgCommandBufferPool; aFrame: TvgFrame);
+begin
+  CreateVulkanDataBuffers;
+  UploadAllData(aPool, aFrame.FrameIndex);
+end;
+
 procedure TvgBaseObjectStore.RecordVulkanCommand(aCommandBuf  : TvgCommandBuffer;
                                            aPipe         : TvgGraphicPipeline;
                                            aFrameIndex   : TvkUint32;
@@ -31833,27 +31910,10 @@ end;
 
 procedure TvgRenderWorker.UploadObjectStoreDataToVulkan;
 begin
-  CustomAssert(assigned(fTaskData.ObjectStore),'Data Store NOT assigned to Task');
-
-  CustomAssert(assigned(fLinker),'Window Link not assigned to Worker');
-  CustomAssert(assigned(fLinker.ScreenDevice),'Window Link Screen Device not assigned to Worker');
-  CustomAssert(assigned(fLinker.ScreenDevice.VulkanDevice),'Window Link Screen Device not Active');
-
-  CustomAssert(assigned(fTransferCommandPool),'Transfer Command Pool not assigned');
-
-  If fTaskData.ObjectStore.GetDataDirty(fFrameIndex)  then
-  Begin
-    If assigned(fEngineCriticalSection) then fEngineCriticalSection.Acquire;
-
-    Try
-       fTaskData.ObjectStore.UploadAllData(fGraphicCommandPool, fFrameIndex);
-
-    Finally
-      If assigned(fEngineCriticalSection) then fEngineCriticalSection.Release;
-    End;
-  End;
-
-
+  if not Assigned(fFrame) then
+    raise EvgVulkanException.Create('Object upload requires a frame');
+  fTaskData.ObjectStore.UploadFrameData(fFrame.FrameCommandBuffer,
+                                       fGraphicCommandPool, fFrame);
 end;
 
 procedure TvgRenderWorker.UploadObjectStoreDataToVulkanInCommand;
