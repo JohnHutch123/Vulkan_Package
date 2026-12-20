@@ -75,8 +75,8 @@ Every store's vertices hold, in shader input order: position (location 0),
 colour (1), normal (2), UV (3), tangent (4), bitangent (5); the per-instance
 object ID follows at location 6. `OBJ.vert` declares the same layout.
 
-The tangent frame is generated for normal-mapped lighting, which the unlit
-OBJ shaders do not do yet:
+The tangent frame is generated for normal-mapped lighting, which the OBJ
+shaders do not do yet:
 
 - Per triangle, the UV derivatives give a tangent along +U and a bitangent
   along +V of the file's own UVs (V up: the OpenGL normal-map convention,
@@ -145,7 +145,8 @@ two are retained in the raw `Options` string. Unknown options are errors.
 Current display applies diffuse scale/offset, clamp, and brightness/contrast.
 Other map controls are data for future shader work, including colour-space
 overrides. Normal/bump mapping, displacement, reflections, opacity-map sampling,
-lighting and transparency sorting/blending are not implemented by this loader.
+material specular/emissive lighting and transparency sorting/blending are not
+implemented by this loader.
 
 No scene light records are created. Material lighting properties are loaded
 only; create actual lights separately through the existing `Scene.Lights` API.
@@ -160,8 +161,9 @@ Material := Store.Material; // TvgOBJMaterial record; CPU data, not a light
 ## Display and shaders
 
 The supplied OBJ shaders display vertex/material diffuse colour multiplied by
-the diffuse texture, with material opacity in output alpha. They do not perform
-lighting. The store selects float/double view-projection and no-picking,
+the diffuse texture, with material opacity in output alpha. They support the
+shared [lighting modes](LIGHTING.md), with independent flat/smooth normal
+selection. The store selects float/double view-projection and no-picking,
 storage-buffer-picking or image-picking variants to match the renderer.
 They are read from the package's `VulkanShaders` folder only, found with no
 setup from builds in (or beside) the checkout; a deployed application ships
@@ -203,8 +205,8 @@ Existing and new instances start with an identity matrix, and the existing
 object ID is kept. The store then loads the `OBJInst` vertex shader (matrix at
 locations 7..10) and culls against the union of the copies. Give every store
 of a model the same matrices so its parts stay together. The matrix moves
-positions only; normals and tangents are not yet transformed, which the unlit
-shaders do not need.
+positions and transforms normals with the inverse-transpose direction, including
+nonuniform scale and mirrors. Tangents are retained as data for future normal mapping.
 
 ## Errors and tests
 

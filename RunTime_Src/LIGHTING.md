@@ -1,0 +1,64 @@
+# Lighting
+
+`Vulkan_Components_Light` defines `TvgLightingMode`. Set `TvgObjectStore.LightingMode`
+for generated PRO shaders and the supplied OBJ, glTF and DXF mesh shaders:
+
+| Mode | Behaviour |
+| --- | --- |
+| `vlmUnlit` | Preserve the material, texture and vertex colour. |
+| `vlmHeadlight` | Two-sided camera-aligned diffuse shading. |
+| `vlmSceneLights` | Directional, point and spot lights from `Scene.Lights`. With no active lights, preserve the base colour. |
+
+Stores default to `vlmSceneLights`. `AmbientLight` is a finite value clamped to
+0..1, default 0.15. OBJ retains its historical 0.35 ambient default; its `Ambient`
+property aliases `AmbientLight`. To retain OBJ's previous headlight appearance,
+set `LightingMode := vlmHeadlight`. OBJ's separate `Shading` property still
+selects flat or smooth normals; `osUnlit` forces unlit output.
+
+Change store properties on the main thread. Connected pipelines rebuild when
+the mode or ambient changes. Surface lighting requires normals and a triangle
+topology. Lines and points without normals retain their existing appearance;
+particles keep their own shaders. This is diffuse lighting, without shadows,
+normal maps or metallic/roughness PBR.
+
+PRO's `TvgShaderBuilder.Lighting` remains the hard enable switch. When enabled,
+an attached object store owns mode and ambient; standalone pipelines use the
+builder's `LightingMode` and `AmbientLight` properties.
+
+## Transforms and ownership
+
+Instanced normals use a shared cofactor transform, equivalent in direction to
+the inverse transpose. It handles nonuniform scale and negative determinants
+without a per-vertex matrix inverse. Singular transforms return a zero normal.
+The fragment shader normalizes the interpolated result. Custom shader generators
+using `GetShaderVertexNormalExpression` must also include `vgLightingVertexGLSL`.
+
+Object-set loads assign scene-local light identities. Placement, unloading and
+reloading use these identities, so lights with identical names and transforms
+remain independently owned. Do not edit `TvgLight.Identity`; it is CPU ownership
+metadata and is absent from `TvgLightGPUData`.
+
+## Shader sources and deployment
+
+`VulkanShaders/Lighting.glsl` and `LightingVertex.glsl` are the canonical sources
+shared by both repositories. `LightingBuffer.glsl` declares the prebuilt shader
+light buffer. Fragment specialization constants 10 (`VG_AMBIENT`) and 11
+(`VG_LIGHTING_MODE`) are reserved for these surface shaders.
+
+After changing the common functions, run:
+
+```powershell
+Tools/GenerateLightingInclude.ps1
+Tools/GenerateLightingInclude.ps1 -Check
+& 'VulkanShaders/Shader Compile.bat'
+```
+
+Rebuild PRO shaders against the matching public checkout using `VULKAN_PACKAGE`
+or the standard sibling checkout layout. Ship the rebuilt SPIR-V files from both
+repositories together. Generated shaders embed the checked-in Pascal includes;
+deployed applications do not need the GLSL source files.
+
+`LightOwnershipTest` covers identical lights across placement, reordering,
+unload and reload. PRO's `DynamicRenderingGPUTest lighting` checks all three
+modes for generated, OBJ, glTF and DXF shaders with nonuniform and mirrored
+instances, plus live mode changes.

@@ -1,4 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "LightingBuffer.glsl"
+#include "Lighting.glsl"
 // Diffuse colour/map under a two-sided headlight, or unlit.  MTL lighting
 // properties remain CPU scene data.
 // Variants (Shader Compile.bat): -DOBJ_TEXTURE diffuse map; -DVG_PICK storage-
@@ -20,7 +23,7 @@ layout(location = 0) out vec4 outColor;
 // position's screen derivatives), 2 smooth (the interpolated vertex normal).
 layout(constant_id = 9) const int SHADING = 0;
 // Brightness of a surface seen edge-on; face-on it is 1.
-layout(constant_id = 10) const float AMBIENT = 0.35;
+
 #ifdef OBJ_TEXTURE
 layout(set = 1, binding = 0) uniform sampler2D diffuseMap;
 layout(constant_id = 3) const float UV_SCALE_U = 1.0;
@@ -48,10 +51,7 @@ void main() {
 #endif
     if (SHADING != 0) {
         vec3 n = (SHADING == 1) ? cross(dFdx(modelPosition), dFdy(modelPosition)) : normal;
-        float d = 1.0;   // nothing to light by: as unlit
-        if (dot(n, n) > 0.0 && dot(lightDir, lightDir) > 0.0)
-            d = abs(dot(normalize(n), normalize(lightDir)));
-        outColor.rgb *= AMBIENT + (1.0 - AMBIENT) * d;
+        outColor = vgApplyLights(outColor, n, modelPosition, lightDir, VG_LIGHTING_MODE, VG_AMBIENT);
     }
 #ifdef VG_PICK
     uvec2 pixel = uvec2(gl_FragCoord.xy);

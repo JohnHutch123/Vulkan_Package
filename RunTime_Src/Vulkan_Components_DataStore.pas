@@ -4740,14 +4740,13 @@ begin
     Result := inherited GetShaderVertexPositionExpression(aPositionName);
 end;
 
-// mat3 of the instance matrix: right for rotation and uniform scale (the
-// shader normalises afterwards).  A non-uniform scale would want the
-// inverse transpose, which a per-vertex inverse() makes costly.
+// Shared cofactor normal transform: inverse-transpose direction without a
+// matrix inverse. Handles nonuniform scale, mirrors and singular transforms.
 function TvgVulkanDataStore.GetShaderVertexNormalExpression(
   const aNormalName: String): String;
 begin
   if idtMatrix in FInstanceTypes then
-    Result := 'mat3(inInstanceMatrix) * ' + aNormalName
+    Result := 'vgTransformNormal(inInstanceMatrix, ' + aNormalName + ')'
   else
     Result := inherited GetShaderVertexNormalExpression(aNormalName);
 end;

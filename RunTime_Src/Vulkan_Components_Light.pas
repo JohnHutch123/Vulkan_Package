@@ -5,7 +5,7 @@ interface
 {$INCLUDE VulkanPackage.inc}
 
 uses
-  System.Math,
+  System.Math, System.SysUtils,
   PasVulkan.Math.Double;
 
 type
@@ -14,6 +14,7 @@ type
   // position/direction are still useful, but no type-specific lighting
   // applies to it.
   TvgLightType = (ltNone, ltDirectional, ltPoint, ltSpot);
+  TvgLightingMode = (vlmUnlit, vlmHeadlight, vlmSceneLights);
 
   { TvgLight
 
@@ -32,6 +33,9 @@ type
     Not covered: shadow casting, which the extension leaves to convention
     rather than specifying - this engine has no shadow maps yet either. }
   TvgLight = record
+    // Assigned by the scene when an object-set load takes ownership.
+    // Identity survives placement and does not depend on editable values.
+    Identity       : UInt64;
     Name           : String;
     LightType      : TvgLightType;
     Color          : TpvVector3D;   // linear RGB, default (1,1,1)
@@ -75,7 +79,28 @@ type
   // the same way an un-offset vertex would - see VG_LOCAL_COORD_LIMIT.
   function TvgLightToGPUData(const aLight: TvgLight; const aWorldOrigin: TpvVector3D): TvgLightGPUData;
 
+  // Shared with the prebuilt shaders; embedded at compile time, no GLSL
+  // source files are needed by deployed applications using generated shaders.
+  function vgLightingGLSL(const aLightArray: String): String;
+  function vgLightingVertexGLSL: String;
+
 implementation
+
+const
+  FragmentSource =
+    {$I Lighting.inc}
+  VertexSource =
+    {$I LightingVertex.inc}
+
+function vgLightingGLSL(const aLightArray: String): String;
+begin
+  Result := StringReplace(FragmentSource, 'VG_LIGHTS', aLightArray, [rfReplaceAll]);
+end;
+
+function vgLightingVertexGLSL: String;
+begin
+  Result := VertexSource;
+end;
 
 function TvgLightToGPUData(const aLight: TvgLight; const aWorldOrigin: TpvVector3D): TvgLightGPUData;
 var
