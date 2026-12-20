@@ -1389,6 +1389,15 @@ TvgBaseComponent = class(TComponent)
     fOnLayerSetup       : TvgLayerSetupCallback;
     fOnExtensionSetup   : TvgExtensionSetupCallback;
 
+    fPipelineCacheON     : Boolean;
+    fPipelineCacheFile   : string;
+    fPipelineCache       : TpvVulkanPipelineCache;
+    fPipelineCacheLoaded : Boolean;
+
+    Procedure CreatePipelineCache;
+    Procedure SaveAndFreePipelineCache;
+    function  GetPipelineCacheHandle: TVkPipelineCache;
+
 
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
 
@@ -1445,6 +1454,23 @@ TvgBaseComponent = class(TComponent)
     { The device exists and was given multiview - see TvgLinker.Stereo. }
     Property MultiviewEnabled : Boolean read fMultiviewEnabled;
 
+    { The file the pipeline cache is read from and written to:
+      PipelineCacheFile when set, else PipelineCache_<vendor>_<device>.bin in
+      vgUserDataFolder (one file per GPU model).  A relative PipelineCacheFile
+      is taken as relative to vgUserDataFolder.  '' when there is no folder
+      or, for the default name, no physical device yet. }
+    Function PipelineCacheFileName: string;
+
+    { The cache every pipeline of this device is created through, or
+      VK_NULL_HANDLE when PipelineCacheON is False or the device is not
+      enabled. }
+    Property PipelineCacheHandle : TVkPipelineCache read GetPipelineCacheHandle;
+
+    { True when the last enable started from a saved cache file this GPU and
+      driver accepted.  False for a first run, a missing, damaged or foreign
+      file, at design time, or with the cache off. }
+    Property PipelineCacheLoaded : Boolean read fPipelineCacheLoaded;
+
     Property VulkanDevice     : TpvVulkanDevice read fVulkanDevice;
 
     Property QueueFamilyCount : Integer read GetQueueFamilyCount;
@@ -1473,6 +1499,15 @@ TvgBaseComponent = class(TComponent)
     Property DescriptorIndexingON : Boolean read fDescriptorIndexingON write SetDescriptorIndexingON;
     Property DynamicRenderingON   : Boolean read fDynamicRenderingON  write SetDynamicRenderingON ;
     Property ShaderObjectsON      : Boolean read fShaderObjectsON write SetShaderObjectsON;
+
+    { Pipelines are created through a VkPipelineCache, so a pipeline built
+      before (this run, or a previous one) is not compiled again by the
+      driver.  The cache is loaded when the device is enabled and saved when
+      it is disabled; at design time it is kept in memory only and no file is
+      written.  A change takes effect the next time the device is enabled. }
+    Property PipelineCacheON      : Boolean read fPipelineCacheON write fPipelineCacheON default True;
+    { '' (the default) for the per-user file - see PipelineCacheFileName. }
+    Property PipelineCacheFile    : string read fPipelineCacheFile write fPipelineCacheFile;
 
 
   end;
@@ -6424,6 +6459,23 @@ TvgBaseComponent = class(TComponent)
     underscores (runs of capitals, OBJ or STL, kept together). }
   function vgDesignTitle(aComponent: TComponent): string;
 
+  { Where the package keeps files between runs for the current user, such as
+    the pipeline cache.  On Windows %LOCALAPPDATA%\<exe name> (TPath.GetCachePath
+    plus the exe name without its extension); set vgUserDataRoot to use
+    another folder instead.  aCreate makes the folder if it is missing.
+    '' when there is no such folder and it cannot be made.  Throwaway files
+    (shader compiles, the DWG converter's workspace) stay in TEMP. }
+  function vgUserDataFolder(aCreate: Boolean = True): string;
+
+  { The pipeline cache of the TvgLogicalDevice that owns aDevice, or
+    VK_NULL_HANDLE when it has none (cache off, or not a package device).
+    For code that only holds the TpvVulkanDevice, e.g. TvgComputeEngine. }
+  function vgPipelineCacheFor(aDevice: TpvVulkanDevice): TVkPipelineCache;
+
+var
+  { Overrides the folder vgUserDataFolder returns, when not ''. }
+  vgUserDataRoot : string = '';
+
 
 implementation
 
@@ -10484,6 +10536,7 @@ begin
   fDescriptorIndexingON := True;
   fDynamicRenderingON   := True;
   fShaderObjectsON      := False;
+  fPipelineCacheON      := True;
 
 
   inherited;
@@ -10765,6 +10818,9 @@ begin
   if Assigned(fVulkanDevice) then
      WaitIdle;
 
+  //after the wait (no pipeline still being built) and before the device goes
+  SaveAndFreePipelineCache;
+
   If assigned(fFeatures) then
     fFeatures.Active:=False;
 
@@ -10891,6 +10947,9 @@ begin
     fMultiviewEnabled := assigned(fFeatures) and
                          (fFeatures.EffectiveAPIVersion >= VK_API_VERSION_1_1) and
                          (fFeatures.fRequestedFeatures11.multiview = VK_TRUE);
+
+    //before anything on this device builds a pipeline
+    CreatePipelineCache;
 
     Result := True;    //must stay here
   end;
@@ -17192,7 +17251,7 @@ begin
     Begin
 
       VulkanCheckResult(SDVD.Commands.CreateGraphicsPipelines(SDVD.Handle,
-                                                                VK_NULL_HANDLE,
+                                                                SD.PipelineCacheHandle,
                                                                 fFrameCount,  //1 is minimum
                                                                 @Info[0],
                                                                 SDVD.AllocationCallbacks,
@@ -26294,6 +26353,159 @@ begin
 
 end;
 
+{ --- Per-user data folder and pipeline caches --- }
+
+var
+  gPipelineCacheDevices : TList<TvgLogicalDevice> = nil;   //devices holding a cache
+  gPipelineCacheLock    : TCriticalSection = nil;
+
+function vgUserDataFolder(aCreate: Boolean): string;
+begin
+  Result := vgUserDataRoot;
+  If Result = '' then
+  Begin
+    Result := TPath.GetCachePath;            //Windows: %LOCALAPPDATA%
+    If Result = '' then exit;
+    Result := TPath.Combine(Result, ChangeFileExt(ExtractFileName(ParamStr(0)), ''));
+  End;
+
+  If aCreate and not DirectoryExists(Result) then
+    If not ForceDirectories(Result) then
+      Result := '';
+end;
+
+function vgPipelineCacheFor(aDevice: TpvVulkanDevice): TVkPipelineCache;
+  Var D : TvgLogicalDevice;
+begin
+  Result := VK_NULL_HANDLE;
+  If not assigned(aDevice) or not assigned(gPipelineCacheLock) then exit;
+
+  gPipelineCacheLock.Enter;
+  Try
+    For D in gPipelineCacheDevices do
+      If (D.fVulkanDevice = aDevice) and assigned(D.fPipelineCache) then
+        Exit(D.fPipelineCache.Handle);
+  Finally
+    gPipelineCacheLock.Leave;
+  End;
+end;
+
+function TvgLogicalDevice.PipelineCacheFileName: string;
+  Var Folder : string;
+      Props  : TVkPhysicalDeviceProperties;
+begin
+  Result := '';
+
+  If (fPipelineCacheFile <> '') and TPath.IsPathRooted(fPipelineCacheFile) then
+    Exit(fPipelineCacheFile);
+
+  Folder := vgUserDataFolder(False);
+  If Folder = '' then exit;
+
+  If fPipelineCacheFile <> '' then
+    Exit(TPath.Combine(Folder, fPipelineCacheFile));
+
+  //One file per GPU model: a cache made on one GPU is useless on another,
+  //and two GPUs in one machine would otherwise overwrite each other's.
+  If assigned(fPhysicalDevice) and assigned(fPhysicalDevice.VulkanPhysicalDevice) then
+  Begin
+    Props  := fPhysicalDevice.VulkanPhysicalDevice.Properties;
+    Result := TPath.Combine(Folder, System.SysUtils.Format('PipelineCache_%.4x_%.4x.bin',
+                                                           [Props.vendorID, Props.deviceID]));
+  End;
+end;
+
+function TvgLogicalDevice.GetPipelineCacheHandle: TVkPipelineCache;
+begin
+  If assigned(fPipelineCache) then
+    Result := fPipelineCache.Handle
+  else
+    Result := VK_NULL_HANDLE;
+end;
+
+procedure TvgLogicalDevice.CreatePipelineCache;
+  Var FileName : string;
+begin
+  fPipelineCacheLoaded := False;
+  If not fPipelineCacheON then exit;
+  If not assigned(fVulkanDevice) then exit;
+  If assigned(fPipelineCache) then exit;
+
+  //A saved cache: PasVulkan's format is the GPU's pipelineCacheUUID then the
+  //driver's own data.  A file from another GPU or driver, or a damaged one,
+  //is refused there (or ignored by the driver) - start empty instead.
+  If not (csDesigning in ComponentState) then
+  Begin
+    FileName := PipelineCacheFileName;
+    //an empty or header-only file holds nothing worth loading
+    If (FileName <> '') and FileExists(FileName) and (TFile.GetSize(FileName) > VK_UUID_SIZE) then
+    Try
+      fPipelineCache       := TpvVulkanPipelineCache.CreateFromFile(fVulkanDevice, FileName);
+      fPipelineCacheLoaded := True;
+    Except
+      fPipelineCache       := nil;
+      fPipelineCacheLoaded := False;
+    End;
+  End;
+
+  If not assigned(fPipelineCache) then
+  Try
+    fPipelineCache := TpvVulkanPipelineCache.Create(fVulkanDevice);
+  Except
+    fPipelineCache := nil;      //pipelines are then built without a cache
+  End;
+
+  If assigned(fPipelineCache) then
+  Begin
+    gPipelineCacheLock.Enter;
+    Try
+      If gPipelineCacheDevices.IndexOf(Self) < 0 then
+        gPipelineCacheDevices.Add(Self);
+    Finally
+      gPipelineCacheLock.Leave;
+    End;
+  End;
+end;
+
+procedure TvgLogicalDevice.SaveAndFreePipelineCache;
+  Var FileName, Temp : string;
+begin
+  fPipelineCacheLoaded := False;
+  If not assigned(fPipelineCache) then exit;
+
+  gPipelineCacheLock.Enter;
+  Try
+    gPipelineCacheDevices.Remove(Self);
+  Finally
+    gPipelineCacheLock.Leave;
+  End;
+
+  Temp := '';
+
+  //Never written from the IDE, and never allowed to stop the device going
+  //down: a cache that cannot be saved is simply rebuilt next run.
+  If not (csDesigning in ComponentState) then
+  Begin
+    FileName := PipelineCacheFileName;
+    If (FileName <> '') and ForceDirectories(ExtractFileDir(FileName)) then
+    Try
+      //written beside it, then swapped in, so a crash mid-write never
+      //leaves a half file for the next run to load
+      Temp := FileName + '.tmp';
+      fPipelineCache.SaveToFile(Temp);
+      If FileExists(FileName) then
+        System.SysUtils.DeleteFile(FileName);
+      If not RenameFile(Temp, FileName) then
+        System.SysUtils.DeleteFile(Temp);
+    Except
+      If (Temp <> '') and FileExists(Temp) then
+        System.SysUtils.DeleteFile(Temp);
+    End;
+  End;
+
+  FreeAndNil(fPipelineCache);
+end;
+
 { --- Shader file lookup --- }
 
 var
@@ -34696,6 +34908,8 @@ end;
 Initialization
 
   SubmissionChainLock := TCriticalSection.Create;
+  gPipelineCacheLock    := TCriticalSection.Create;
+  gPipelineCacheDevices := TList<TvgLogicalDevice>.Create;
   gShaderFileCache     := TDictionary<String, String>.Create;
   gShaderFileCacheLock := TCriticalSection.Create;
 
@@ -34712,6 +34926,8 @@ Initialization
 //     GraphicPipeTypeList := TvgGraphicPipeTypeList.Create;
 
 Finalization
+   FreeAndNil(gPipelineCacheDevices);
+   FreeAndNil(gPipelineCacheLock);
    FreeAndNil(gShaderFileCache);
    FreeAndNil(SubmissionChainLock);
   FreeAndNil(gShaderFileCacheLock);

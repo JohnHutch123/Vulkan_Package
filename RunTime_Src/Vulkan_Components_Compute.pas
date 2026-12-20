@@ -443,7 +443,7 @@ begin
   PipeInfo.basePipelineIndex  := -1;
 
   if vkCreateComputePipelines(fVulkanDevice.Handle,
-                              VK_NULL_HANDLE,
+                              vgPipelineCacheFor(fVulkanDevice),
                               1,
                               @PipeInfo,
                               nil,
