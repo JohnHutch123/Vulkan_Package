@@ -114,8 +114,9 @@ binding 1 the object-ID target, binding 2 lights; set 1 is the store's own
 ## OBJ loader
 
 A deployed application needs all `OBJ*.spv` files beside the others. `OBJ.vert` and
-`OBJ.frag` provide unlit diffuse colour/texture display for `TvgSceneLoader_OBJ`.
-Normals and material lighting properties are imported as data but not shaded.
+`OBJ.frag` provide diffuse colour/texture display with the shared
+[lighting modes](../RunTime_Src/LIGHTING.md) for `TvgSceneLoader_OBJ`.
+Material specular and emissive properties remain imported data.
 Its stores set `PrebuiltShaderVariants`, so the float/double view-projection
 and no-selection, storage-buffer-selection or image-selection variants are
 picked automatically. A store given an instance matrix

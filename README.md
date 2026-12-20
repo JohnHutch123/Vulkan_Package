@@ -3,6 +3,8 @@ A **Delphi/Object Pascal Vulkan component package** (mainly VCL-oriented) built 
 
 The root `README.md` is minimal, so most real documentation is in `RunTime_Src/*.md` and `Tests/README.md`.
 
+See [lighting modes and transforms](RunTime_Src/LIGHTING.md) for the shared public/PRO surface-lighting API and shader deployment.
+
 ---
 
 ### What is in it

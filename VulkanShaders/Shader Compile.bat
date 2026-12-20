@@ -28,6 +28,9 @@ if defined VULKAN_SDK (
   set "GLSLANG=%VULKAN_SDK%\Bin\glslangValidator.exe"
   if exist "%VULKAN_SDK%\Bin\spirv-val.exe" set "SPIRVVAL=%VULKAN_SDK%\Bin\spirv-val.exe"
 )
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HERE%..\Tools\GenerateLightingInclude.ps1"
+if errorlevel 1 exit /b 1
+set "LIGHTING_INCLUDE=%HERE%."
 set FAILED=0
 
 ::          output name            source                     own define
@@ -84,10 +87,10 @@ exit /b
 
 :: source, output, defines
 :Build
-"%GLSLANG%" -V %3 %4 %5 %6 "%HERE%%~1" -o "%HERE%%~2" >nul
+"%GLSLANG%" -V -I"%LIGHTING_INCLUDE%" %3 %4 %5 %6 "%HERE%%~1" -o "%HERE%%~2" >nul
 if errorlevel 1 (
   echo FAILED   %~2
-  "%GLSLANG%" -V %3 %4 %5 %6 "%HERE%%~1" -o "%HERE%%~2"
+  "%GLSLANG%" -V -I"%LIGHTING_INCLUDE%" %3 %4 %5 %6 "%HERE%%~1" -o "%HERE%%~2"
   set /a FAILED+=1
   exit /b
 )

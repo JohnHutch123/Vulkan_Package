@@ -292,6 +292,11 @@ type
     fDepthTest     : Boolean;
     fColorOverrideON : Boolean;
     fPrebuiltShaderVariants : Boolean;
+    fLightingMode: TvgLightingMode;
+    fLightingAmbient: Single;
+    procedure SetLightingMode(const Value: TvgLightingMode);
+    procedure SetLightingAmbient(const Value: Single);
+    procedure RebuildLightingPipelines;
 
     // Builds one object from world points for AddPoint/AddLine/AddPolyline.
     function  AddShape(const aPoints: array of TpvVector3D; aClosed: Boolean;
@@ -417,7 +422,10 @@ type
     // is built.  A value other than 1.0 needs the device's wideLines feature.
     Property LineWidth : Single read fLineWidth write fLineWidth;
 
-    // RGBA the shape builders use when no colour is given.  White.
+    // Surface lighting source, independent of flat/smooth normal selection.
+    property LightingMode: TvgLightingMode read fLightingMode write SetLightingMode;
+    property AmbientLight: Single read fLightingAmbient write SetLightingAmbient;
+    // RGBA the shape builders use when no colour is given. White.
     Property DefaultColor : TpvVector4 read fDefaultColor write fDefaultColor;
 
     // False keeps this store out of TvgScene.GetDataBounds, and so out of
@@ -757,6 +765,7 @@ type
     fWorldOrigin : TpvVector3D;
     fStereoViewSource : IvgStereoViewSource;
     fLights      : TList<TvgLight>;
+    fNextLightIdentity: UInt64;
     fExtensions  : TObjectList<TvgSceneExtension>;
 
     // Object sets (TvgObjectSet), and the one being loaded with how many
@@ -2834,6 +2843,8 @@ begin
   fLineWidth     := 5;// Single;
   fPointSize     := 5;// Single;
   fDefaultColor  := TpvVector4.Create(1, 1, 1, 1);
+  fLightingMode := vlmSceneLights;
+  fLightingAmbient := 0.15;
   fInDataBounds  := True;
   fDepthTest     := True;
   fColorOverrideON := True;
@@ -3408,10 +3419,56 @@ begin
         fScene.RendererList.Items[I].FlagRebuildALLFrames;
 end;
 
+procedure TvgObjectStore.SetLightingMode(const Value: TvgLightingMode);
+begin
+  if Value = fLightingMode then Exit;
+  fLightingMode := Value;
+  RebuildLightingPipelines;
+end;
+
+procedure TvgObjectStore.SetLightingAmbient(const Value: Single);
+begin
+  if IsNan(Value) or IsInfinite(Value) then
+    raise EArgumentOutOfRangeException.Create('AmbientLight must be finite');
+  if fLightingAmbient = EnsureRange(Value, 0, 1) then Exit;
+  fLightingAmbient := EnsureRange(Value, 0, 1);
+  RebuildLightingPipelines;
+end;
+
+procedure TvgObjectStore.RebuildLightingPipelines;
+var I: Integer;
+begin
+  if not Assigned(fGraphicPipes) or (fGraphicPipes.Count = 0) or
+     not Assigned(fScene) or not Assigned(fScene.RendererList) then Exit;
+  for I := 0 to fScene.RendererList.Count - 1 do
+    if Assigned(fScene.RendererList[I]) then
+      DisConnectDataFromSceneandRenderer(fScene.RendererList[I]);
+  fScene.ConnectStoreLive(Self);
+  fScene.NotifyDataChanged(Self);
+end;
+
 procedure TvgObjectStore.UpdateGraphicPipeline(aPipe: TvgGraphicPipeline);
+  procedure Constant(ID: Integer; const Name: String;
+    Kind: TvgSpecialisationType; const Value: String);
+  var I: Integer; Item: TvgShaderSpecialisationItem;
+  begin
+    Item := nil;
+    for I := 0 to aPipe.FragmentS.SpecialConst.Count - 1 do
+      if aPipe.FragmentS.SpecialConst[I].ConstantID = ID then Item := aPipe.FragmentS.SpecialConst[I];
+    if not Assigned(Item) then Item := aPipe.FragmentS.SpecialConst.Add;
+    Item.Name := Name; Item.ConstantID := ID;
+    Item.SpecType := Kind; Item.SpecTValue := Value;
+  end;
 begin
   inherited UpdateGraphicPipeline(aPipe);
   if not Assigned(aPipe) then Exit;
+
+  if IsVertexTypeSet(vdtNormal) and
+     (Topology in [TRIANGLE_LIST, TRIANGLE_STRIP, TRIANGLE_FAN]) then
+  begin
+    Constant(11, 'VG_LIGHTING_MODE', TS_INTEGER, IntToStr(Ord(fLightingMode)));
+    Constant(10, 'VG_AMBIENT', TS_SINGLE, FloatToStr(fLightingAmbient));
+  end;
 
   // After the renderer's ConfigureGraphicPipelineFromRenderPass, which turns
   // the depth test on for every pipeline of a render pass with a depth
@@ -3965,9 +4022,7 @@ end;
 // Two lights the same light: what a placed copy is found by in Scene.Lights.
 function LightSame(const A, B: TvgLight): Boolean;
 begin
-  Result := (A.Name = B.Name) and (A.LightType = B.LightType) and
-            (A.Position.x = B.Position.x) and (A.Position.y = B.Position.y) and (A.Position.z = B.Position.z) and
-            (A.Direction.x = B.Direction.x) and (A.Direction.y = B.Direction.y) and (A.Direction.z = B.Direction.z);
+  Result := (A.Identity <> 0) and (A.Identity = B.Identity);
 end;
 
 function PlaceLight(const aLight: TvgLight; const aWorld: TpvMatrix4x4D): TvgLight;
@@ -4109,6 +4164,7 @@ end;
 
 procedure TvgObjectSet.LoadFinished(aFirstLight: Integer);
   Var I : Integer;
+      L : TvgLight;
 begin
   fRests.Clear;
   fPlaced         := vgIdentityD;
@@ -4119,7 +4175,13 @@ begin
   fPlacedLights := nil;
   If assigned(fScene) and assigned(fScene.fLights) then
     For I := aFirstLight to fScene.fLights.Count - 1 do
-      fRestLights := fRestLights + [fScene.fLights[I]];
+    Begin
+      L := fScene.fLights[I];
+      Inc(fScene.fNextLightIdentity);
+      L.Identity := fScene.fNextLightIdentity;
+      fScene.fLights[I] := L;
+      fRestLights := fRestLights + [L];
+    End;
   fPlacedLights := Copy(fRestLights);
 
   ApplyTransform;
@@ -5521,6 +5583,17 @@ var
   I         : Integer;
   LodView   : TvgLodView;
 begin
+  // Lights are already world-space (see TvgLight); narrowed to GPU layout
+  // and made WorldOrigin-relative here, same as the VP matrix and vertex
+  // data, so the shader never sees a survey-sized number.
+  if Assigned(fLights) then
+  begin
+    SetLength(GPULights, fLights.Count);
+    for I := 0 to fLights.Count - 1 do
+      GPULights[I] := TvgLightToGPUData(fLights[I], fWorldOrigin);
+  end;
+  aTarget.SetLightData(aFrameIndex, GPULights);
+
   // No camera means no cull volume.  PrepareGlobalAndSceneDescriptors has
   // already invalidated the previous one, so leaving now draws everything -
   // which is the only safe answer when we cannot say what is in view.
@@ -5586,17 +5659,6 @@ begin
   // picture would, so the tiles agree on their levels.
   LodView.PixelScale := LodView.PixelScale * Cam.CaptureWindowScale;
   aTarget.SetLodView(LodView);
-
-  // Lights are already world-space (see TvgLight); narrowed to GPU layout
-  // and made WorldOrigin-relative here, same as the VP matrix and vertex
-  // data, so the shader never sees a survey-sized number.
-  if Assigned(fLights) then
-  begin
-    SetLength(GPULights, fLights.Count);
-    for I := 0 to fLights.Count - 1 do
-      GPULights[I] := TvgLightToGPUData(fLights[I], fWorldOrigin);
-  end;
-  aTarget.SetLightData(aFrameIndex, GPULights);
 
   // Future global data � each also receives the correct per-renderer context:
   // aTarget.SetTimeData(aFrameIndex, fTimeAccumulator);

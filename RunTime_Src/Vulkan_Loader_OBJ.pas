@@ -59,7 +59,6 @@ type
   TvgOBJShadedStore = class(TvgObjectStore)
   private
     fShading: TvgOBJShading;
-    fAmbient: Single;
     procedure SetShading(const Value: TvgOBJShading);
     procedure SetAmbient(const Value: Single);
     procedure RebuildPipelines;
@@ -77,7 +76,7 @@ type
       its pipelines (main thread). }
     property Shading: TvgOBJShading read fShading write SetShading default osSmooth;
     // Brightness of a surface seen edge-on, 0..1; face-on it is 1.
-    property Ambient: Single read fAmbient write SetAmbient;
+    property Ambient: Single read fLightingAmbient write SetAmbient;
   end;
 
   // Scene-owned data: remains available even when vgLoadSceneFile frees its
@@ -187,7 +186,7 @@ constructor TvgOBJShadedStore.Create(AOwner: TComponent);
 begin
   inherited;
   fShading := osSmooth;
-  fAmbient := 0.35;
+  fLightingAmbient := 0.35;
 end;
 
 procedure TvgOBJShadedStore.SetShading(const Value: TvgOBJShading);
@@ -199,9 +198,7 @@ end;
 
 procedure TvgOBJShadedStore.SetAmbient(const Value: Single);
 begin
-  if fAmbient = EnsureRange(Value, 0, 1) then Exit;
-  fAmbient := EnsureRange(Value, 0, 1);
-  RebuildPipelines;
+  AmbientLight := Value;
 end;
 
 // Shading and Ambient are specialization constants, baked into the pipeline:
@@ -244,7 +241,7 @@ begin
     SetFragmentConstant(GP, 9, 'SHADING', TS_INTEGER, IntToStr(Ord(fShading)))
   else SetFragmentConstant(GP, 9, 'SHADING', TS_INTEGER, IntToStr(Ord(osUnlit)));
   // The shared specialization setter parses using the current locale.
-  SetFragmentConstant(GP, 10, 'AMBIENT', TS_SINGLE, FloatToStr(fAmbient));
+  SetFragmentConstant(GP, 10, 'VG_AMBIENT', TS_SINGLE, FloatToStr(fLightingAmbient));
 end;
 
 procedure TvgOBJObjectStore.ConfigureGraphicPipeline(GP: TvgGraphicPipeline);

@@ -1,5 +1,8 @@
 # Tests
 
+`LightOwnershipTest` checks independent placement, reordering, unload and reload
+of object-set lights with identical names and transforms.
+
 Console test programs that compile the real runtime units and assert against
 them. Each one is a plain `.dpr` with no test framework to install: it prints a
 line per check and exits non-zero if any check failed.
