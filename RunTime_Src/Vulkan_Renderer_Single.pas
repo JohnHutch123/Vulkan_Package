@@ -150,7 +150,6 @@ Begin
           If Assigned(SP) then
           Begin
             SP.UploadGraphicPipeDescriptorSet(aTask,RW) ;
-            SP.UpLoadRenderNodeData(aTask, RW) ;
           End;
         end;
 
