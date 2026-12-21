@@ -1,4 +1,5 @@
 param(
+  [string]$Test = 'StorageGpuTest',
   [string]$BdsPath = $env:BDS,
   [string]$PasVulkanPath = $env:PASVULKAN
 )
@@ -43,13 +44,13 @@ $unitPaths = @(
 $compilerArgs = @(
   '-Q', '-B', '--no-config', '-NSSystem;System.Win;Winapi;Vcl;Vcl.Imaging;Data;Xml',
   ('-U' + ($unitPaths -join ';')), ('-I' + (Join-Path $repoPath 'RunTime_Src')),
-  ('-N' + $outPath), ('-E' + $outPath), (Join-Path $PSScriptRoot 'StorageGpuTest.dpr')
+  ('-N' + $outPath), ('-E' + $outPath), (Join-Path $PSScriptRoot "$Test.dpr")
 )
-$buildLog = Join-Path $outPath 'StorageGpuTest.build.log'
+$buildLog = Join-Path $outPath "$Test.build.log"
 & (Join-Path $BdsPath 'bin\dcc64.exe') @compilerArgs *> $buildLog
 if ($LASTEXITCODE -ne 0) {
   Get-Content -LiteralPath $buildLog
   exit 1
 }
-& (Join-Path $outPath 'StorageGpuTest.exe')
+& (Join-Path $outPath "$Test.exe")
 exit $LASTEXITCODE

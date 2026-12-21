@@ -356,7 +356,7 @@ begin
     Info.layout              := fLayout;
     Info.renderPass          := fRenderPass;
     Info.basePipelineIndex   := -1;
-    VulkanCheckResult(fDevice.Commands.CreateGraphicsPipelines(fDevice.Handle, VK_NULL_HANDLE, 1, @Info, nil, @fPipeline));
+    VulkanCheckResult(fDevice.Commands.CreateGraphicsPipelines(fDevice.Handle, vgPipelineCacheFor(fDevice), 1, @Info, nil, @fPipeline));
   finally
     fDevice.Commands.DestroyShaderModule(fDevice.Handle, V, nil);
     if F <> VK_NULL_HANDLE then
