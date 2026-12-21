@@ -216,6 +216,7 @@
         <DCCReference Include="..\RunTime_Src\Vulkan_Components_Camera.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_HUD.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_GPUTimer.pas"/>
+        <DCCReference Include="..\RunTime_Src\Vulkan_FramePasses.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_CullTree.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_Components_DataStore.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_Components_PointerValidation.pas"/>

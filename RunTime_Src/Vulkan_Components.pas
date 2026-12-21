@@ -88,7 +88,8 @@ uses
   Vulkan_Components_PointerValidation,
   Vulkan_PixelInfo,
   Vulkan_HUD,
-  Vulkan_GPUTimer;                   // TvgGPUFrameTimer - TvgLinker.GPUTiming
+  Vulkan_GPUTimer,                   // TvgGPUFrameTimer - TvgLinker.GPUTiming
+  Vulkan_FramePasses;                // TvgFramePassList - the frame as passes
 
 
 Const
@@ -5354,14 +5355,24 @@ TvgBaseComponent = class(TComponent)
     fHUDStaging                 : TpvVulkanBuffer;
     fHUDImageLayout             : TVkImageLayout;
 
-    fSwapImageLayout            : TVkImageLayout;
-    //Layout the acquired swapchain image is left in by what has been recorded
-    //so far this frame.  StartFramePrepare starts it at PRESENT_SRC - what a
-    //renderer drawing straight to the screen leaves behind (the classic
-    //render pass's finalLayout).  The dynamic-rendering path and
-    //RecordPresentBlit update it; RecordHUDOverlay reads it to transition only
-    //when it has to, and RecordPresentAndHUD uses it to guarantee the image is
-    //presentable whatever the HUD did.
+    fPasses                     : TvgFramePassList;
+    fSwapFI                     : TvgFrameImage;
+    fFrameFI                    : TvgFrameImage;
+    //The frame as passes (Vulkan_FramePasses), and the two images every frame
+    //touches: the swapchain image acquired this frame and the offscreen image
+    //(RT_FRAME; no image otherwise).  Each records where its image stands -
+    //layout, and the work a barrier out of it must wait for - and every
+    //barrier on them goes through fPasses, so the scene, the blit, the stereo
+    //composite and the HUD never disagree about it.
+    //
+    //StartFramePrepare resets both after the acquire (ResetFrameImages):
+    //  - the swapchain image as PRESENT_SRC written at COLOR_ATTACHMENT_OUTPUT,
+    //    what a renderer drawing straight to the screen leaves behind (the
+    //    classic render pass's finalLayout).  Every path that overwrites it
+    //    discards it, so its barrier starts from UNDEFINED, at the stage the
+    //    submit waits on the acquire semaphore at.
+    //  - the offscreen image in COLOR_ATTACHMENT_OPTIMAL, where it rests
+    //    between frames, holding the last render.
 
     fHUDCaptured                : Boolean;
     fHUDCapturedOn              : Boolean;
@@ -5384,6 +5395,11 @@ TvgBaseComponent = class(TComponent)
      fPrepareFrameTime,
      fPresentFrameTime       : Int64;   //elapsed time in ms
   {$ENDIF}
+
+    Function  GetSwapImageLayout: TVkImageLayout;
+    Property  fSwapImageLayout: TVkImageLayout read GetSwapImageLayout;
+    //What the swapchain image's layout field used to be, for code that read
+    //it (tests); SwapImage.Layout is the same.
 
     Function SetDisabled:Boolean;  override;
     Function SetEnabled:Boolean;   override  ;
@@ -5416,8 +5432,19 @@ TvgBaseComponent = class(TComponent)
     //layers are drawn into the swapchain image by TvgStereoComposer.
 
     Procedure RecordSwapImagePresentable(aCommandBuffer : TvgCommandBuffer);
-    //Transitions the acquired swapchain image TRANSFER_DST -> PRESENT_SRC if
-    //it is not presentable yet (fSwapImageLayout).  No-op otherwise.
+    //Transitions the acquired swapchain image to PRESENT_SRC if it is not
+    //presentable yet (SwapImage.Layout).  No-op otherwise.
+
+    Procedure ResetFrameImages;
+    //Points SwapImage and FrameImage at this frame's images and resets their
+    //state - see fPasses.  Called after the acquire.
+
+    Function  BarrierEmitter(aCommandBuffer : TvgCommandBuffer): TvgBarrierEmit;
+    //Records the pass list's barriers into aCommandBuffer.
+
+    Procedure RunPasses(aCommandBuffer : TvgCommandBuffer);
+    //Executes FramePasses into aCommandBuffer, one GPU timing section per
+    //pass, then opens the 'Other' section for whatever follows.
 
     procedure PrepareFrameToScreenCommand(const aCommandBuffer    : TvgCommandBuffer;
                                             const aBackBufferImage: TpvVulkanImage; // your off-screen image when fUseImageBuffer=True
@@ -5444,7 +5471,7 @@ TvgBaseComponent = class(TComponent)
     //Ends the frame's recording once the scene is in: the offscreen ->
     //swapchain blit (a no-op for a screen target), then the HUD when
     //Linker.HUDEnabled, then whatever leaves the acquired swapchain image
-    //PRESENT_SRC (fSwapImageLayout).  Record it into FrameCommandBuffer
+    //PRESENT_SRC - as passes: see AddPresentPasses.  Record it into FrameCommandBuffer
     //after the scene and before EndRecording.
     //TvgBaseRenderEngine.StartRenderEnginePrepare calls it; it is public for
     //renderers that end their frames elsewhere, as the comm-thread sample
@@ -5460,6 +5487,31 @@ TvgBaseComponent = class(TComponent)
     //RecordPresentAndHUD reads them when it runs, as before.
 
     Function HUDEnabledForFrame: Boolean;
+
+    Procedure CheckFrameImages;
+    //Resets SwapImage / FrameImage if they no longer point at this frame's
+    //images (the offscreen image was rebuilt, say).  Cheap; every method that
+    //records barriers on them calls it first.
+
+    Procedure TransitionImage(aCommandBuffer : TvgCommandBuffer; aImage : TvgFrameImage;
+                              aUse : TvgImageUse; aDiscard : Boolean = False;
+                              aSrcQueueFamily : TvkUint32 = VK_QUEUE_FAMILY_IGNORED;
+                              aDstQueueFamily : TvkUint32 = VK_QUEUE_FAMILY_IGNORED);
+    //Makes SwapImage or FrameImage ready for aUse now, recording the barrier
+    //into aCommandBuffer - none when it already is.  aDiscard: what is in it
+    //is not needed.
+
+    Procedure AddPresentPasses(aCommandBuffer : TvgCommandBuffer; aSceneReused : Boolean);
+    //Appends to FramePasses what follows the scene: the offscreen blit or the
+    //stereo composite, the HUD when HUDEnabledForFrame, and 'Present', which
+    //leaves the swapchain image PRESENT_SRC.  RecordPresentAndHUD runs exactly
+    //these; TvgBaseRenderEngine.StartRenderEnginePrepare runs them after its
+    //own Uploads and Scene passes.
+
+    Property FramePasses : TvgFramePassList read fPasses;
+    //This frame's passes, rebuilt each time it is recorded.
+    Property SwapImage   : TvgFrameImage read fSwapFI;
+    Property FrameImage  : TvgFrameImage read fFrameFI;
     //Linker.HUDEnabled as CaptureHUD took it for this frame, or as it is now
     //if nothing was captured.  RecordPresentAndHUD draws the HUD exactly when
     //this is True, so it is also what CmdEndDynamicRendering's aHUDFollows
@@ -6186,7 +6238,17 @@ TvgBaseComponent = class(TComponent)
     Procedure PrepareDynamicRenderingState(ImageIndex:Integer; aFrame:TvgFrame; const aRenderArea:TVkRect2D);
     Procedure CmdDynamicRenderingBeginBarriers(aCB:TvgCommandBuffer);
 
+    Function  DRTargetImage: TvgFrameImage;
+    //The frame's swapchain or offscreen image when it is the dynamic-rendering
+    //colour target (fDRState), else nil.
+
     Procedure CmdDynamicRenderingEndBarriers(aCB:TvgCommandBuffer; aHUDFollows:Boolean);
+
+    Procedure RecordClassicScene(ImageIndex:Integer; aFrame:TvgFrame;
+                                 const RP:TVkRenderPassBeginInfo; RenderImage:TVkImage;
+                                 aPresentToClear, aClearToPresent:TVkImageMemoryBarrier);
+    //The scene through the classic VkRenderPass (rmStandard): the Scene
+    //pass's body when dynamic rendering is not in use.
 
     Procedure ConfigureGraphicPipelineFromRenderPass(GP:TvgGraphicPipeline);  Virtual;
 
@@ -13879,12 +13941,27 @@ begin
   fDRState.Active := True;
 end;
 
+function TvgBaseRenderEngine.DRTargetImage: TvgFrameImage;
+begin
+  Result := nil;
+  If not assigned(fDRState.Frame) then exit;
+  fDRState.Frame.CheckFrameImages;
+  If (fDRState.ColorImage <> VK_NULL_HANDLE) and assigned(fDRState.Frame.SwapImage) and
+     (fDRState.Frame.SwapImage.Image = fDRState.ColorImage) then
+    Result := fDRState.Frame.SwapImage
+  else
+  If (fDRState.ColorImage <> VK_NULL_HANDLE) and assigned(fDRState.Frame.FrameImage) and
+     (fDRState.Frame.FrameImage.Image = fDRState.ColorImage) then
+    Result := fDRState.Frame.FrameImage;
+end;
+
 procedure TvgBaseRenderEngine.CmdDynamicRenderingBeginBarriers(aCB:TvgCommandBuffer);
   Var
       Barriers : array[0..2] of TVkImageMemoryBarrier;
       Count    : Integer;
       Aspect   : TVkImageAspectFlags;
       Stages   : TVkPipelineStageFlags;
+      TargetFI : TvgFrameImage;
 
   procedure Add(aImage: TVkImage; aAspect: TVkImageAspectFlags;
                 aSrcAccess, aDstAccess: TVkAccessFlags; aNewLayout: TVkImageLayout);
@@ -13912,10 +13989,18 @@ begin
   //Every attachment is cleared on load, so each starts from UNDEFINED: the
   //old contents are discarded, which also means no queue-family ownership
   //transfer is needed even when present and graphics are different families.
-  Add(fDRState.ColorImage, TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
-      TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
-      TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT) or TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT),
-      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+  //
+  //The colour target is the frame's swapchain or offscreen image, so its
+  //barrier goes through the frame's pass list, which knows where it stands
+  //(and records nothing when a declared Scene pass already did it).
+  TargetFI := DRTargetImage;
+  If assigned(TargetFI) then
+    fDRState.Frame.TransitionImage(aCB, TargetFI, iuColorAttachment, True)
+  else
+    Add(fDRState.ColorImage, TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
+        TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
+        TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT) or TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT),
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 
   If fDRState.HasMSAA then
     Add(fDRState.MSAAImage, TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
@@ -13958,6 +14043,7 @@ procedure TvgBaseRenderEngine.CmdDynamicRenderingEndBarriers(aCB:TvgCommandBuffe
       Barrier   : TVkImageMemoryBarrier;
       PresentQ,
       GraphicsQ : TvkInt32;
+      TargetFI  : TvgFrameImage;
 begin
   If not assigned(aCB) then exit;
 
@@ -13967,6 +14053,28 @@ begin
   If fLinker.RenderTarget <> RT_SCREEN then exit;
   If fDRState.ColorImage = VK_NULL_HANDLE then exit;
 
+  PresentQ  := fLinker.ScreenDevice.QueuePresentation.FamilyIndex;
+  GraphicsQ := fLinker.ScreenDevice.QueueGraphics.FamilyIndex;
+
+  TargetFI := DRTargetImage;
+  If assigned(TargetFI) then
+  Begin
+    If aHUDFollows then
+      //Straight to where the HUD blits want it.  Going via PRESENT_SRC, as a
+      //render pass's finalLayout must, costs the HUD a transition back whose
+      //source is BOTTOM_OF_PIPE - a full pipeline drain every frame.
+      fDRState.Frame.TransitionImage(aCB, TargetFI, iuTransferDst)
+    else
+    If PresentQ <> GraphicsQ then
+      //Separate present family: release the image to it, as the classic path does.
+      fDRState.Frame.TransitionImage(aCB, TargetFI, iuPresent, False,
+                                     TvkUint32(GraphicsQ), TvkUint32(PresentQ))
+    else
+      fDRState.Frame.TransitionImage(aCB, TargetFI, iuPresent);
+    exit;
+  End;
+
+  //Not one of the frame's images (no frame): as before the pass list.
   FillChar(Barrier, SizeOf(Barrier), #0);
   Barrier.sType                       := VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
   Barrier.image                       := fDRState.ColorImage;
@@ -13980,35 +14088,23 @@ begin
 
   If aHUDFollows then
   Begin
-    //Straight to where the HUD blits want it.  Going via PRESENT_SRC, as a
-    //render pass's finalLayout must, costs the HUD a transition back whose
-    //source is BOTTOM_OF_PIPE - a full pipeline drain every frame.
     Barrier.newLayout     := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     Barrier.dstAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
     aCB.CmdPipelineBarrier(TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
                            TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
                            0, 0, nil, 0, nil, 1, @Barrier);
-    If assigned(fDRState.Frame) then
-      fDRState.Frame.fSwapImageLayout := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   End else
   Begin
     Barrier.newLayout     := VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     Barrier.dstAccessMask := 0;    //presentation is ordered by the render-finished semaphore
-
-    //Separate present family: release the image to it, as the classic path does.
-    PresentQ  := fLinker.ScreenDevice.QueuePresentation.FamilyIndex;
-    GraphicsQ := fLinker.ScreenDevice.QueueGraphics.FamilyIndex;
     If PresentQ <> GraphicsQ then
     Begin
       Barrier.srcQueueFamilyIndex := TvkUint32(GraphicsQ);
       Barrier.dstQueueFamilyIndex := TvkUint32(PresentQ);
     End;
-
     aCB.CmdPipelineBarrier(TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
                            TVkPipelineStageFlags(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT),
                            0, 0, nil, 0, nil, 1, @Barrier);
-    If assigned(fDRState.Frame) then
-      fDRState.Frame.fSwapImageLayout := VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
   End;
 end;
 
@@ -14033,11 +14129,18 @@ begin
 end;
 
 procedure TvgBaseRenderEngine.CmdEndDynamicRendering(aCB:TvgCommandBuffer; aHUDFollows:Boolean);
+  Var TargetFI : TvgFrameImage;
 begin
   CustomAssert(assigned(aCB),'Command buffer not assigned',Self);
   CustomAssert(fDRState.Active,'Dynamic rendering was not begun',Self);
 
   aCB.CmdEndRendering;
+
+  //The scene drew into the target: what follows is ordered after it.
+  TargetFI := DRTargetImage;
+  If assigned(TargetFI) then
+    TargetFI.MarkUsed;
+
   CmdResolveStereoLayer(aCB, fDRState.Frame);
   CmdDynamicRenderingEndBarriers(aCB, aHUDFollows);
   fDRState.Active := False;
@@ -14106,6 +14209,14 @@ begin
   aCB.CmdPipelineBarrier(TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
                          TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
                          0, 0, nil, 0, nil, 2, @Barriers[0]);
+
+  //The offscreen image is back where it rests, holding the scene: tell the
+  //frame's pass list, so the next barrier on it starts from here.
+  aFrame.CheckFrameImages;
+  If assigned(aFrame.FrameImage) and (aFrame.FrameImage.Image = Barriers[1].image) then
+    aFrame.FrameImage.Assume(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, iuColorAttachment,
+                             TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
+                             TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT));
 end;
 
 procedure TvgBaseRenderEngine.PrepareSceneObjectData(aFrame: TvgFrame);
@@ -14136,6 +14247,83 @@ begin
   end;
 end;
 
+procedure TvgBaseRenderEngine.RecordClassicScene(ImageIndex:Integer; aFrame:TvgFrame;
+  const RP:TVkRenderPassBeginInfo; RenderImage:TVkImage;
+  aPresentToClear, aClearToPresent:TVkImageMemoryBarrier);
+  Var
+      CurrentSubPass : TvkUint32;
+      SP             : TvgSubPass;
+      I              : Integer;
+begin
+      If   (fLinker.RenderTarget=RT_SCREEN) and
+           (fLinker.ScreenDevice.fPresentQueue.fQueueFamilyIndex<>fLinker.ScreenDevice.fGraphicsQueue.fQueueFamilyIndex) then
+      Begin
+
+          aPresentToClear.image   := RenderImage;
+                                           //was
+
+          fCurrentPrepareFrame.FrameCommandBuffer.CmdPipelineBarrier(
+                                TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),   //srcStageMask:TVkPipelineStageFlags;
+                                TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),   //dstStageMask:TVkPipelineStageFlags;
+                                0,   //dependencyFlags:TVkDependencyFlags;
+                                0,   //memoryBarrierCount:TvkUint32;
+                                nil, //aMemoryBarriers:PVkMemoryBarrier;
+                                0,   //bufferMemoryBarrierCount:TvkUint32
+                                nil, //aBufferMemoryBarriers:PVkBufferMemoryBarrier
+                                1,     //imageMemoryBarrierCount:TvkUint32
+                                @aPresentToClear);  // aImageMemoryBarriers:PVkImageMemoryBarrier
+
+        end;
+
+
+        fCurrentPrepareFrame.FrameCommandBuffer.CmdBeginRenderPass( @RP, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);    //important
+
+        If assigned(fRenderPass) and assigned(fRenderPass.SubPasses) and (fRenderPass.SubPasses.count>0) then
+        for I := 0 to fRenderPass.SubPasses.count-1 do
+        Begin
+           SP             := fRenderPass.SubPasses.Items[I];
+           CurrentSubPass := I;
+
+           case SP.SubPassMode of
+             SPT_SIMPLE,
+             SPT_G_BUFFER            : AddSceneRenderCommands(ImageIndex, aFrame, CurrentSubPass);
+
+
+           end;
+
+
+           if (fRenderPass.SubPasses.count>1) and (I<fRenderPass.SubPasses.count-1) then
+           Begin
+           //   inc(CurrentSubPass);
+              fCurrentPrepareFrame.FrameCommandBuffer.CmdNextSubpass( VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+           End;
+        End;
+
+
+        fCurrentPrepareFrame.FrameCommandBuffer.CmdEndRenderPass;
+
+        CmdResolveStereoLayer(fCurrentPrepareFrame.FrameCommandBuffer, fCurrentPrepareFrame);
+
+        If (fLinker.RenderTarget=RT_SCREEN) and
+           (fLinker.ScreenDevice.fPresentQueue.fQueueFamilyIndex<>fLinker.ScreenDevice.fGraphicsQueue.fQueueFamilyIndex)  then
+        Begin
+            aClearToPresent.image  := RenderImage;
+                                       // was
+
+            fCurrentPrepareFrame.FrameCommandBuffer.CmdPipelineBarrier(
+                                  TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),//srcStageMask:TVkPipelineStageFlags;
+                                  TVkPipelineStageFlags(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT),         //dstStageMask:TVkPipelineStageFlags;
+                                  0,   //dependencyFlags:TVkDependencyFlags;
+                                  0,   //memoryBarrierCount:TvkUint32;
+                                  nil, //aMemoryBarriers:PVkMemoryBarrier;
+                                  0,   //bufferMemoryBarrierCount:TvkUint32
+                                  nil, //aBufferMemoryBarriers:PVkBufferMemoryBarrier
+                                  1,     //imageMemoryBarrierCount:TvkUint32
+                                 @aClearToPresent);  // aImageMemoryBarriers:PVkImageMemoryBarrier
+
+        end;
+end;
+
 procedure TvgBaseRenderEngine.StartRenderEnginePrepare(ImageIndex:Integer; aFrame:TvgFrame);
   Var
       VK_presentToClear  : TVkImageMemoryBarrier  ;
@@ -14143,12 +14331,12 @@ procedure TvgBaseRenderEngine.StartRenderEnginePrepare(ImageIndex:Integer; aFram
       VK_ImageSub        : TVkImageSubresourceRange;
       RP                 : TVkRenderPassBeginInfo;
       aRenderArea        : TVkRect2D;
-      CurrentSubPass     : TvkUint32;
-      SP                 : TvgSubPass;
-      I                  : Integer;
       RenderImage        : TVkImage;
       DynamicPath        : Boolean;
       HUDFollows         : Boolean;
+      CB                 : TvgCommandBuffer;
+      Passes             : TvgFramePassList;
+      ScenePass          : TvgFramePass;
 
 
 begin
@@ -14254,105 +14442,78 @@ begin
   Try
     If Assigned(fCurrentPrepareFrame.FrameCommandBuffer) then
     Begin
-        fCurrentPrepareFrame.FrameCommandBuffer.PrepareForRecording ;
-        fCurrentPrepareFrame.FrameCommandBuffer.BeginRecording;
+        CB := fCurrentPrepareFrame.FrameCommandBuffer;
+        CB.PrepareForRecording ;
+        CB.BeginRecording;
+
+        //The frame as passes, in this order, all into this one command buffer
+        //and one submit: Uploads, Scene, then the offscreen blit or stereo
+        //composite, the HUD and Present (TvgFrame.AddPresentPasses).  The
+        //pass list puts the barriers between them; GPU timing gets a section
+        //per pass.
+        Passes := fCurrentPrepareFrame.FramePasses;
+        Passes.ClearPasses;
+        fCurrentPrepareFrame.CheckFrameImages;
 
         // All copies precede either kind of render pass and share its submit
         // and fence. No CPU/GPU round trip for every dirty store.
-        fCurrentPrepareFrame.FrameCommandBuffer.GPUSection('Uploads');
-        PrepareSceneObjectData(fCurrentPrepareFrame);
+        Passes.AddPass('Uploads',
+          procedure(aPass: TvgFramePass)
+          begin
+            PrepareSceneObjectData(fCurrentPrepareFrame);
+          end);
 
-        //everything from here to the present blit, both render paths
-        fCurrentPrepareFrame.FrameCommandBuffer.GPUSection('Scene');
+        ScenePass := Passes.AddPass('Scene',
+          procedure(aPass: TvgFramePass)
+          begin
+            If DynamicPath then
+            Begin
+              CmdBeginDynamicRendering(CB, ImageIndex, aFrame);
 
+              If assigned(fRenderPass) and assigned(fRenderPass.SubPasses) and (fRenderPass.SubPasses.count>0) then
+                AddSceneRenderCommands(ImageIndex, aFrame, 0);
+
+              CmdEndDynamicRendering(CB, HUDFollows);
+            End else
+            Begin
+              RecordClassicScene(ImageIndex, aFrame, RP, RenderImage, VK_presentToClear, VK_ClearToPresent);
+
+              //The render pass's own layouts moved the target on: record
+              //where it left it (finalLayout - PRESENT_SRC on screen, the
+              //resting COLOR_ATTACHMENT_OPTIMAL offscreen).
+              If fLinker.RenderTarget = RT_SCREEN then
+                fCurrentPrepareFrame.SwapImage.Assume(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, iuColorAttachment,
+                  TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
+                  TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT))
+              else
+                fCurrentPrepareFrame.FrameImage.Assume(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, iuColorAttachment,
+                  TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
+                  TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT));
+            End;
+          end);
+
+        //What the scene draws into.  Dynamic rendering clears it, so it is
+        //declared discarded and the pass list does the transition; a classic
+        //render pass makes its own (initialLayout), so nothing is declared
+        //and the target simply holds the picture afterwards.
         If DynamicPath then
         Begin
-          CmdBeginDynamicRendering(fCurrentPrepareFrame.FrameCommandBuffer, ImageIndex, aFrame);
-
-          If assigned(fRenderPass) and assigned(fRenderPass.SubPasses) and (fRenderPass.SubPasses.count>0) then
-            AddSceneRenderCommands(ImageIndex, aFrame, 0);
-
-          CmdEndDynamicRendering(fCurrentPrepareFrame.FrameCommandBuffer, HUDFollows);
+          If fLinker.RenderTarget = RT_FRAME then
+            ScenePass.UseImage(fCurrentPrepareFrame.FrameImage, iuColorAttachment, True)
+          else
+            ScenePass.UseImage(fCurrentPrepareFrame.SwapImage, iuColorAttachment, True);
         End else
-        Begin
+          fCurrentPrepareFrame.SwapImage.HasContent := True;
 
-      If   (fLinker.RenderTarget=RT_SCREEN) and
-           (fLinker.ScreenDevice.fPresentQueue.fQueueFamilyIndex<>fLinker.ScreenDevice.fGraphicsQueue.fQueueFamilyIndex) then
-      Begin
+        //Offscreen targets append the blit to the swapchain image HERE, into
+        //the same buffer as the render, so the whole frame is one submit.  It
+        //is a no-op when rendering straight to the screen.  HUD is applied
+        //after the scene (blit or direct render) and before present.
+        fCurrentPrepareFrame.AddPresentPasses(CB, False);
 
-          VK_presentToClear.image   := RenderImage;
-                                           //was
+        fCurrentPrepareFrame.RunPasses(CB);
 
-          fCurrentPrepareFrame.FrameCommandBuffer.CmdPipelineBarrier(
-                                TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),   //srcStageMask:TVkPipelineStageFlags;
-                                TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),   //dstStageMask:TVkPipelineStageFlags;
-                                0,   //dependencyFlags:TVkDependencyFlags;
-                                0,   //memoryBarrierCount:TvkUint32;
-                                nil, //aMemoryBarriers:PVkMemoryBarrier;
-                                0,   //bufferMemoryBarrierCount:TvkUint32
-                                nil, //aBufferMemoryBarriers:PVkBufferMemoryBarrier
-                                1,     //imageMemoryBarrierCount:TvkUint32
-                                @VK_PresentToClear);  // aImageMemoryBarriers:PVkImageMemoryBarrier
-
-        end;
-
-
-        fCurrentPrepareFrame.FrameCommandBuffer.CmdBeginRenderPass( @RP, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);    //important
-
-        If assigned(fRenderPass) and assigned(fRenderPass.SubPasses) and (fRenderPass.SubPasses.count>0) then
-        for I := 0 to fRenderPass.SubPasses.count-1 do
-        Begin
-           SP             := fRenderPass.SubPasses.Items[I];
-           CurrentSubPass := I;
-
-           case SP.SubPassMode of
-             SPT_SIMPLE,
-             SPT_G_BUFFER            : AddSceneRenderCommands(ImageIndex, aFrame, CurrentSubPass);
-
-
-           end;
-
-
-           if (fRenderPass.SubPasses.count>1) and (I<fRenderPass.SubPasses.count-1) then
-           Begin
-           //   inc(CurrentSubPass);
-              fCurrentPrepareFrame.FrameCommandBuffer.CmdNextSubpass( VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
-           End;
-        End;
-
-
-        fCurrentPrepareFrame.FrameCommandBuffer.CmdEndRenderPass;
-
-        CmdResolveStereoLayer(fCurrentPrepareFrame.FrameCommandBuffer, fCurrentPrepareFrame);
-
-        If (fLinker.RenderTarget=RT_SCREEN) and
-           (fLinker.ScreenDevice.fPresentQueue.fQueueFamilyIndex<>fLinker.ScreenDevice.fGraphicsQueue.fQueueFamilyIndex)  then
-        Begin
-            VK_ClearToPresent.image  := RenderImage;
-                                       // was
-
-            fCurrentPrepareFrame.FrameCommandBuffer.CmdPipelineBarrier(
-                                  TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),//srcStageMask:TVkPipelineStageFlags;
-                                  TVkPipelineStageFlags(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT),         //dstStageMask:TVkPipelineStageFlags;
-                                  0,   //dependencyFlags:TVkDependencyFlags;
-                                  0,   //memoryBarrierCount:TvkUint32;
-                                  nil, //aMemoryBarriers:PVkMemoryBarrier;
-                                  0,   //bufferMemoryBarrierCount:TvkUint32
-                                  nil, //aBufferMemoryBarriers:PVkBufferMemoryBarrier
-                                  1,     //imageMemoryBarrierCount:TvkUint32
-                                 @VK_ClearToPresent);  // aImageMemoryBarriers:PVkImageMemoryBarrier
-
-        end;
-
-        End;
-
-       //Offscreen targets append the blit to the swapchain image HERE, into
-       //the same buffer as the render, so the whole frame is one submit.  It
-       //is a no-op when rendering straight to the screen.  HUD is applied
-       //after the scene (blit or direct render) and before present.
-       fCurrentPrepareFrame.RecordPresentAndHUD(fCurrentPrepareFrame.FrameCommandBuffer, False);
-
-       fCurrentPrepareFrame.FrameCommandBuffer.EndRecording;
+        CB.EndRecording;
 
     End;
 
@@ -26911,14 +27072,163 @@ constructor TvgFrame.Create(AOwner: TComponent);
 begin
   inherited;
   fHUDImageLayout := VK_IMAGE_LAYOUT_UNDEFINED;
+  fPasses  := TvgFramePassList.Create;
+  fSwapFI  := fPasses.AddImage('Swapchain', TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT));
+  fFrameFI := fPasses.AddImage('Offscreen', TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT));
 end;
 
 destructor TvgFrame.Destroy;
 begin
   SetActiveState(False); //must stay here
 
+  FreeAndNil(fPasses);   //owns fSwapFI and fFrameFI
+  fSwapFI  := nil;
+  fFrameFI := nil;
 
   inherited;
+end;
+
+procedure TvgFrame.ResetFrameImages;
+  Var Img : TVkImage;
+begin
+  If not assigned(fPasses) then exit;
+
+  Img := VK_NULL_HANDLE;
+  If assigned(fLinker) and assigned(fLinker.SwapChain) and
+     assigned(fLinker.SwapChain.VulkanSwapChain) and
+     (fImageIndex >= 0) and
+     (fImageIndex < Integer(fLinker.SwapChain.VulkanSwapChain.CountImages)) then
+    Img := fLinker.SwapChain.VulkanSwapChain.Images[fImageIndex].Handle;
+  fSwapFI.Reset(Img, 1, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
+                TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT), False);
+
+  Img := VK_NULL_HANDLE;
+  If fUseImageBuffer and assigned(fFrameImageBuffer) and
+     assigned(fFrameImageBuffer.FrameBufferAttachment) and
+     assigned(fFrameImageBuffer.FrameBufferAttachment.Image) then
+    Img := fFrameImageBuffer.FrameBufferAttachment.Image.Handle;
+  If assigned(fLinker) then
+    fFrameFI.Reset(Img, TvkUint32(Max(1, fLinker.ViewCount)), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
+                   TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT), True)
+  else
+    fFrameFI.Reset(Img, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
+                   TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT), True);
+end;
+
+function TvgFrame.GetSwapImageLayout: TVkImageLayout;
+begin
+  If assigned(fSwapFI) then
+    Result := fSwapFI.Layout
+  else
+    Result := VK_IMAGE_LAYOUT_UNDEFINED;
+end;
+
+procedure TvgFrame.CheckFrameImages;
+  Var SwapH, FrameH : TVkImage;
+begin
+  If not assigned(fPasses) then exit;
+
+  SwapH := VK_NULL_HANDLE;
+  If assigned(fLinker) and assigned(fLinker.SwapChain) and
+     assigned(fLinker.SwapChain.VulkanSwapChain) and
+     (fImageIndex >= 0) and
+     (fImageIndex < Integer(fLinker.SwapChain.VulkanSwapChain.CountImages)) then
+    SwapH := fLinker.SwapChain.VulkanSwapChain.Images[fImageIndex].Handle;
+
+  FrameH := VK_NULL_HANDLE;
+  If fUseImageBuffer and assigned(fFrameImageBuffer) and
+     assigned(fFrameImageBuffer.FrameBufferAttachment) and
+     assigned(fFrameImageBuffer.FrameBufferAttachment.Image) then
+    FrameH := fFrameImageBuffer.FrameBufferAttachment.Image.Handle;
+
+  If (fSwapFI.Image <> SwapH) or (fFrameFI.Image <> FrameH) then
+    ResetFrameImages;
+end;
+
+function TvgFrame.BarrierEmitter(aCommandBuffer: TvgCommandBuffer): TvgBarrierEmit;
+begin
+  Result := procedure(aSrcStages, aDstStages: TVkPipelineStageFlags;
+                      aCount: Integer; aBarriers: PVkImageMemoryBarrier)
+            begin
+              aCommandBuffer.CmdPipelineBarrier(aSrcStages, aDstStages, 0, 0, nil, 0, nil,
+                                                TvkUint32(aCount), aBarriers);
+            end;
+end;
+
+procedure TvgFrame.TransitionImage(aCommandBuffer: TvgCommandBuffer; aImage: TvgFrameImage;
+  aUse: TvgImageUse; aDiscard: Boolean; aSrcQueueFamily, aDstQueueFamily: TvkUint32);
+begin
+  If not assigned(aCommandBuffer) or not assigned(aImage) or not assigned(fPasses) then exit;
+  fPasses.Transition(aImage, aUse, aDiscard, BarrierEmitter(aCommandBuffer),
+                     aSrcQueueFamily, aDstQueueFamily);
+end;
+
+procedure TvgFrame.RunPasses(aCommandBuffer: TvgCommandBuffer);
+begin
+  If not assigned(aCommandBuffer) or not assigned(fPasses) then exit;
+  fPasses.Execute(BarrierEmitter(aCommandBuffer),
+                  procedure(aPass: TvgFramePass)
+                  begin
+                    aCommandBuffer.GPUSection(aPass.Name);
+                  end);
+  aCommandBuffer.GPUSection(vgGPUTimingOther);
+end;
+
+procedure TvgFrame.AddPresentPasses(aCommandBuffer: TvgCommandBuffer; aSceneReused: Boolean);
+  Var HUDOn : Boolean;
+      P     : TvgFramePass;
+begin
+  If not assigned(fPasses) then exit;
+  HUDOn := HUDEnabledForFrame;
+
+  If fUseImageBuffer and assigned(fLinker) and fLinker.ComposesStereo then
+  Begin
+    //The eyes' layers drawn into the swapchain image; the HUD goes into the
+    //window afterwards, or into the eyes first for a headset - all inside.
+    P := fPasses.AddPass('Stereo composite',
+           procedure(aPass: TvgFramePass)
+           begin
+             RecordStereoComposite(aCommandBuffer, HUDOn, aSceneReused);
+           end);
+    P.UseImage(fSwapFI, iuColorAttachment, True);
+    If not (HUDOn and fLinker.HeadsetActive) then
+      P.UseImage(fFrameFI, iuShaderRead);
+  End else
+  Begin
+    //A screen target has nothing to blit; the pass is kept so the GPU
+    //timings name the same sections whatever the target.
+    P := fPasses.AddPass('Present blit',
+           procedure(aPass: TvgFramePass)
+           begin
+             RecordPresentBlit(aCommandBuffer, not HUDOn);
+           end);
+    If fUseImageBuffer then
+    Begin
+      P.UseImage(fSwapFI,  iuTransferDst, True);
+      P.UseImage(fFrameFI, iuTransferSrc);
+    End;
+
+    If HUDOn then
+      fPasses.AddPass('HUD',
+        procedure(aPass: TvgFramePass)
+        begin
+          RecordHUDOverlay(aCommandBuffer, aSceneReused);
+        end).UseImage(fSwapFI, iuTransferDst);
+  End;
+
+  //Not declared as a use: an image already PRESENT_SRC needs no barrier,
+  //which RecordSwapImagePresentable knows.
+  fPasses.AddPass('Present',
+    procedure(aPass: TvgFramePass)
+    begin
+      fHUDCaptured := False;   //consumed
+      //Whatever the HUD did - including leaving early with nothing drawn -
+      //the image must go to the present engine in PRESENT_SRC.
+      RecordSwapImagePresentable(aCommandBuffer);
+    end);
 end;
 
 procedure TvgFrame.EndFrame;
@@ -27238,9 +27548,8 @@ begin
 
   fImageIndex := fLinker.SwapChain.CurrentImageIndex;
 
-  //Where the scene recording will leave the swapchain image unless it says
-  //otherwise - see fSwapImageLayout.
-  fSwapImageLayout := VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+  //This frame's images, and where they stand - see fPasses.
+  ResetFrameImages;
 
   //A capture belongs to one frame; never let it outlive a cancelled one.
   fHUDCaptured := False;
@@ -27301,8 +27610,6 @@ end;
 Procedure TvgFrame.RecordPresentBlit(aCommandBuffer : TvgCommandBuffer;
                                     aFinishToPresent: Boolean);
 var
-  Barrier    : TVkImageMemoryBarrier;
-  VK_ImageSub: TVkImageSubresourceRange;
   BlitRegions: array[0..1] of TVkImageBlit;
   Views, V   : Integer;
   X, Y, W, H : Integer;
@@ -27325,43 +27632,12 @@ begin
   DstImage := fLinker.SwapChain.VulkanSwapChain.Images[fImageIndex].Handle;
   Views    := fLinker.ViewCount;
 
-  FillChar(VK_ImageSub, SizeOf(VK_ImageSub), 0);
-  VK_ImageSub.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
-  VK_ImageSub.baseMipLevel   := 0;
-  VK_ImageSub.levelCount     := 1;
-  VK_ImageSub.baseArrayLayer := 0;
-  VK_ImageSub.layerCount     := 1;
+  CheckFrameImages;
 
-  FillChar(Barrier, SizeOf(Barrier), 0);
-  Barrier.sType               := VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-  Barrier.srcQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
-  Barrier.dstQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
-  Barrier.subresourceRange    := VK_ImageSub;
-
-  //-- swapchain image -> transfer destination --------------------------------
-  Barrier.image         := DstImage;
-  Barrier.oldLayout     := VK_IMAGE_LAYOUT_UNDEFINED;   //contents after acquire are undefined
-  Barrier.newLayout     := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-  Barrier.srcAccessMask := 0;
-  Barrier.dstAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
-
-  aCommandBuffer.CmdPipelineBarrier(
-    TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
-    TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
-    0, 0, nil, 0, nil, 1, @Barrier);
-
-  //-- offscreen image -> transfer source -------------------------------------
-  Barrier.image         := SrcImage;
-  Barrier.subresourceRange.layerCount := Views;
-  Barrier.oldLayout     := VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-  Barrier.newLayout     := VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-  Barrier.srcAccessMask := TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-  Barrier.dstAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_READ_BIT);
-
-  aCommandBuffer.CmdPipelineBarrier(
-    TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
-    TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
-    0, 0, nil, 0, nil, 1, @Barrier);
+  //The swapchain image is overwritten whole (from UNDEFINED, after the
+  //acquire); the offscreen image is read as the scene left it.
+  TransitionImage(aCommandBuffer, fSwapFI,  iuTransferDst, True);
+  TransitionImage(aCommandBuffer, fFrameFI, iuTransferSrc);
 
   //-- blit, downsampling from FrameResolution to the swapchain size ----------
   //One region per view: the whole window, or each eye's layer into its half.
@@ -27386,36 +27662,15 @@ begin
                               DstImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                               Views, @BlitRegions[0], VK_FILTER_LINEAR);
 
-  //-- offscreen image back to colour attachment, ready for the next render ---
-  Barrier.image         := SrcImage;
-  Barrier.oldLayout     := VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-  Barrier.newLayout     := VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-  Barrier.srcAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_READ_BIT);
-  Barrier.dstAccessMask := TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  fSwapFI.MarkUsed;    //the blit wrote it
 
-  aCommandBuffer.CmdPipelineBarrier(
-    TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
-    TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
-    0, 0, nil, 0, nil, 1, @Barrier);
+  //-- offscreen image back to colour attachment, where it rests ------------
+  TransitionImage(aCommandBuffer, fFrameFI, iuColorAttachment);
 
   //-- swapchain image -> present layout -------------------------------------
   //Skipped when a HUD overlay will blit onto TRANSFER_DST next.
-  Barrier.subresourceRange.layerCount := 1;
   if aFinishToPresent then
-  Begin
-    Barrier.image         := DstImage;
-    Barrier.oldLayout     := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    Barrier.newLayout     := VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    Barrier.srcAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
-    Barrier.dstAccessMask := TVkAccessFlags(VK_ACCESS_MEMORY_READ_BIT);
-
-    aCommandBuffer.CmdPipelineBarrier(
-      TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
-      TVkPipelineStageFlags(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT),
-      0, 0, nil, 0, nil, 1, @Barrier);
-    fSwapImageLayout := VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-  End else
-    fSwapImageLayout := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    TransitionImage(aCommandBuffer, fSwapFI, iuPresent);
 end;
 
 procedure TvgFrame.CaptureHUD;
@@ -27468,70 +27723,22 @@ end;
 
 procedure TvgFrame.RecordPresentAndHUD(aCommandBuffer: TvgCommandBuffer;
                                       aSceneReused: Boolean);
-var
-  HUDOn: Boolean;
 begin
-  HUDOn := HUDEnabledForFrame;
+  if not Assigned(aCommandBuffer) or not Assigned(fPasses) then Exit;
 
-  if fUseImageBuffer and fLinker.ComposesStereo then
-  begin
-    aCommandBuffer.GPUSection('Stereo composite');
-    RecordStereoComposite(aCommandBuffer, HUDOn, aSceneReused);
-  end
-  else
-  begin
-    aCommandBuffer.GPUSection('Present blit');
-    RecordPresentBlit(aCommandBuffer, not HUDOn);
+  CheckFrameImages;
+  //The scene was recorded before this, outside these passes: what it left in
+  //the swapchain image is the picture.
+  fSwapFI.HasContent := True;
 
-    if HUDOn then
-    begin
-      aCommandBuffer.GPUSection('HUD');
-      RecordHUDOverlay(aCommandBuffer, aSceneReused);
-    end;
-  end;
-
-  aCommandBuffer.GPUSection(vgGPUTimingOther);
-
-  fHUDCaptured := False;   //consumed
-
-  //Whatever the HUD did - including leaving early with nothing drawn - the
-  //image must go to the present engine in PRESENT_SRC.
-  RecordSwapImagePresentable(aCommandBuffer);
+  fPasses.ClearPasses;
+  AddPresentPasses(aCommandBuffer, aSceneReused);
+  RunPasses(aCommandBuffer);
 end;
 
 procedure TvgFrame.RecordStereoComposite(aCommandBuffer: TvgCommandBuffer; aHUDOn, aSceneReused: Boolean);
 var
   Composer : TvgStereoComposer;
-  Barrier  : TVkImageMemoryBarrier;
-  EyeImage : TVkImage;
-  SwapImage: TVkImage;
-
-  procedure Transition(aImage: TVkImage; aLayers: TvkUint32; aOld, aNew: TVkImageLayout;
-                       aSrcAccess, aDstAccess: TVkAccessFlags;
-                       aSrcStage, aDstStage: TVkPipelineStageFlags);
-  begin
-    FillChar(Barrier, SizeOf(Barrier), 0);
-    Barrier.sType               := VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    Barrier.srcQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
-    Barrier.dstQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
-    Barrier.image               := aImage;
-    Barrier.subresourceRange.aspectMask := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
-    Barrier.subresourceRange.levelCount := 1;
-    Barrier.subresourceRange.layerCount := aLayers;
-    Barrier.oldLayout     := aOld;
-    Barrier.newLayout     := aNew;
-    Barrier.srcAccessMask := aSrcAccess;
-    Barrier.dstAccessMask := aDstAccess;
-    aCommandBuffer.CmdPipelineBarrier(aSrcStage, aDstStage, 0, 0, nil, 0, nil, 1, @Barrier);
-  end;
-
-const
-  ST_COLOR    : TVkPipelineStageFlags = TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-  ST_TRANSFER : TVkPipelineStageFlags = TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT);
-  ST_FRAGMENT : TVkPipelineStageFlags = TVkPipelineStageFlags(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-  AC_COLOR    : TVkAccessFlags = TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-  AC_WRITE    : TVkAccessFlags = TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
-  AC_READ     : TVkAccessFlags = TVkAccessFlags(VK_ACCESS_SHADER_READ_BIT);
 begin
   if not Assigned(aCommandBuffer) or not Assigned(fFrameImageBuffer) then Exit;
   if (fImageIndex < 0) or
@@ -27541,76 +27748,49 @@ begin
     fLinker.fStereoComposer := TvgStereoComposer.Create(fLinker);
   Composer := TvgStereoComposer(fLinker.fStereoComposer);
 
-  EyeImage  := fFrameImageBuffer.FrameBufferAttachment.Image.Handle;
-  SwapImage := fLinker.SwapChain.VulkanSwapChain.Images[fImageIndex].Handle;
+  CheckFrameImages;
 
   //A headset's HUD goes into the eyes, to be bent with them.
   if aHUDOn and fLinker.HeadsetActive then
   begin
-    Transition(EyeImage, 2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-               AC_COLOR, AC_WRITE, ST_COLOR, ST_TRANSFER);
+    TransitionImage(aCommandBuffer, fFrameFI, iuTransferDst);
     RecordHUDOverlay(aCommandBuffer, aSceneReused);
-    Transition(EyeImage, 2, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-               AC_WRITE, AC_READ, ST_TRANSFER, ST_FRAGMENT);
-  end
-  else
-    Transition(EyeImage, 2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-               AC_COLOR, AC_READ, ST_COLOR, ST_FRAGMENT);
+  end;
+  TransitionImage(aCommandBuffer, fFrameFI, iuShaderRead);
 
-  Transition(SwapImage, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-             0, AC_COLOR, ST_COLOR, ST_COLOR);
+  TransitionImage(aCommandBuffer, fSwapFI, iuColorAttachment, True);
 
   Composer.Record_(aCommandBuffer, fFrameIndex, fImageIndex, fFrameImageBuffer.ImageView.Handle);
+  fSwapFI.MarkUsed;    //the composite drew into it
 
-  //Back to what the passes expect.
-  Transition(EyeImage, 2, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-             AC_READ, AC_COLOR, ST_FRAGMENT, ST_COLOR);
+  //Back to where the offscreen image rests.
+  TransitionImage(aCommandBuffer, fFrameFI, iuColorAttachment);
 
   //RecordSwapImagePresentable takes it from here, or the HUD does.
-  Transition(SwapImage, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-             AC_COLOR, AC_WRITE, ST_COLOR, ST_TRANSFER);
-  fSwapImageLayout := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  TransitionImage(aCommandBuffer, fSwapFI, iuTransferDst);
 
   if aHUDOn and not fLinker.HeadsetActive then
     RecordHUDOverlay(aCommandBuffer, aSceneReused);
 end;
 
 procedure TvgFrame.RecordSwapImagePresentable(aCommandBuffer: TvgCommandBuffer);
-var
-  Barrier : TVkImageMemoryBarrier;
 begin
-  if fSwapImageLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR then Exit;
-  if not Assigned(aCommandBuffer) then Exit;
+  if not Assigned(aCommandBuffer) or not Assigned(fPasses) then Exit;
   if not Assigned(fLinker) or not Assigned(fLinker.SwapChain) or
      not Assigned(fLinker.SwapChain.VulkanSwapChain) then Exit;
   if (fImageIndex < 0) or
      (fImageIndex >= Integer(fLinker.SwapChain.VulkanSwapChain.CountImages)) then Exit;
 
-  CustomAssert(fSwapImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+  CheckFrameImages;
+  if fSwapFI.Layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR then Exit;
+
+  CustomAssert((fSwapFI.Layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) or
+               (fSwapFI.Layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),
                'Swapchain image in an unexpected layout at the end of the frame', Self);
 
-  FillChar(Barrier, SizeOf(Barrier), 0);
-  Barrier.sType               := VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-  Barrier.srcQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
-  Barrier.dstQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
-  Barrier.image               := fLinker.SwapChain.VulkanSwapChain.Images[fImageIndex].Handle;
-  Barrier.subresourceRange.aspectMask := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
-  Barrier.subresourceRange.levelCount := 1;
-  Barrier.subresourceRange.layerCount := 1;
-  Barrier.oldLayout     := fSwapImageLayout;
-  Barrier.newLayout     := VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-  //The last writer was a blit, or - when the dynamic-rendering path handed
-  //the image straight over - the colour attachment.
-  Barrier.srcAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT) or
-                           TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-  Barrier.dstAccessMask := 0;
-  aCommandBuffer.CmdPipelineBarrier(
-    TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT) or
-    TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
-    TVkPipelineStageFlags(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT),
-    0, 0, nil, 0, nil, 1, @Barrier);
-
-  fSwapImageLayout := VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+  //Ordered after its last writer - a blit, the HUD, or the colour
+  //attachment - whichever the image's state says it was.
+  TransitionImage(aCommandBuffer, fSwapFI, iuPresent);
 end;
 
 procedure TvgFrame.EnsureHUDResources;
@@ -27919,24 +28099,18 @@ begin
   //    straight here from the colour attachment - nothing more to do.  This
   //    is the case that saves the full pipeline drain the old
   //    PRESENT_SRC -> TRANSFER_DST transition from BOTTOM_OF_PIPE cost.
+  //The swapchain image's state (fSwapFI) says what the barrier must wait
+  //for: the colour attachment of a classic render pass that left it
+  //PRESENT_SRC, the offscreen blit's writes (a second blit into the same
+  //pixels is a write-after-write hazard), or nothing at all when the
+  //dynamic-rendering path or the stereo composite just handed it over in
+  //TRANSFER_DST - the case that saves the full pipeline drain an old
+  //PRESENT_SRC -> TRANSFER_DST transition from BOTTOM_OF_PIPE cost.
+  CheckFrameImages;
   if InEyes then
     VK_ImageSub.layerCount := 2    //RecordStereoComposite has the image ready
   else
-  if fSwapImageLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR then
-  begin
-    Barrier.image         := DstImage;
-    Barrier.oldLayout     := VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    Barrier.newLayout     := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    Barrier.srcAccessMask := TVkAccessFlags(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-    Barrier.dstAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
-    aCommandBuffer.CmdPipelineBarrier(
-      TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT),
-      TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
-      0, 0, nil, 0, nil, 1, @Barrier);
-    fSwapImageLayout := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-  end
-  else if fUseImageBuffer then
-    SwapImageTransferWriteBarrier;
+    TransitionImage(aCommandBuffer, fSwapFI, iuTransferDst);
 
   if fHUDImageLayout = VK_IMAGE_LAYOUT_UNDEFINED then
   begin
@@ -28064,18 +28238,15 @@ begin
     end;
   end;
 
-  if InEyes then Exit;
+  //The blits wrote the target: whatever comes next is ordered after them.
+  if InEyes then
+  begin
+    fFrameFI.MarkUsed;
+    Exit;
+  end;
+  fSwapFI.MarkUsed;
 
-  Barrier.image         := DstImage;
-  Barrier.oldLayout     := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-  Barrier.newLayout     := VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-  Barrier.srcAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
-  Barrier.dstAccessMask := TVkAccessFlags(VK_ACCESS_MEMORY_READ_BIT);
-  aCommandBuffer.CmdPipelineBarrier(
-    TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
-    TVkPipelineStageFlags(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT),
-    0, 0, nil, 0, nil, 1, @Barrier);
-  fSwapImageLayout := VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+  TransitionImage(aCommandBuffer, fSwapFI, iuPresent);
 end;
 
 procedure TvgFrame.PrepareFrameToScreenCommand(

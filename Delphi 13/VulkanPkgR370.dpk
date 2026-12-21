@@ -68,6 +68,7 @@ contains
   Vulkan_Components_Camera in '..\RunTime_Src\Vulkan_Components_Camera.pas',
   Vulkan_HUD in '..\RunTime_Src\Vulkan_HUD.pas',
   Vulkan_GPUTimer in '..\RunTime_Src\Vulkan_GPUTimer.pas',
+  Vulkan_FramePasses in '..\RunTime_Src\Vulkan_FramePasses.pas',
   Vulkan_CullTree in '..\RunTime_Src\Vulkan_CullTree.pas',
   Vulkan_Components_DataStore in '..\RunTime_Src\Vulkan_Components_DataStore.pas',
   Vulkan_Components_PointerValidation in '..\RunTime_Src\Vulkan_Components_PointerValidation.pas',
