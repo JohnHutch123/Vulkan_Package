@@ -27,6 +27,7 @@ uses
   Vulkan_Components_Lookups,
   Vulkan_Components,
   Vulkan_Components_Camera,      // TvgAABB - per-object bounds for culling
+  Vulkan_CullTree,               // TvgCullTree - culling large stores
   Vulkan_Components_Descriptors;
 
 const
@@ -271,6 +272,19 @@ type
     FLastCulledCount   : Integer;
     FLastLodSkippedCount : Integer;   //the same, for level-of-detail bands
 
+    //Object boxes in a dynamic AABB tree, so a store with many objects culls
+    //by walking the branches the frustum reaches instead of testing every
+    //object.  Made when the store first draws with CullTreeThreshold or more
+    //objects; brought into step lazily, under the lock, when FBoundsRevision
+    //has moved since FCullTreeRevision.  FBoundsRevision moves on every edit
+    //that can change a box, a cull mode or the object list.
+    FCullTree            : TvgCullTree;
+    FCullTreeThreshold   : Integer;
+    FBoundsRevision      : Cardinal;
+    FCullTreeRevision    : Cardinal;
+    FCullTreeInStep      : Boolean;
+    FLastDrawUsedCullTree : Boolean;
+
     //Elements of each array that no live object owns: the old range left
     //behind when an object is relocated to grow, and ranges freed by a delete,
     //a reset or a shrink of an object that is not at the tail.  Still counted
@@ -355,6 +369,13 @@ type
       hidden, or no vertices.  Split out, like ObjectIsCulled, so the public
       ShouldSkipObject is the loop's own decision. }
     class function RecordIsSkipped(const aObj: TvgVulkanObjectRecord): Boolean; static; inline;
+
+    { True, with the tree in step with the objects, when culling should go
+      through FCullTree: the store has CullTreeThreshold or more objects.
+      Below it the tree is freed.  Rebuilds stale world bounds on the way,
+      as the per-object cull does.
+      CALLER MUST HOLD FCriticalSection. }
+    function  CullTreeReadyLocked: Boolean;
 
     { --- Editing helpers.  CALLER MUST HOLD FCriticalSection for all. --- }
 
@@ -697,6 +718,19 @@ type
     function  ShouldCullObject(ObjectIndex: Integer;
                                const aFrustum: TvgFrustrumPlanes): Boolean;
 
+    { Objects not deleted that aFrustum may see, in ascending order: exactly
+      those for which ShouldCullObject is False.  Goes through the store's
+      AABB tree when it has CullTreeThreshold or more objects, which is what
+      VulkanDraw does too, and tests each object otherwise. }
+    function  QueryFrustumObjects(const aFrustum: TvgFrustrumPlanes): TArray<Integer>;
+
+    { Objects not deleted whose world bounds the ray aOrigin + t*aDirection,
+      t >= 0, passes through, in ascending order, plus those with no usable
+      bounds (cmNever, or nothing written yet), which could be anywhere.
+      Candidates for picking: a hit on the box is not a hit on the geometry.
+      Through the AABB tree like QueryFrustumObjects. }
+    function  QueryRayObjects(const aOrigin, aDirection: TpvVector3): TArray<Integer>;
+
     // --- Level of detail ---------------------------------------------------
 
     { The band of distance or screen size the object is drawn in (see
@@ -777,6 +811,19 @@ type
     { Objects the most recent VulkanDraw left out for their level-of-detail
       band - not counted in LastCulledCount. }
     property LastLodSkippedCount: Integer read FLastLodSkippedCount;
+
+    { Stores with at least this many objects cull through a dynamic AABB tree
+      (PasVulkan's TpvBVHDynamicAABBTree) instead of testing every object.
+      The result is the same either way; only the cost differs.  0 turns the
+      tree off.  Default 64.
+
+      When the tree is used, LastCulledCount counts every object the frustum
+      missed, hidden ones included, and LastLodSkippedCount counts only
+      objects the frustum reached. }
+    property CullTreeThreshold: Integer read FCullTreeThreshold write FCullTreeThreshold;
+
+    { True if the most recent VulkanDraw culled through the AABB tree. }
+    property LastDrawUsedCullTree: Boolean read FLastDrawUsedCullTree;
 
     property ValidateWrites: Boolean read FValidateWrites write FValidateWrites;
     property BuffersCreated: Boolean read fBuffersCreated;
@@ -972,6 +1019,7 @@ begin
   inherited Create(aOwner);
   
   FCriticalSection := TCriticalSection.Create;
+  FCullTreeThreshold := 64;
   FDataObjects     := TList<TvgVulkanObjectRecord>.Create;
   FFrameOwners     := TList<TvgFrame>.Create;
   
@@ -1012,6 +1060,7 @@ begin
   DeleteVulkanDataBuffers;
   FreeStagingBuffers;
   FFrameOwners.Free;
+  FreeAndNil(FCullTree);
   FDataObjects.Free;
   FCriticalSection.Free;
   inherited;
@@ -1156,6 +1205,7 @@ begin
       begin
         Obj := FDataObjects[I];
         Obj.BoundsDirty := True;
+        Inc(FBoundsRevision);
         FDataObjects[I] := Obj;
       end;
 
@@ -1270,6 +1320,7 @@ begin
     Obj.IndexType     := FIndexType;
 
     Result := FDataObjects.Add(Obj);
+    Inc(FBoundsRevision);
   finally
     FCriticalSection.Leave;
   end;
@@ -1295,6 +1346,7 @@ begin
     Obj.LocalBounds.Reset;
     Obj.WorldBounds.Reset;
     Obj.BoundsDirty := True;
+    Inc(FBoundsRevision);
 
     FDataObjects[ObjectIndex] := Obj;
 
@@ -1314,6 +1366,7 @@ begin
   FCriticalSection.Enter;
   try
     FDataObjects.Clear;
+    Inc(FBoundsRevision);
     FVertexCount := 0;
     FInstanceCount := 0;
     FIndexCount := 0;
@@ -1676,6 +1729,7 @@ begin
 
     Obj.Deleted := True;
     FDataObjects[ObjectIndex] := Obj;
+    Inc(FBoundsRevision);
 
     SetDataDirty;
     AutoCompact;
@@ -1990,6 +2044,7 @@ begin
 
     // Instance count feeds the world bound, so it has to be rebuilt.
     Obj.BoundsDirty := True;
+    Inc(FBoundsRevision);
     FDataObjects[ObjectIndex] := Obj;
 
     SetDataDirty;
@@ -2310,6 +2365,7 @@ begin
     // no longer exist.  Start empty and let the position writes rebuild it.
     Obj.LocalBounds.Reset;
     Obj.BoundsDirty := True;
+    Inc(FBoundsRevision);
 
     FDataObjects[ObjectIndex] := Obj;
 
@@ -2357,6 +2413,7 @@ begin
 
     // Instance count feeds the world bound, so it has to be rebuilt.
     Obj.BoundsDirty := True;
+    Inc(FBoundsRevision);
 
     FDataObjects[ObjectIndex] := Obj;
 
@@ -2460,6 +2517,7 @@ begin
     DefaultInstances(Obj.InstanceStart + Obj.InstanceCount - 1, 1);
     // Instance count feeds the world bound, so it has to be rebuilt.
     Obj.BoundsDirty := True;
+    Inc(FBoundsRevision);
     FDataObjects[ObjectIndex] := Obj;
     Result := Obj.InstanceCount - 1;
 
@@ -2581,6 +2639,7 @@ begin
     // degenerate and draws nothing visible.
     Obj.LocalBounds.GrowPoint(X, Y, Z);
     Obj.BoundsDirty := True;
+    Inc(FBoundsRevision);
     FDataObjects[ObjectIndex] := Obj;
 
     SetVertexRangeDirty(GlobalIndex, 1);
@@ -2747,6 +2806,7 @@ begin
     for I := 0 to Count - 1 do
       Obj.LocalBounds.GrowPoint(AData[I * 3], AData[I * 3 + 1], AData[I * 3 + 2]);
     Obj.BoundsDirty := True;
+    Inc(FBoundsRevision);
     FDataObjects[ObjectIndex] := Obj;
   finally
     FCriticalSection.Leave;
@@ -2937,6 +2997,7 @@ begin
     // setting a thousand instance matrices should pay for one rebuild, not
     // a thousand.
     Obj.BoundsDirty := True;
+    Inc(FBoundsRevision);
     FDataObjects[ObjectIndex] := Obj;
 
     SetBufferRangeDirty(sbInstance, GlobalIndex, 1);
@@ -3199,6 +3260,7 @@ begin
   // honest answer for a rescan: those vertices are in the buffer and get
   // drawn, degenerate or not.
   Obj.BoundsDirty := True;
+  Inc(FBoundsRevision);
   FDataObjects[ObjectIndex] := Obj;
 end;
 
@@ -3237,6 +3299,115 @@ begin
   FCriticalSection.Enter;
   try
     Result := ObjectIsCulled(ObjectIndex, aFrustum);
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+function TvgVulkanDataStore.CullTreeReadyLocked: Boolean;
+var
+  I   : Integer;
+  Obj : TvgVulkanObjectRecord;
+begin
+  if (FCullTreeThreshold <= 0) or (FDataObjects.Count < FCullTreeThreshold) then
+  begin
+    //Small store: testing every object is as cheap as the tree, and the
+    //tree's memory is given back.
+    if Assigned(FCullTree) then
+      FreeAndNil(FCullTree);
+    FCullTreeInStep := False;
+    Exit(False);
+  end;
+
+  if not Assigned(FCullTree) then
+  begin
+    FCullTree := TvgCullTree.Create;
+    FCullTreeInStep := False;
+  end;
+
+  if FCullTreeInStep and (FCullTreeRevision = FBoundsRevision) then
+    Exit(True);
+
+  //Bring every box into step.  SetObject compares first, so objects that did
+  //not move cost a compare and leave the tree alone.
+  FCullTree.Truncate(FDataObjects.Count);
+  for I := 0 to FDataObjects.Count - 1 do
+  begin
+    Obj := FDataObjects[I];
+    if Obj.Deleted then
+    begin
+      FCullTree.RemoveObject(I);
+      Continue;
+    end;
+    if Obj.BoundsDirty and (Obj.CullMode <> cmNever) then
+    begin
+      RecomputeWorldBounds(I);
+      Obj := FDataObjects[I];
+    end;
+    //cmNever is never culled; an invalid box is never culled either, and
+    //SetObject puts it on the always list by itself.
+    FCullTree.SetObject(I, Obj.WorldBounds, Obj.CullMode = cmNever);
+  end;
+
+  FCullTreeRevision := FBoundsRevision;
+  FCullTreeInStep   := True;
+  Result := True;
+end;
+
+function TvgVulkanDataStore.QueryFrustumObjects(const aFrustum: TvgFrustrumPlanes): TArray<Integer>;
+var
+  I, N : Integer;
+begin
+  FCriticalSection.Enter;
+  try
+    if CullTreeReadyLocked then
+      //deleted objects are not in the tree
+      Exit(FCullTree.QueryFrustum(aFrustum));
+
+    SetLength(Result, FDataObjects.Count);
+    N := 0;
+    for I := 0 to FDataObjects.Count - 1 do
+      if not FDataObjects[I].Deleted and not ObjectIsCulled(I, aFrustum) then
+      begin
+        Result[N] := I;
+        Inc(N);
+      end;
+    SetLength(Result, N);
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+function TvgVulkanDataStore.QueryRayObjects(const aOrigin, aDirection: TpvVector3): TArray<Integer>;
+var
+  I, N : Integer;
+  Obj  : TvgVulkanObjectRecord;
+begin
+  FCriticalSection.Enter;
+  try
+    if CullTreeReadyLocked then
+      Exit(FCullTree.QueryRay(aOrigin, aDirection));
+
+    SetLength(Result, FDataObjects.Count);
+    N := 0;
+    for I := 0 to FDataObjects.Count - 1 do
+    begin
+      Obj := FDataObjects[I];
+      if Obj.Deleted then
+        Continue;
+      if Obj.BoundsDirty and (Obj.CullMode <> cmNever) then
+      begin
+        RecomputeWorldBounds(I);
+        Obj := FDataObjects[I];
+      end;
+      if (Obj.CullMode = cmNever) or not Obj.WorldBounds.Valid or
+         vgRayHitsAABB(aOrigin, aDirection, Obj.WorldBounds.Min, Obj.WorldBounds.Max) then
+      begin
+        Result[N] := I;
+        Inc(N);
+      end;
+    end;
+    SetLength(Result, N);
   finally
     FCriticalSection.Leave;
   end;
@@ -3344,6 +3515,7 @@ begin
     // Leaving cmManual hands the bounds back to the vertex data, so whatever
     // the application supplied must be rebuilt from it.
     Obj.BoundsDirty := True;
+    Inc(FBoundsRevision);
     FDataObjects[ObjectIndex] := Obj;
   finally
     FCriticalSection.Leave;
@@ -3378,6 +3550,7 @@ begin
     Obj.BoundsDirty := False;
 
     FDataObjects[ObjectIndex] := Obj;
+    Inc(FBoundsRevision);
   finally
     FCriticalSection.Leave;
   end;
@@ -3640,6 +3813,9 @@ end;
 procedure TvgVulkanDataStore.SetDataDirty;
 begin
   Inc(FChangeStamp);
+  //Any data edit may move an object (instance matrices, vertex positions),
+  //so the cull tree resyncs.  Cheap when nothing moved: a compare per object.
+  Inc(FBoundsRevision);
   NeedFullUpload;
 end;
 
@@ -4477,6 +4653,9 @@ var
   ColorON     : Boolean;
   ColorOffset : TVkUInt32;
   ColorStages : TVkShaderStageFlags;
+  UseTree     : Boolean;
+  Visible     : TArray<Integer>;
+  K, DrawN    : Integer;
 begin
   if not Assigned(aCommandBuffer) then
     Exit;
@@ -4557,8 +4736,26 @@ begin
     LastInstanceStart := -1;
     IndexBound := False;
 
-    for I := 0 to FDataObjects.Count - 1 do
+    //A big store culls through its AABB tree: only the objects the frustum
+    //may see are visited, in ascending order so the bind shortcuts below
+    //work as before.  The tree gives exactly the per-object answer.
+    UseTree := CullON and CullTreeReadyLocked;
+    FLastDrawUsedCullTree := UseTree;
+    if UseTree then
     begin
+      Visible := FCullTree.QueryFrustum(Frustum);
+      DrawN := Length(Visible);
+      FLastCulledCount := FCullTree.ProxyCount + FCullTree.AlwaysCount - DrawN;
+    end
+    else
+      DrawN := FDataObjects.Count;
+
+    for K := 0 to DrawN - 1 do
+    begin
+      if UseTree then
+        I := Visible[K]
+      else
+        I := K;
       Obj := FDataObjects[I];
 
       //Deleted, hidden, or nothing to draw.  Before the cull, so a hidden
@@ -4579,7 +4776,7 @@ begin
       //skips the CmdBindVertexBuffers and CmdBindIndexBuffer below, which in
       //this loop cost more than the draw call they precede - every object
       //rebinds, so a culled object saves two binds as well as a draw.
-      if CullON and ObjectIsCulled(I, Frustum) then
+      if CullON and not UseTree and ObjectIsCulled(I, Frustum) then
       begin
         Inc(FLastCulledCount);
         Continue;
