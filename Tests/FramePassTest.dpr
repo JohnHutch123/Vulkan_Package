@@ -177,7 +177,7 @@ begin
     Img.Reset(IMG_FRAME, 2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, ST_COLOR, AC_COLOR_W, True);
 
     ResetLog;
-    L.Transition(Img, iuTransferSrc, False, Recorder);
+    L.Transition(Img, iuTransferSrc, False, Recorder());
     Check('layout change: one barrier', Calls.Count = 1);
     B := Calls[0].Barriers[0];
     Check('  from the colour writes to the transfer read',
@@ -189,13 +189,13 @@ begin
       (B.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED) and (B.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED));
 
     ResetLog;
-    L.Transition(Img, iuTransferSrc, False, Recorder);
+    L.Transition(Img, iuTransferSrc, False, Recorder());
     Check('read after the same read: none', Calls.Count = 0);
     Img.MarkUsed;
-    L.Transition(Img, iuTransferSrc, False, Recorder);
+    L.Transition(Img, iuTransferSrc, False, Recorder());
     Check('read after a read that ran: none', Calls.Count = 0);
 
-    L.Transition(Img, iuColorAttachment, False, Recorder);
+    L.Transition(Img, iuColorAttachment, False, Recorder());
     Check('write after read: one barrier', Calls.Count = 1);
     B := Calls[0].Barriers[0];
     Check('  waits for the read, makes nothing available',
@@ -203,10 +203,10 @@ begin
       (B.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL), Describe(B));
 
     ResetLog;
-    L.Transition(Img, iuColorAttachment, False, Recorder);
+    L.Transition(Img, iuColorAttachment, False, Recorder());
     Check('same use, nothing done since: none', Calls.Count = 0);
     Img.MarkUsed;
-    L.Transition(Img, iuColorAttachment, False, Recorder);
+    L.Transition(Img, iuColorAttachment, False, Recorder());
     Check('same write use after it ran: write-after-write barrier', Calls.Count = 1);
     B := Calls[0].Barriers[0];
     Check('  same layout, colour writes made available',
@@ -214,13 +214,13 @@ begin
          AC_COLOR_W, AC_COLOR_RW), Describe(B));
 
     ResetLog;
-    L.Transition(Img, iuTransferDst, True, Recorder);
+    L.Transition(Img, iuTransferDst, True, Recorder());
     Check('discard: from UNDEFINED',
       (Calls.Count = 1) and (Calls[0].Barriers[0].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED) and
       (Calls[0].Barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL));
 
     ResetLog;
-    L.Transition(Img, iuPresent, False, Recorder, 0, 2);
+    L.Transition(Img, iuPresent, False, Recorder(), 0, 2);
     B := Calls[0].Barriers[0];
     Check('queue-family release', (Calls.Count = 1) and (B.srcQueueFamilyIndex = 0) and
           (B.dstQueueFamilyIndex = 2) and (B.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) and
@@ -228,7 +228,7 @@ begin
 
     ResetLog;
     Img.Assume(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, iuColorAttachment, ST_COLOR, AC_COLOR_W);
-    L.Transition(Img, iuTransferDst, False, Recorder);
+    L.Transition(Img, iuTransferDst, False, Recorder());
     B := Calls[0].Barriers[0];
     Check('Assume: the next barrier starts from what it said',
       IsB(B, IMG_FRAME, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -238,7 +238,7 @@ begin
                                TVkImageAspectFlags(VK_IMAGE_ASPECT_STENCIL_BIT));
     Dep.Reset(IMG_DEPTH, 1, VK_IMAGE_LAYOUT_UNDEFINED, 0, 0, False);
     ResetLog;
-    L.Transition(Dep, iuDepthAttachment, True, Recorder);
+    L.Transition(Dep, iuDepthAttachment, True, Recorder());
     B := Calls[0].Barriers[0];
     Check('depth: its aspects, from top of pipe when nothing came before',
       (B.subresourceRange.aspectMask = Dep.Aspect) and
@@ -247,7 +247,7 @@ begin
 
     ResetLog;
     Img.Reset(VK_NULL_HANDLE, 1, VK_IMAGE_LAYOUT_UNDEFINED, 0, 0, False);
-    L.Transition(Img, iuColorAttachment, True, Recorder);
+    L.Transition(Img, iuColorAttachment, True, Recorder());
     Check('no image: nothing recorded', Calls.Count = 0);
   finally
     L.Free;
@@ -282,7 +282,7 @@ begin
       .UseImage(B2, iuTransferDst);
 
     ResetLog;
-    L.Execute(Recorder, OnPass);
+    L.Execute(Recorder(), OnPass());
     Check('passes in order, each after its timing callback, disabled one skipped',
       Order = 'Draw;draw-run;Copy;copy-run;', Order);
     Check('one batched barrier per pass', (Calls.Count = 2) and
@@ -425,7 +425,7 @@ begin
         Frame.MarkUsed;                                  //CmdEndDynamicRendering
       end).UseImage(Frame, iuColorAttachment, True);
     AddPresentPasses(L, Swap, Frame, True, True);
-    L.Execute(Recorder, OnPass);
+    L.Execute(Recorder(), OnPass());
 
     Check('passes', Order = 'Uploads;Scene;Present blit;HUD;Present;', Order);
     Check('uploads: no image barrier', CallsIn('Uploads') = 0);
@@ -484,7 +484,7 @@ begin
         L.Transition(Swap, iuTransferDst);              //end barriers, HUD follows
       end).UseImage(Swap, iuColorAttachment, True);
     AddPresentPasses(L, Swap, Frame, False, True);
-    L.Execute(Recorder, OnPass);
+    L.Execute(Recorder(), OnPass());
 
     FirstIn('Scene', C);
     Check('scene: swapchain image from UNDEFINED at the acquire wait stage',
@@ -522,7 +522,7 @@ begin
         Swap.Assume(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, iuColorAttachment, ST_COLOR, AC_COLOR_W);
       end);
     AddPresentPasses(L, Swap, Frame, False, True);
-    L.Execute(Recorder, OnPass);
+    L.Execute(Recorder(), OnPass());
 
     Check('scene: no barrier from the list', CallsIn('Scene') = 0);
     FirstIn('HUD', C);
@@ -541,7 +541,7 @@ begin
     Swap.HasContent := True;
     L.AddPass('Scene', nil);
     AddPresentPasses(L, Swap, Frame, False, False);
-    L.Execute(Recorder, OnPass);
+    L.Execute(Recorder(), OnPass());
     Check('no HUD: not a single barrier from the list', Calls.Count = 0);
   finally
     L.Free;
@@ -561,7 +561,7 @@ begin
     ResetLog;
     Swap.HasContent := True;      //as RecordPresentAndHUD says
     AddPresentPasses(L, Swap, Frame, True, False);
-    L.Execute(Recorder, OnPass);
+    L.Execute(Recorder(), OnPass());
     Check('passes', Order = 'Present blit;Present;', Order);
     FirstIn('Present blit', C);
     Check('the old render is read as it rests',
