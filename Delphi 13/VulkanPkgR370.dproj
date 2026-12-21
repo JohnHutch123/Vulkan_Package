@@ -187,6 +187,7 @@
         <DCCReference Include="PasVulkan.Math.Double.pas"/>
         <DCCReference Include="PasVulkan.Collections.pas"/>
         <DCCReference Include="PasVulkan.Utils.pas"/>
+        <DCCReference Include="PasVulkan.BVH.DynamicAABBTree.pas"/>
         <DCCReference Include="PasVulkan.CrashReport.pas"/>
         <DCCReference Include="PasVulkan.SymbolTable.pas"/>
         <DCCReference Include="PasVulkan.Streams.pas"/>
@@ -215,6 +216,7 @@
         <DCCReference Include="..\RunTime_Src\Vulkan_Components_Camera.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_HUD.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_GPUTimer.pas"/>
+        <DCCReference Include="..\RunTime_Src\Vulkan_CullTree.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_Components_DataStore.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_Components_PointerValidation.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_CriticalSection.pas"/>
