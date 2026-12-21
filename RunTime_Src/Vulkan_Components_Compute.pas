@@ -557,7 +557,8 @@ Procedure TvgComputeEngine.RecordDispatch(aCommandBuffer : TvgCommandBuffer;
                                           aGroupsY       : TvkUint32;
                                           aGroupsZ       : TvkUint32);
 var
-  DSet : TVkDescriptorSet;
+  DSet    : TVkDescriptorSet;
+  Section : string;
 begin
   if not Assigned(aCommandBuffer) then
     raise EvgComputeException.Create('Compute engine: command buffer not assigned');
@@ -574,6 +575,11 @@ begin
 
   DSet := fDescSets[aSetIndex];
 
+  //Timed as its own section with TvgLinker.GPUTiming, then back to whatever
+  //was being recorded around it.  Nothing when the buffer has no timer.
+  Section := aCommandBuffer.GPUSectionName;
+  aCommandBuffer.GPUSection('Compute');
+
   aCommandBuffer.CmdBindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, fPipeline);
 
   aCommandBuffer.CmdBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -588,6 +594,9 @@ begin
                                     aPushData);
 
   aCommandBuffer.CmdDispatch(aGroupsX, aGroupsY, aGroupsZ);
+
+  if Section <> '' then
+    aCommandBuffer.GPUSection(Section);
 end;
 
 Procedure TvgComputeEngine.RecordDispatchFor(aCommandBuffer : TvgCommandBuffer;
