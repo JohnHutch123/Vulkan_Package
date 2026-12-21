@@ -46,6 +46,7 @@ type
     hiScreenCursor,     // cursor in window pixels
     hiWorldCursor,      // cursor in world units, on the tool manager's work plane
     hiSceneState,       // "Scene: redraw" / "Scene: blit (unchanged)"
+    hiGPUTiming,        // "GPU 3.21 ms  Scene 2.90 ..." while TvgLinker.GPUTiming is on
     hiToolMode,         // the tool manager's mode, or its active tool
     hiViewMode,         // navigation (orbit/fly/walk) and projection
     hiCameraPosition,   // camera "Pos"
@@ -77,6 +78,7 @@ type
     CameraUp         : TpvVector3D;
     CameraRight      : TpvVector3D;
     ExtraText        : string;
+    GPUTimingText    : string;        // TvgGPUTimingStats.Summary; '' hides the line
     SceneReused      : Boolean;
     PanelOpaque      : Boolean;
     CrossHairON      : Boolean;
@@ -640,6 +642,9 @@ begin
       Line := 'Scene: redraw';
     TextLine(LineY, Line, 180, 200, 160, 14);
   end;
+
+  if (hiGPUTiming in Shown) and (aInfo.GPUTimingText <> '') then
+    TextLine(LineY, aInfo.GPUTimingText, 230, 170, 230);
 
   if hiToolMode in Shown then
   begin

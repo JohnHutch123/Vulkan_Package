@@ -87,7 +87,8 @@ uses
   Vulkan_Components_Light,           // TvgLightGPUData - per-frame lights buffer
   Vulkan_Components_PointerValidation,
   Vulkan_PixelInfo,
-  Vulkan_HUD;
+  Vulkan_HUD,
+  Vulkan_GPUTimer;                   // TvgGPUFrameTimer - TvgLinker.GPUTiming
 
 
 Const
@@ -3046,6 +3047,8 @@ TvgBaseComponent = class(TComponent)
     fRecordCommand       : TvgCommandBufferEvent;
     fFreeCommand         : TvgCommandBufferEvent;    //will notify of impending free of this component
 
+    fGPUTimer            : TvgGPUFrameTimer;          //not owned: the frame's, while TvgLinker.GPUTiming
+
     Procedure SetDisabled;  Override;
     Procedure SetEnabled;   Override;
 
@@ -3062,6 +3065,14 @@ TvgBaseComponent = class(TComponent)
      procedure RequireState( const AExpected: array of TvgCommandBufferState;  const AError: string='');
 
      procedure PrepareForRecording;
+
+     { GPU timing (TvgLinker.GPUTiming).  With a timer attached, recording a
+       primary buffer starts and ends its timestamps by itself; GPUSection
+       starts a named section of the frame, outside any render pass, ending
+       the one before.  No timer: both do nothing. }
+     property  GPUTimer : TvgGPUFrameTimer read fGPUTimer write fGPUTimer;
+     procedure GPUSection(const aName: string);
+     function  GPUSectionName: string;
 
      procedure BeginRecording(const AFlags: TVkCommandBufferUsageFlags = 0);
      procedure BeginRecordingPrimary;
@@ -5019,6 +5030,9 @@ TvgBaseComponent = class(TComponent)
     fMsgEvent            : TvgLinkerMessagesEvent;
 
     fHUD                 : TvgHUDManager;   //subcomponent: the HUD's settings
+
+    fGPUTiming           : Boolean;
+    fGPUTimingStats      : TvgGPUTimingStats;  //owned; filled by the frames' timers
     fCursorX,
     fCursorY             : Integer;
     fLastCameraRevision  : UInt64;
@@ -5049,6 +5063,7 @@ TvgBaseComponent = class(TComponent)
 
     Procedure MarkSceneDirtyIfCameraChanged;
     Procedure GatherHUDInfo(out aInfo: TvgHUDInfo; aSceneReused: Boolean);
+    procedure SetGPUTiming(const Value: Boolean);
 
     Procedure LatchStereo;
     Procedure UpdateConnections;
@@ -5202,6 +5217,15 @@ TvgBaseComponent = class(TComponent)
     Property HUDPanelOpaque    : Boolean read GetHUDPanelOpaque write SetHUDPanelOpaque;
     Property HUDMouseMoveThreshold : Integer read GetHUDMouseMoveThreshold write SetHUDMouseMoveThreshold;
 
+    { GPU milliseconds per section of the frame ('Uploads', 'Scene',
+      'Present blit', 'HUD', 'Compute', 'Other'), averaged over the last 30
+      frames, then 'Total'.  Empty until GPUTiming has been on for a frame
+      or two. }
+    Function GPUTimings: TvgGPUTimings;
+    { The same as one line: 'GPU 3.21 ms  Scene 2.90  Uploads 0.10 ...'. }
+    Function GPUTimingSummary: string;
+    Property GPUTimingStats : TvgGPUTimingStats read fGPUTimingStats;
+
   {$IFDEF TIMINGON}
     Property PrepareFrameTime : Int64 read fPrepareFrameTime;
     Property PresentFrameTime : Int64 read fPresentFrameTime;
@@ -5252,6 +5276,13 @@ TvgBaseComponent = class(TComponent)
       MouseMoveThreshold, Precision).  Assigning copies the settings. }
     Property HUD               : TvgHUDManager read fHUD write SetHUD;
 
+    { Time each frame on the GPU with timestamp queries - see GPUTimings.
+      The results of a frame are read when it is next recorded, after its
+      fence, so the GPU is never waited for.  Shown on the HUD by its
+      hiGPUTiming item.  Quietly does nothing where the graphics queue has
+      no timestamps. }
+    Property GPUTiming         : Boolean read fGPUTiming write SetGPUTiming default False;
+
     Property OnEnabled         : TvgWindowLinkEnableEvent read fOnEnabled write fOnEnabled; //allow specific setup prior to enabling
     Property RenderMessages    : TvgLinkerMessagesEvent Read fMsgEvent write fMsgEvent;
 
@@ -5286,6 +5317,9 @@ TvgBaseComponent = class(TComponent)
     fGraphicQueue,
     fTransferQueue,
     fPresentQueue               : TpvVulkanQueue;
+
+    fGPUTimer                   : TvgGPUFrameTimer;
+    //owned; attached to fFramePrepareCommandBuffer while TvgLinker.GPUTiming
 
 //    fFrameSemaphores            : Array[0..2] of TpvVulkanSemaphore;
 
@@ -5355,6 +5389,7 @@ TvgBaseComponent = class(TComponent)
     Function SetEnabled:Boolean;   override  ;
 
     Procedure ResetPrepareCommandBuffer;
+    Procedure SyncGPUTimer;   //adds, keeps or drops fGPUTimer as TvgLinker.GPUTiming says
 
     Procedure FrameToScreenCopy_Record;  Virtual;
     //Legacy: pre-records one blit command buffer per swapchain image, which is
@@ -14224,7 +14259,11 @@ begin
 
         // All copies precede either kind of render pass and share its submit
         // and fence. No CPU/GPU round trip for every dirty store.
+        fCurrentPrepareFrame.FrameCommandBuffer.GPUSection('Uploads');
         PrepareSceneObjectData(fCurrentPrepareFrame);
+
+        //everything from here to the present blit, both render paths
+        fCurrentPrepareFrame.FrameCommandBuffer.GPUSection('Scene');
 
         If DynamicPath then
         Begin
@@ -15182,10 +15221,15 @@ end;
 { TvgCommand }
 
 procedure TvgCommandBuffer.BeginRecording(const AFlags: TVkCommandBufferUsageFlags = 0);
+  Var LastSubmitted : Boolean;
 begin
   RequireState([cbsInitial], 'BeginRecording requires INITIAL state');
   CustomAssert(IsValidHandle,'BeginRecording: Vulkan command buffer handle not valid');
   CustomAssert(fCommandLevel=CB_PRIMARY ,'Command Buffer is NOT Primary');
+
+  //read before the receipt is replaced: a recording that was never
+  //submitted has no timestamps to read back
+  LastSubmitted := assigned(fSubmissionReceipt) and fSubmissionReceipt.WasSubmitted;
 
   fChains := nil;
   fSubmissionReceipt := TvgSubmissionReceipt.Create;
@@ -15195,13 +15239,33 @@ begin
 
   fCommandCount := 0;
   fBufferState := cbsRecording;
+
+  If assigned(fGPUTimer) then
+    fGPUTimer.FrameBegin(fVulkanCommandBuffer, LastSubmitted);
+end;
+
+procedure TvgCommandBuffer.GPUSection(const aName: string);
+begin
+  If assigned(fGPUTimer) and (fBufferState = cbsRecording) then
+    fGPUTimer.Section(fVulkanCommandBuffer, aName);
+end;
+
+function TvgCommandBuffer.GPUSectionName: string;
+begin
+  If assigned(fGPUTimer) and fGPUTimer.Recording then
+    Result := fGPUTimer.CurrentSection
+  else
+    Result := '';
 end;
 
 procedure TvgCommandBuffer.BeginRecordingPrimary;
+  Var LastSubmitted : Boolean;
 begin
   RequireState([cbsInitial], 'BeginRecordingPrimary requires INITIAL state');
   CustomAssert(IsValidHandle,'BeginRecordingPrimary: Vulkan command buffer handle not valid');
   CustomAssert(fCommandLevel=CB_PRIMARY ,'Command Buffer is NOT Primary');
+
+  LastSubmitted := assigned(fSubmissionReceipt) and fSubmissionReceipt.WasSubmitted;
 
   fChains := nil;
   fSubmissionReceipt := TvgSubmissionReceipt.Create;
@@ -15210,6 +15274,9 @@ begin
 
   fCommandCount := 0;
   fBufferState := cbsRecording;
+
+  If assigned(fGPUTimer) then
+    fGPUTimer.FrameBegin(fVulkanCommandBuffer, LastSubmitted);
 end;
 
 procedure TvgCommandBuffer.BeginRecordingSecondary(
@@ -16028,6 +16095,9 @@ begin
 
   RequireState([cbsRecording], 'Command requires Recording state');
   CustomAssert(IsValidHandle,'EndRecording: Vulkan command buffer handle not valid');
+
+  If assigned(fGPUTimer) then
+    fGPUTimer.FrameEnd(fVulkanCommandBuffer);
 
   fVulkanCommandBuffer.EndRecording;
 
@@ -23904,6 +23974,8 @@ begin
   fHUD.SetSubComponent(True);
   fHUD.OnChange        := HUDChanged;
 
+  fGPUTimingStats      := TvgGPUTimingStats.Create;
+
   fLastCameraRevision  := 0;
   fLastHUDCursorX      := -MaxInt;
   fLastHUDCursorY      := -MaxInt;
@@ -23945,6 +24017,8 @@ Begin
       fHUD.OnChange := nil;
       FreeAndNil(fHUD);
     End;
+
+    FreeAndNil(fGPUTimingStats);
 
     If assigned(fWindowIntf) then
     Begin
@@ -25257,8 +25331,36 @@ begin
     end;
   end;
 
+  If fGPUTiming and (hiGPUTiming in aInfo.Items) and assigned(fGPUTimingStats) then
+    aInfo.GPUTimingText := fGPUTimingStats.Summary;
+
   If assigned(WindowIntf) then
      aInfo.CrossHairON  :=  WindowIntf.vgCrossHairON ;
+end;
+
+procedure TvgLinker.SetGPUTiming(const Value: Boolean);
+begin
+  If fGPUTiming = Value then exit;
+  fGPUTiming := Value;
+  //each frame adds or drops its timer the next time it records
+  If assigned(fGPUTimingStats) then
+    fGPUTimingStats.Clear;
+end;
+
+Function TvgLinker.GPUTimings: TvgGPUTimings;
+begin
+  If assigned(fGPUTimingStats) then
+    Result := fGPUTimingStats.Timings
+  else
+    Result := nil;
+end;
+
+Function TvgLinker.GPUTimingSummary: string;
+begin
+  If assigned(fGPUTimingStats) then
+    Result := fGPUTimingStats.Summary
+  else
+    Result := '';
 end;
 
 function TvgLinker.VulkanPaint_Cancel: Boolean;
@@ -27150,6 +27252,10 @@ begin
      fFramePrepareCommandBuffer.Active   := True;
   End;
 
+  //The buffer's last submission is finished (ResetPrepareCommandBuffer
+  //above), so a timer can be added, read or dropped now.
+  SyncGPUTimer;
+
   //A headset's HUD is drawn into the eye images themselves, so those hold the
   //last frame's and cannot be used again.
   If fUseImageBuffer and (not fRenderNeeded) and
@@ -27335,6 +27441,31 @@ begin
     Result := Assigned(fLinker) and fLinker.HUDEnabled;
 end;
 
+procedure TvgFrame.SyncGPUTimer;
+  Var Want : Boolean;
+begin
+  If not assigned(fFramePrepareCommandBuffer) then exit;
+
+  Want := assigned(fLinker) and fLinker.GPUTiming and assigned(fGraphicQueue) and
+          assigned(fLinker.ScreenDevice) and assigned(fLinker.ScreenDevice.VulkanDevice);
+
+  If Want and not assigned(fGPUTimer) then
+    fGPUTimer := TvgGPUFrameTimer.Create(fLinker.ScreenDevice.VulkanDevice,
+                                         fGraphicQueue.QueueFamilyIndex,
+                                         fLinker.GPUTimingStats)
+  else
+  If (not Want) and assigned(fGPUTimer) then
+  Begin
+    fFramePrepareCommandBuffer.GPUTimer := nil;
+    FreeAndNil(fGPUTimer);
+  End;
+
+  If assigned(fGPUTimer) and fGPUTimer.Supported then
+    fFramePrepareCommandBuffer.GPUTimer := fGPUTimer
+  else
+    fFramePrepareCommandBuffer.GPUTimer := nil;
+end;
+
 procedure TvgFrame.RecordPresentAndHUD(aCommandBuffer: TvgCommandBuffer;
                                       aSceneReused: Boolean);
 var
@@ -27343,14 +27474,23 @@ begin
   HUDOn := HUDEnabledForFrame;
 
   if fUseImageBuffer and fLinker.ComposesStereo then
-    RecordStereoComposite(aCommandBuffer, HUDOn, aSceneReused)
+  begin
+    aCommandBuffer.GPUSection('Stereo composite');
+    RecordStereoComposite(aCommandBuffer, HUDOn, aSceneReused);
+  end
   else
   begin
+    aCommandBuffer.GPUSection('Present blit');
     RecordPresentBlit(aCommandBuffer, not HUDOn);
 
     if HUDOn then
+    begin
+      aCommandBuffer.GPUSection('HUD');
       RecordHUDOverlay(aCommandBuffer, aSceneReused);
+    end;
   end;
+
+  aCommandBuffer.GPUSection(vgGPUTimingOther);
 
   fHUDCaptured := False;   //consumed
 
@@ -28180,6 +28320,7 @@ begin
   end;
 
   fFramePrepareCommandBuffer := Nil;
+  FreeAndNil(fGPUTimer);   //its command buffer is gone and no longer pending
 
   Result := Inherited;
   CustomAssert(Result,Format('%s : inherited state change failed',[self.ClassName]),self);
