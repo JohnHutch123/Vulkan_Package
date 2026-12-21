@@ -314,6 +314,19 @@ begin
     TEngineAccess(Eng2).ValidateLightsDescriptor;
     Check('validated: view-projection has data', SlotZeroFilled(Eng2, GlobalViewProjectDescriptor), True);
     Check('validated: lights has data', SlotZeroFilled(Eng2, GlobalLightsDescriptor), True);
+
+    // What TvgRenderEngine.SetEnabled now runs.  Bindings are not streamed,
+    // so a renderer read from a DFM only has the lights at binding 2 (where
+    // the OBJ fragment shaders read them) once its globals are validated.
+    TEngineAccess(Eng2).VaildateGlobalResources;
+    Check('global validation: lights at binding 2',
+      HasItem(Eng2, GlobalLightsDescriptor) and
+      (Eng2.GlobalRes.GetDescriptorItem(GlobalLightsDescriptor).Descriptor.Binding = GlobalBindingLights), True);
+    Check('global validation: lights visible to the fragment stage',
+      (Eng2.GlobalRes.GetDescriptorItem(GlobalLightsDescriptor).Descriptor.StageFlags and
+       TVkShaderStageFlags(VK_SHADER_STAGE_FRAGMENT_BIT)) <> 0, True);
+    Check('global validation: view-projection at binding 0',
+      Eng2.GlobalRes.GetDescriptorItem(GlobalViewProjectDescriptor).Descriptor.Binding = GlobalBindingViewProject, True);
   finally
     Bin.Free;
     Eng2.Free;
