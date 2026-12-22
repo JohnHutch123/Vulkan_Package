@@ -1398,6 +1398,7 @@ TvgBaseComponent = class(TComponent)
 
     Procedure CreatePipelineCache;
     Procedure SaveAndFreePipelineCache;
+    Function  PipelineCacheFileMatches(const aFileName: string): Boolean;
     function  GetPipelineCacheHandle: TVkPipelineCache;
 
 
@@ -26745,6 +26746,29 @@ begin
     Result := VK_NULL_HANDLE;
 end;
 
+function TvgLogicalDevice.PipelineCacheFileMatches(const aFileName: string): Boolean;
+  Var FS    : TFileStream;
+      UUID  : array[0..VK_UUID_SIZE-1] of Byte;
+      Props : TVkPhysicalDeviceProperties;
+begin
+  Result := False;
+  If not assigned(fPhysicalDevice) or not assigned(fPhysicalDevice.VulkanPhysicalDevice) then exit;
+  Props := fPhysicalDevice.VulkanPhysicalDevice.Properties;
+  Try
+    FS := TFileStream.Create(aFileName, fmOpenRead or fmShareDenyWrite);
+    Try
+      If FS.Read(UUID[0], VK_UUID_SIZE) <> VK_UUID_SIZE then exit;
+    Finally
+      FS.Free;
+    End;
+    //PasVulkan's file starts with the GPU's pipelineCacheUUID, which changes
+    //with every driver build
+    Result := CompareMem(@UUID[0], @Props.pipelineCacheUUID[0], VK_UUID_SIZE);
+  Except
+    Result := False;
+  End;
+end;
+
 procedure TvgLogicalDevice.CreatePipelineCache;
   Var FileName : string;
 begin
@@ -26760,7 +26784,10 @@ begin
   Begin
     FileName := PipelineCacheFileName;
     //an empty or header-only file holds nothing worth loading
-    If (FileName <> '') and FileExists(FileName) and (TFile.GetSize(FileName) > VK_UUID_SIZE) then
+    //and one from another driver build is skipped here rather than refused
+    //by PasVulkan with an exception (which stops the debugger)
+    If (FileName <> '') and FileExists(FileName) and (TFile.GetSize(FileName) > VK_UUID_SIZE) and
+       PipelineCacheFileMatches(FileName) then
     Try
       fPipelineCache       := TpvVulkanPipelineCache.CreateFromFile(fVulkanDevice, FileName);
       fPipelineCacheLoaded := True;
