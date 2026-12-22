@@ -7,14 +7,19 @@
 layout(set = 0, binding = 4) uniform sampler2DShadow vgShadowMap;
 
 // 1 lit, 0 in shadow.  worldPos is WorldOrigin-relative, as the vertex
-// shader passes it on.  N, the unit surface normal, is for a normal-offset
-// lookup later; the depth bias here and the pass's slope bias stop a
-// surface shadowing itself for now.
+// shader passes it on; N is the unit surface normal.  Three things stop a
+// lit surface shadowing itself ("acne"): the pass's slope-scaled depth bias,
+// the small depth bias here, and looking the map up from a point moved out
+// along the normal by two map texels, which covers the 3x3 filter's reach.
 float vgShadowFactor(vec3 worldPos, vec3 N) {
     vec4 params = vgShadow.data[1][0];
     if (params.x < 0.5) return 1.0;
     float texel = params.w;
-    vec4 clip = vgShadow.data[0] * vec4(worldPos, 1.0);
+    mat4 lightVP = vgShadow.data[0];
+    // One texel in world units: the box is 2 / |row 0| across.
+    vec3 row0 = vec3(lightVP[0][0], lightVP[1][0], lightVP[2][0]);
+    float worldTexel = 2.0 * texel / max(length(row0), 1e-20);
+    vec4 clip = lightVP * vec4(worldPos + N * (2.0 * worldTexel), 1.0);
     vec3 ndc = clip.xyz / clip.w;
     vec2 uv = ndc.xy * 0.5 + 0.5;
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) || ndc.z > 1.0)

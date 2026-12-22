@@ -29059,14 +29059,14 @@ end;
 
 procedure TvgRasterizerState.SetDepthBiasClamp(const Value: TvkFloat);
 begin
-   If IsZero(fDepthBiasClamp,Value) then exit;
+   If SameValue(fDepthBiasClamp,Value) then exit;
    SetActiveState(False);
    fDepthBiasClamp:=Value;
 end;
 
 procedure TvgRasterizerState.SetDepthBiasConstantFactor(const Value: TvkFloat);
 begin
-   If IsZero(fDepthBiasConstantFactor,Value) then exit;
+   If SameValue(fDepthBiasConstantFactor,Value) then exit;
    SetActiveState(False);
    fDepthBiasConstantFactor:=Value;
 end;
@@ -29080,7 +29080,7 @@ end;
 
 procedure TvgRasterizerState.SetDepthBiasSlopeFactor(const Value: TvkFloat);
 begin
-   If IsZero(fDepthBiasSlopeFactor,Value) then exit;
+   If SameValue(fDepthBiasSlopeFactor,Value) then exit;
    SetActiveState(False);
    fDepthBiasSlopeFactor:=Value;
 end;
@@ -29137,7 +29137,7 @@ end;
 
 procedure TvgRasterizerState.SetLineWidth(const Value: TvkFloat);
 begin
-  If IsZero(fLineWidth,Value) then exit;
+  If SameValue(fLineWidth,Value) then exit;
   SetActiveState(False);
   fLineWidth:=Value;
 end;
