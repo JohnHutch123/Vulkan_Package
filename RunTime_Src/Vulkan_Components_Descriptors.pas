@@ -861,6 +861,8 @@ const
     device supports as a depth attachment and for sampling. }
   vgShadowMapFormat = VK_FORMAT_D32_SFLOAT;
 
+type
+
 
  //4x4 Matrix as resource UBO data  DOUBLE Precision Check
 
