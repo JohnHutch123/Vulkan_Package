@@ -4922,6 +4922,18 @@ TvgBaseComponent = class(TComponent)
   TvgLinkerMessagesEvent                  = procedure(StrList: TStringList) of object;
   //will receive current n=messageList AFTER Prepare/Present
 
+  { Adds passes to every frame a linker records, between the scene and the
+    offscreen blit (TvgFrame.AddPresentPasses): a readback of the offscreen
+    image, say.  Register with TvgLinker.AddFramePassProvider.  AddPasses
+    runs on whichever thread records the frame. }
+  TvgFramePassProvider = class
+  public
+    { Append passes to aFrame.FramePasses.  aSceneReused: the scene was not
+      drawn again this frame - the offscreen image holds an older one. }
+    procedure AddPasses(aFrame: TvgFrame; aCommandBuffer: TvgCommandBuffer;
+                        aSceneReused: Boolean); virtual; abstract;
+  end;
+
   TvgLinker  = Class(TvgBaseComponent)
   //Manages link between Device, a Window and RenderEngine and includes all window linked structures eg surface depth buffer etc
   private
@@ -5034,6 +5046,8 @@ TvgBaseComponent = class(TComponent)
 
     fGPUTiming           : Boolean;
     fGPUTimingStats      : TvgGPUTimingStats;  //owned; filled by the frames' timers
+    fFramePassProviders  : TList<TvgFramePassProvider>;   //not owned
+    fFramePassLock       : TCriticalSection;              //guards it: frames read it while recording
     fCursorX,
     fCursorY             : Integer;
     fLastCameraRevision  : UInt64;
@@ -5226,6 +5240,12 @@ TvgBaseComponent = class(TComponent)
     { The same as one line: 'GPU 3.21 ms  Scene 2.90  Uploads 0.10 ...'. }
     Function GPUTimingSummary: string;
     Property GPUTimingStats : TvgGPUTimingStats read fGPUTimingStats;
+
+    { Passes added to every frame after the scene - see TvgFramePassProvider.
+      The linker does not own them; remove one before freeing it. }
+    Procedure AddFramePassProvider(aProvider: TvgFramePassProvider);
+    Procedure RemoveFramePassProvider(aProvider: TvgFramePassProvider);
+    Function  FramePassProviders: TArray<TvgFramePassProvider>;   //a snapshot
 
   {$IFDEF TIMINGON}
     Property PrepareFrameTime : Int64 read fPrepareFrameTime;
@@ -24136,6 +24156,8 @@ begin
   fHUD.OnChange        := HUDChanged;
 
   fGPUTimingStats      := TvgGPUTimingStats.Create;
+  fFramePassProviders  := TList<TvgFramePassProvider>.Create;
+  fFramePassLock       := TCriticalSection.Create;
 
   fLastCameraRevision  := 0;
   fLastHUDCursorX      := -MaxInt;
@@ -24180,6 +24202,8 @@ Begin
     End;
 
     FreeAndNil(fGPUTimingStats);
+    FreeAndNil(fFramePassProviders);
+    FreeAndNil(fFramePassLock);
 
     If assigned(fWindowIntf) then
     Begin
@@ -25506,6 +25530,41 @@ begin
   //each frame adds or drops its timer the next time it records
   If assigned(fGPUTimingStats) then
     fGPUTimingStats.Clear;
+end;
+
+procedure TvgLinker.AddFramePassProvider(aProvider: TvgFramePassProvider);
+begin
+  If not assigned(aProvider) or not assigned(fFramePassProviders) then exit;
+  fFramePassLock.Enter;
+  try
+    If fFramePassProviders.IndexOf(aProvider) < 0 then
+      fFramePassProviders.Add(aProvider);
+  finally
+    fFramePassLock.Leave;
+  end;
+end;
+
+procedure TvgLinker.RemoveFramePassProvider(aProvider: TvgFramePassProvider);
+begin
+  If not assigned(fFramePassProviders) then exit;
+  fFramePassLock.Enter;
+  try
+    fFramePassProviders.Remove(aProvider);
+  finally
+    fFramePassLock.Leave;
+  end;
+end;
+
+function TvgLinker.FramePassProviders: TArray<TvgFramePassProvider>;
+begin
+  Result := nil;
+  If not assigned(fFramePassProviders) then exit;
+  fFramePassLock.Enter;
+  try
+    Result := fFramePassProviders.ToArray;
+  finally
+    fFramePassLock.Leave;
+  end;
 end;
 
 Function TvgLinker.GPUTimings: TvgGPUTimings;
@@ -27178,11 +27237,18 @@ begin
 end;
 
 procedure TvgFrame.AddPresentPasses(aCommandBuffer: TvgCommandBuffer; aSceneReused: Boolean);
-  Var HUDOn : Boolean;
-      P     : TvgFramePass;
+  Var HUDOn    : Boolean;
+      P        : TvgFramePass;
+      Provider : TvgFramePassProvider;
 begin
   If not assigned(fPasses) then exit;
   HUDOn := HUDEnabledForFrame;
+
+  //What applications add after the scene (a readback, say), before the
+  //picture goes to the window.
+  If assigned(fLinker) then
+    For Provider in fLinker.FramePassProviders do
+      Provider.AddPasses(Self, aCommandBuffer, aSceneReused);
 
   If fUseImageBuffer and assigned(fLinker) and fLinker.ComposesStereo then
   Begin

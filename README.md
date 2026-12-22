@@ -211,6 +211,11 @@ to each tile while keeping the whole picture's shape, so tiles meet without seam
 orthographic cameras, and culling and level of detail follow the tile. The HUD is not in the picture;
 the background is the window's clear colour.
 
+Each tile is copied to host memory inside the frame that draws it: `TvgFrameReadback` adds a `Readback`
+pass after the scene (the frame image as a transfer source, a copy, a host barrier), so no second submit
+is needed and the blit to the window reuses the same barrier. Any code can add passes to every frame the
+same way: derive from `TvgFramePassProvider` and register it with `Linker.AddFramePassProvider`.
+
 For drawings to scale, `TvgCamera.SetOrthographicScale(ViewWidthMm, ViewHeightMm, MmPerUnit)` sets an
 orthographic view in paper millimetres. `Vulkan_CaptureMath` (no Vulkan needed) has the arithmetic:
 model units, `vgMmPerModelUnit`, `vgFitStandardScale` (the largest standard scale that fits), `vgScaleText`,

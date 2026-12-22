@@ -8149,7 +8149,15 @@ begin
   // UsesDoubleViewProjection can see whether shaderFloat64 is available.
   // Re-type the descriptor before the global resources go live and before
   // any pipeline generates a shader against it.
-  ValidateViewProjectionDescriptor;
+  //
+  // All the global descriptors, not just that one: a renderer read from a
+  // DFM has the items the DFM held (Create's are replaced), with no data
+  // and with bindings that are not streamed.  The lights buffer must be at
+  // binding 2 for the OBJ fragment shaders, or the pipeline layout lacks
+  // it (VUID-VkGraphicsPipelineCreateInfo-layout-07988; NVIDIA's driver
+  // crashes building the pipeline).  fLightsBuffer is re-pointed too: it
+  // still named Create's descriptor, freed when the DFM was read.
+  VaildateGlobalResources;
 
   Result := Inherited;
 end;

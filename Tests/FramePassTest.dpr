@@ -578,6 +578,65 @@ begin
   Writeln;
 end;
 
+procedure TestOffscreenReadback;
+var
+  L : TvgFramePassList;
+  Swap, Frame : TvgFrameImage;
+  C : TCall;
+begin
+  Writeln('--- offscreen with a readback pass (TvgFrameReadback), no HUD ---');
+  L := MakeFrameList(Swap, Frame, True);
+  try
+    ResetLog;
+    L.AddPass('Uploads', nil);
+    L.AddPass('Scene',
+      procedure(aPass: TvgFramePass)
+      begin
+        L.Transition(Frame, iuColorAttachment, True);
+        Frame.MarkUsed;
+      end).UseImage(Frame, iuColorAttachment, True);
+    //A provider's pass, added first by TvgFrame.AddPresentPasses.  Its body
+    //copies to a buffer and only adds a buffer barrier.
+    L.AddPass('Readback', nil).UseImage(Frame, iuTransferSrc);
+    AddPresentPasses(L, Swap, Frame, True, False);
+    L.Validate;
+    L.Execute(Recorder(), OnPass());
+
+    Check('passes', Order = 'Uploads;Scene;Readback;Present blit;Present;', Order);
+    Check('readback: one barrier', CallsIn('Readback') = 1);
+    FirstIn('Readback', C);
+    Check('  offscreen image to TRANSFER_SRC after the scene''s colour writes',
+      (Length(C.Barriers) = 1) and
+      IsB(C.Barriers[0], IMG_FRAME, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+         AC_COLOR_W, AC_XFER_R) and (C.Src = ST_COLOR) and (C.Dst = ST_TRANSFER), Describe(C.Barriers[0]));
+
+    FirstIn('Present blit', C);
+    Check('blit: only the swapchain image needs a barrier - the copy and blit share the read',
+      (Length(C.Barriers) = 1) and
+      IsB(C.Barriers[0], IMG_SWAP, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+         AC_COLOR_W, AC_XFER_W), Describe(C.Barriers[0]));
+    Check('  then the offscreen image back to rest and the swapchain image to present',
+      CallsIn('Present blit') = 3);
+    Check('offscreen image at rest', Frame.Layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    Check('swapchain image presentable', Swap.Layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+
+    //A readback with nothing drawn before it is caught.
+    L.ClearPasses;
+    Frame.Reset(IMG_FRAME, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, ST_COLOR, AC_COLOR_W, False);
+    L.AddPass('Readback', nil).UseImage(Frame, iuTransferSrc);
+    try
+      L.Validate;
+      Check('readback of an image nothing drew is rejected', False);
+    except
+      on E: EvgFramePassError do
+        Check('readback of an image nothing drew is rejected', Pos('Readback', E.Message) > 0, E.Message);
+    end;
+  finally
+    L.Free;
+  end;
+  Writeln;
+end;
+
 begin
   Calls := TList<TCall>.Create;
   try
@@ -589,6 +648,7 @@ begin
       TestScreenDynamicHUD;
       TestScreenClassicHUD;
       TestReusedOffscreen;
+      TestOffscreenReadback;
     except
       on E: Exception do
       begin
