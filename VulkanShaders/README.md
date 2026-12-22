@@ -108,8 +108,9 @@ A fourth argument adds a define of the shader's own, built as a separate set
 a shader with no variants (`TestTriangle`).
 
 Bindings follow the renderer's fixed layout: set 0 binding 0 view-projection,
-binding 1 the object-ID target, binding 2 lights; set 1 is the store's own
-(e.g. its texture at binding 0).
+binding 1 the object-ID target, binding 2 lights, binding 3 the shadow matrix
+(`ShadowMatrix.glsl`), binding 4 the shadow map (`ShadowMap.glsl`); set 1 is
+the store's own (e.g. its texture at binding 0).
 
 ## OBJ loader
 
@@ -125,5 +126,10 @@ picked automatically. A store given an instance matrix
 
 `OBJ` and `OBJTexture` (`-DOBJ_TEXTURE`, the diffuse map) are built from these
 sources like every prebuilt shader, by `Shader Compile.bat`.
+`OBJShadow.vert` builds `OBJShadow_vert.spv` and `OBJShadowInst_vert.spv`
+(`-DVG_INSTANCED`): position only, through the light's matrix, for the
+renderer's depth-only Shadow pass (no fragment shader, no stereo or double
+variant). `OBJ.frag` reads the shadow map; see
+[Shadows](../RunTime_Src/LIGHTING.md#shadows).
 Diffuse UV transforms and brightness/contrast use specialization constants;
 source UVs remain intact for future shaders using other material maps.

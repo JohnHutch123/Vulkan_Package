@@ -70,7 +70,7 @@ set "UNITS=-U"%BDS%\lib\win32\release" -U"%PASVULKAN%\src" -U"%PASVULKAN%" -U"%P
 
 set FAILED=0
 
-for %%T in (FrustumTest AABBTest BoundsTest LightOwnershipTest DataStoreEditTest StorageUploadTest SceneEditTest CullTest AxisConventionTest CameraTest ZoomAllTest StereoTest DynamicRenderingTest SceneLinkTest DataModuleWindowTest OBJLoaderTest OBJMaterialTest STLTest InstancingTest AppendSceneTest ShaderFileNameTest LodTest MeshBuilderTest TextureScaleTest SkyBoxTest FirstPersonTest CaptureTest DropOrderTest AttachmentLoadTest DfmStorageTest SceneSummaryTest ObjectSetTest SceneCameraTest SceneCamerasTest HUDManagerTest PipelineCacheTest GPUTimingTest CullTreeTest FramePassTest) do (
+for %%T in (FrustumTest AABBTest BoundsTest LightOwnershipTest DataStoreEditTest StorageUploadTest SceneEditTest CullTest AxisConventionTest CameraTest ZoomAllTest StereoTest DynamicRenderingTest SceneLinkTest DataModuleWindowTest OBJLoaderTest OBJMaterialTest STLTest InstancingTest AppendSceneTest ShaderFileNameTest LodTest MeshBuilderTest TextureScaleTest SkyBoxTest FirstPersonTest CaptureTest DropOrderTest AttachmentLoadTest DfmStorageTest SceneSummaryTest ObjectSetTest SceneCameraTest SceneCamerasTest HUDManagerTest PipelineCacheTest GPUTimingTest CullTreeTest FramePassTest ShadowMathTest) do (
   echo === %%T ===
 
   "%DCC%" -Q -B --no-config -NSSystem;System.Win;Winapi;Vcl;Vcl.Imaging;Data;Xml ^

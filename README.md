@@ -216,6 +216,10 @@ pass after the scene (the frame image as a transfer source, a copy, a host barri
 is needed and the blit to the window reuses the same barrier. Any code can add passes to every frame the
 same way: derive from `TvgFramePassProvider` and register it with `Linker.AddFramePassProvider`.
 
+Shadows: set `Renderer.Shadows := True` and add a directional light with
+`Scene.Lights.Add(vgDirectionalLight(Direction))`. A `Shadow` pass draws a depth map ahead of the scene,
+and the OBJ shaders darken what it hides. See [Shadows](RunTime_Src/LIGHTING.md#shadows).
+
 For drawings to scale, `TvgCamera.SetOrthographicScale(ViewWidthMm, ViewHeightMm, MmPerUnit)` sets an
 orthographic view in paper millimetres. `Vulkan_CaptureMath` (no Vulkan needed) has the arithmetic:
 model units, `vgMmPerModelUnit`, `vgFitStandardScale` (the largest standard scale that fits), `vgScaleText`,

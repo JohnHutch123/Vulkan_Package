@@ -73,6 +73,8 @@ Var
   GlobalObjectIDDescriptorBuf : String = 'outObjectIDBuffer';
   GlobalObjectScreenSize      : String = 'ScreenSize';
   GlobalLightsDescriptor      : String = 'Lights';
+  GlobalShadowDescriptor      : String = 'ShadowMatrix';
+  GlobalShadowMapDescriptor   : String = 'ShadowMap';
 
 Const
 
@@ -100,7 +102,12 @@ Const
   GlobalBindingViewProject = 0;
   GlobalBindingObjectID    = 1;   //outObjectIDBuffer or outObjectIDImage
   GlobalBindingLights      = 2;
-  GlobalBindingFirstFree   = 3;
+  //The shadow of the first directional light that casts one: its matrix
+  //and parameters (a UBO), and the depth map (a compare sampler).  Always
+  //present, so the OBJ shaders that read them match with Shadows off too.
+  GlobalBindingShadow      = 3;
+  GlobalBindingShadowMap   = 4;
+  GlobalBindingFirstFree   = 5;
 
 
 Type
@@ -1442,7 +1449,9 @@ Type
       RT_STORAGEIMAGE,
       RT_STORAGEBUFFER,
       RT_UBO,
-      RT_LIGHTSBUFFER
+      RT_LIGHTSBUFFER,
+      RT_SHADOWMATRIX,
+      RT_SHADOWMAP
       );
 
       TvgFilter =

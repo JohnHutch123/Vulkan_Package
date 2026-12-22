@@ -42,6 +42,10 @@ call :Frag  TestTextureRect        TestTextureRect.frag
 call :VertInst OBJ                 OBJ.vert
 call :Frag  OBJ                    OBJ.frag
 call :Frag  OBJTexture             OBJ.frag                   -DOBJ_TEXTURE
+:: depth only, for the renderer's Shadow pass: no stereo and no double
+:: variant (the light's matrix is a mat4), no fragment shader
+call :Build "OBJShadow.vert" "OBJShadow_vert.spv"
+call :Build "OBJShadow.vert" "OBJShadowInst_vert.spv" -DVG_INSTANCED
 :: the sky is never picked: one fragment shader
 call :Vert  SkyBox                 SkyBox.vert
 call :Build "SkyBox.frag" "SkyBox_frag.spv"

@@ -1,6 +1,11 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "LightingBuffer.glsl"
+// The scene lights' shadow (TvgRenderEngine.Shadows): ShadowMap.glsl, then
+// Lighting.glsl applies it to the light that casts one.
+#define VG_SHADOWS
+#include "ShadowMatrix.glsl"
+#include "ShadowMap.glsl"
 #include "Lighting.glsl"
 // Diffuse colour/map under a two-sided headlight, or unlit.  MTL lighting
 // properties remain CPU scene data.

@@ -4706,8 +4706,11 @@ begin
     //
     //CullON False - culling switched off, no camera, or no renderer reachable -
     //means draw everything.
+    //
+    //A depth-only pipe draws a shadow map: what casts a shadow into view
+    //may itself be off screen, so the camera's volume does not apply.
     CullON := False;
-    if Assigned(aPipe) and Assigned(aPipe.Renderer) then
+    if Assigned(aPipe) and Assigned(aPipe.Renderer) and (aPipe.DepthOnlySize = 0) then
       CullON := aPipe.Renderer.GetFrustumPlanes(Frustum);
 
     //Level-of-detail view, the same way and for the same reason: each

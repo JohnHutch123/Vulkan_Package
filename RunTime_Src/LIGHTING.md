@@ -25,6 +25,44 @@ PRO's `TvgShaderBuilder.Lighting` remains the hard enable switch. When enabled,
 an attached object store owns mode and ambient; standalone pipelines use the
 builder's `LightingMode` and `AmbientLight` properties.
 
+## Shadows
+
+`TvgRenderEngine.Shadows` (default off) draws a shadow from the scene's first
+directional light with `CastShadows` set. `vgDirectionalLight(Direction,
+Intensity, CastShadows)` makes one; add it to `TvgScene.Lights`:
+
+```pascal
+Scene.Lights.Add(vgDirectionalLight(TpvVector3D.Create(0.3, -0.5, -1)));
+Renderer.Shadows := True;   // before activating, like SelectMode
+```
+
+Each frame a `Shadow` pass, ahead of the scene, draws every store that casts
+into a depth map `ShadowMapSize` texels across (default 2048), from an
+orthographic box fitted around the scene's data bounds
+(`vgShadowLightMatrix`). Stores cast by default; set
+`TvgObjectStore.CastShadows := False` for helpers such as a ground grid.
+Only triangle stores with a depth test and a prebuilt `<BaseVertName>Shadow`
+vertex shader cast: OBJ stores (and every store built with
+`vgSetupShadedStore`) use `OBJShadow` / `OBJShadowInst`. Casters are not culled
+by the camera, so a shadow from something off screen still lands in view.
+
+The OBJ fragment shaders receive it: `ShadowMap.glsl` reads the map through a
+compare sampler with a 3x3 filter, and `Lighting.glsl` (with `VG_SHADOWS`
+defined) darkens the light the map was drawn from. That light has
+`ConeAngles.z = 1` in its `TvgLightGPUData`. Only scene-light mode
+(`vlmSceneLights`) shows shadows; headlight and unlit modes ignore them.
+
+The shadow matrix (set 0, binding 3) and the map (binding 4) always exist,
+whether `Shadows` is on or not, so the OBJ shaders' layout always matches.
+With shadows off the map is 1x1, cleared to "lit", and never drawn. It rests in
+`SHADER_READ_ONLY_OPTIMAL` between frames, so a renderer that records no
+passes still reads it safely.
+
+Limits for now: dynamic rendering only (the default `RenderingMode`; the
+classic render-pass path draws no shadow), one directional light, and one map
+over the whole scene, so a very large scene gets a coarse shadow. Generated
+shaders do not define `VG_SHADOWS` yet, so they draw no shadow.
+
 ## Transforms and ownership
 
 Instanced normals use a shared cofactor transform, equivalent in direction to

@@ -21,7 +21,8 @@ program DfmStorageTest;
     - a renderer's global view-projection and lights descriptors, read back
       from a DFM with their type but no data, get their data again when
       validated (binding 0 was left unwritten: "Descriptor array has an
-      unwritten slot at index 0 (binding 0)");
+      unwritten slot at index 0 (binding 0)"); so do the shadow matrix and
+      map, at bindings 3 and 4, the map one texel until Shadows is on;
     - a render device publishes its own Extensions and Layers, so the
       Object Inspector shows them and the DFM keeps the user's modes, and
       the items read back know the device that owns them. }
@@ -33,6 +34,7 @@ uses
   Vulkan,
   Vulkan_Components_Lookups,
   Vulkan_Components,
+  Vulkan_Components_Descriptors,      // TvgDescriptorArray_ShadowMap
   Vulkan_Components_Scene_Renderer;   // TvgScene
 
 type
@@ -327,6 +329,29 @@ begin
        TVkShaderStageFlags(VK_SHADER_STAGE_FRAGMENT_BIT)) <> 0, True);
     Check('global validation: view-projection at binding 0',
       Eng2.GlobalRes.GetDescriptorItem(GlobalViewProjectDescriptor).Descriptor.Binding = GlobalBindingViewProject, True);
+
+    // The shadow's two, read by every OBJ fragment shader whether Shadows
+    // is on or not.
+    Check('global validation: shadow matrix has data', SlotZeroFilled(Eng2, GlobalShadowDescriptor), True);
+    Check('global validation: shadow matrix at binding 3',
+      HasItem(Eng2, GlobalShadowDescriptor) and
+      (Eng2.GlobalRes.GetDescriptorItem(GlobalShadowDescriptor).Descriptor.Binding = GlobalBindingShadow), True);
+    Check('global validation: shadow map has data', SlotZeroFilled(Eng2, GlobalShadowMapDescriptor), True);
+    Check('global validation: shadow map at binding 4',
+      HasItem(Eng2, GlobalShadowMapDescriptor) and
+      (Eng2.GlobalRes.GetDescriptorItem(GlobalShadowMapDescriptor).Descriptor.Binding = GlobalBindingShadowMap), True);
+    Check('global validation: shadow map is a compare-sampled depth map',
+      Eng2.GlobalRes.GetDescriptorItem(GlobalShadowMapDescriptor).Descriptor is TvgDescriptorArray_ShadowMap, True);
+    Check('shadows off: the map is one texel',
+      TvgDescriptorArray_ShadowMap(Eng2.GlobalRes.GetDescriptorItem(GlobalShadowMapDescriptor).Descriptor)
+        .ShadowMapData[0].MapSize = 1, True);
+    Eng2.Shadows := True;
+    Check('shadows on: the map is ShadowMapSize across',
+      TvgDescriptorArray_ShadowMap(Eng2.GlobalRes.GetDescriptorItem(GlobalShadowMapDescriptor).Descriptor)
+        .ShadowMapData[0].MapSize = Eng2.ShadowMapSize, True);
+    Check('shadows on: still at bindings 3 and 4',
+      (Eng2.GlobalRes.GetDescriptorItem(GlobalShadowDescriptor).Descriptor.Binding = GlobalBindingShadow) and
+      (Eng2.GlobalRes.GetDescriptorItem(GlobalShadowMapDescriptor).Descriptor.Binding = GlobalBindingShadowMap), True);
   finally
     Bin.Free;
     Eng2.Free;

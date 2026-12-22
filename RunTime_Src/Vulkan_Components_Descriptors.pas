@@ -788,6 +788,80 @@ TvgElementSamplingDimension = (esdLinear1D, esdGrid2D);
   end;
 
 
+{*********************  SHADOW MAP  *********************************}
+
+  { One frame's shadow map: a square depth image the renderer's Shadow pass
+    draws into, read by the fragment shaders through a compare sampler
+    (sampler2DShadow).  Made cleared to depth 1 and left in
+    SHADER_READ_ONLY_OPTIMAL - where it rests between frames - so a shader
+    may sample it before any shadow pass has run (a renderer with Shadows
+    off, or one that records no passes): it then reads "lit" everywhere. }
+  TvgDescriptor_PerFrame_ShadowMap = Class(TvgDescriptorPerFrameData)
+  protected
+    fImage       : TpvVulkanImage;
+    fImageView   : TpvVulkanImageView;
+    fMemoryBlock : TpvVulkanDeviceMemoryBlock;
+    fSampler     : TpvVulkanSampler;
+    fSize        : TvkUint32;
+
+    Procedure FreeResources;
+    Procedure SetDisabled ; Override;
+    Procedure SetEnabled  ; Override;
+    function HasPayload: Boolean; override;
+    function GetWriteDescriptorPayload( out aBufInfo   : TVkDescriptorBufferInfo;
+                                        out aImgInfo   : TVkDescriptorImageInfo  ): Boolean; Override;
+  Public
+    Destructor Destroy; Override;
+
+    Procedure UpLoadDescriptorData (aFrameIndex:TvkUint32;
+                                    aGraphicPool:TvgCommandBufferPool;
+                                    aTransferPool:TvgCommandBufferPool);   Override;
+    procedure ClearDataOnGPU(aIndex:Integer;aTransferPool: TvgCommandBufferPool; aCommandBuffer: TvgCommandBuffer = nil); Override;
+
+    Property Image     : TpvVulkanImage     read fImage;
+    Property ImageView : TpvVulkanImageView read fImageView;
+    Property Size      : TvkUint32          read fSize;
+  End;
+
+  TvgDescriptor_Data_ShadowMap = Class(TvgDescriptorData)
+  private
+    procedure SetMapSize(const Value: TvkUint32);
+  Protected
+    fMapSize : TvkUint32;
+
+    Function GetOrAddFrameDataObject(aFrameIndex:Integer) : TvgDescriptorPerFrameData; Override;
+    function GetGLSLBaseTypeName: String; override;
+  Public
+    constructor Create;
+
+    { Frame aFrameIndex's map, or nil before it is made. }
+    Function ShadowMapFrame(aFrameIndex: Integer): TvgDescriptor_PerFrame_ShadowMap;
+
+    { Width and height in texels; 1 when the renderer has Shadows off.  The
+      maps are made at this size when they are next enabled. }
+    Property MapSize : TvkUint32 read fMapSize write SetMapSize;
+  End;
+
+  TvgDescriptorArray_ShadowMap = class(TvgDescriptorArray)
+  private
+    function GetShadowMapData(Index: Integer): TvgDescriptor_Data_ShadowMap;
+  protected
+    function GetGLSLDeclarationBody: String; override;
+  public
+    class function GetPropertyName: String; override;
+    constructor Create(AOwner: TComponent); override;
+
+    function AddShadowMap: TvgDescriptor_Data_ShadowMap;
+
+    property ShadowMapData[Index: Integer]: TvgDescriptor_Data_ShadowMap read GetShadowMapData;
+  end;
+
+const
+  { The shadow map's format: plain 32-bit float depth, which every Vulkan
+    device supports as a depth attachment and for sampling. }
+  vgShadowMapFormat = VK_FORMAT_D32_SFLOAT;
+
+
  //4x4 Matrix as resource UBO data  DOUBLE Precision Check
 
   TvgDescriptorArray_UBO_4x4MatrixD = class(TvgDescriptorArray_UniformBuffer<TvgMatrix4x4D> )
@@ -4348,10 +4422,327 @@ begin
   Result := 'StorageBuffer_Light';
 end;
 
+{ TvgDescriptor_PerFrame_ShadowMap }
+
+destructor TvgDescriptor_PerFrame_ShadowMap.Destroy;
+begin
+  SetActiveState(False);
+  FreeResources;
+  inherited;
+end;
+
+procedure TvgDescriptor_PerFrame_ShadowMap.FreeResources;
+  Var Device : TvgLogicalDevice;
+begin
+  FreeAndNil(fSampler);
+  FreeAndNil(fImageView);
+  FreeAndNil(fImage);
+  if assigned(fMemoryBlock) then
+  begin
+    Device := GetDevice;
+    if assigned(Device) and assigned(Device.VulkanDevice) then
+    begin
+      fMemoryBlock.AssociatedObject := nil;
+      Device.VulkanDevice.MemoryManager.FreeMemoryBlock(fMemoryBlock);
+    end;
+    fMemoryBlock := nil;
+  end;
+  fSize := 0;
+end;
+
+procedure TvgDescriptor_PerFrame_ShadowMap.ClearDataOnGPU(aIndex: Integer;
+  aTransferPool: TvgCommandBufferPool; aCommandBuffer: TvgCommandBuffer);
+begin
+  //Nothing to clear: the Shadow pass clears the map each time it draws it.
+end;
+
+function TvgDescriptor_PerFrame_ShadowMap.GetWriteDescriptorPayload(
+  out aBufInfo: TVkDescriptorBufferInfo; out aImgInfo: TVkDescriptorImageInfo): Boolean;
+begin
+  Result   := False;
+  aBufInfo := Default(TVkDescriptorBufferInfo);
+  aImgInfo := Default(TVkDescriptorImageInfo);
+  If not HasPayload then exit;
+
+  aImgInfo.imageLayout := VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  aImgInfo.imageView   := fImageView.Handle;
+  aImgInfo.sampler     := fSampler.Handle;
+  Result := True;
+end;
+
+function TvgDescriptor_PerFrame_ShadowMap.HasPayload: Boolean;
+begin
+  Result := assigned(fImageView) and assigned(fSampler);
+end;
+
+procedure TvgDescriptor_PerFrame_ShadowMap.SetDisabled;
+begin
+  Inherited;
+  FreeResources;
+end;
+
+procedure TvgDescriptor_PerFrame_ShadowMap.SetEnabled;
+  Var Device    : TvgLogicalDevice;
+      VD        : TpvVulkanDevice;
+      Size      : TvkUint32;
+      MemReq    : TVkMemoryRequirements;
+      ReqDed,
+      PrefDed   : Boolean;
+      MemFlags  : TpvVulkanDeviceMemoryBlockFlags;
+      Range     : TVkImageSubresourceRange;
+      Barrier   : TVkImageMemoryBarrier;
+      ClearVal  : TVkClearDepthStencilValue;
+      CmdPool   : TvgCommandBufferPool;
+      Cmd       : TvgCommandBuffer;
+begin
+  Inherited;
+
+  Device := GetDevice;
+  CustomAssert(assigned(Device), 'Shadow map: device not assigned');
+  If not (assigned(Device) and assigned(Device.VulkanDevice)) then exit;
+  VD := Device.VulkanDevice;
+
+  FreeResources;
+
+  Size := 1;
+  If (DescriptorData is TvgDescriptor_Data_ShadowMap) and
+     (TvgDescriptor_Data_ShadowMap(DescriptorData).MapSize > 1) then
+    Size := TvgDescriptor_Data_ShadowMap(DescriptorData).MapSize;
+
+  fImage := TpvVulkanImage.Create(VD,
+                                  0,
+                                  VK_IMAGE_TYPE_2D,
+                                  vgShadowMapFormat,
+                                  Size,
+                                  Size,
+                                  1,
+                                  1,
+                                  1,
+                                  VK_SAMPLE_COUNT_1_BIT,
+                                  VK_IMAGE_TILING_OPTIMAL,
+                                  TVkImageUsageFlags(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) or
+                                  TVkImageUsageFlags(VK_IMAGE_USAGE_SAMPLED_BIT) or
+                                  TVkImageUsageFlags(VK_IMAGE_USAGE_TRANSFER_DST_BIT),
+                                  VK_SHARING_MODE_EXCLUSIVE,
+                                  0,
+                                  Nil,
+                                  VK_IMAGE_LAYOUT_UNDEFINED);
+
+  MemReq := VD.MemoryManager.GetImageMemoryRequirements(fImage.Handle, ReqDed, PrefDed);
+  MemFlags := [];
+  if ReqDed or PrefDed then
+    Include(MemFlags, TpvVulkanDeviceMemoryBlockFlag.DedicatedAllocation);
+  fMemoryBlock := VD.MemoryManager.AllocateMemoryBlock(MemFlags,
+                                                       MemReq.size,
+                                                       MemReq.alignment,
+                                                       MemReq.memoryTypeBits,
+                                                       TVkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+                                                       0, 0, 0, 0, 0, 0, 0,
+                                                       TpvVulkanDeviceMemoryAllocationType.ImageOptimal,
+                                                       @fImage.Handle);
+  CustomAssert(assigned(fMemoryBlock), 'Shadow map: no memory');
+  fMemoryBlock.AssociatedObject := self;
+  VulkanCheckResult(VD.Commands.BindImageMemory(VD.Handle, fImage.Handle,
+                                                fMemoryBlock.MemoryChunk.Handle,
+                                                fMemoryBlock.Offset));
+
+  fImageView := TpvVulkanImageView.Create(VD,
+                                          fImage,
+                                          VK_IMAGE_VIEW_TYPE_2D,
+                                          vgShadowMapFormat,
+                                          VK_COMPONENT_SWIZZLE_IDENTITY,
+                                          VK_COMPONENT_SWIZZLE_IDENTITY,
+                                          VK_COMPONENT_SWIZZLE_IDENTITY,
+                                          VK_COMPONENT_SWIZZLE_IDENTITY,
+                                          TVkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT),
+                                          0, 1, 0, 1);
+
+  //Compare sampler: texture() returns 1 where the reference depth is at or
+  //before the map's, i.e. lit.  Outside the map, the white border reads lit.
+  fSampler := TpvVulkanSampler.Create(VD,
+                                      VK_FILTER_LINEAR,
+                                      VK_FILTER_LINEAR,
+                                      VK_SAMPLER_MIPMAP_MODE_NEAREST,
+                                      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+                                      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+                                      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+                                      0.0,
+                                      False,
+                                      1.0,
+                                      True,
+                                      VK_COMPARE_OP_LESS_OR_EQUAL,
+                                      0.0,
+                                      0.0,
+                                      VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
+                                      False,
+                                      TVkSamplerReductionMode.VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE);
+
+  fSize := Size;
+
+  //Cleared to depth 1 (nothing casts) and into SHADER_READ_ONLY_OPTIMAL,
+  //where the frame passes expect to find it.
+  Range                := Default(TVkImageSubresourceRange);
+  Range.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT);
+  Range.levelCount     := 1;
+  Range.layerCount     := 1;
+  ClearVal.depth       := 1.0;
+  ClearVal.stencil     := 0;
+
+  CmdPool                   := TvgCommandBufferPool.Create(nil);
+  CmdPool.Device            := Device;
+  CmdPool.QueueFamilyType   := VGT_GRAPHIC;
+  CmdPool.QueueCreateFlags  := [CP_RESET_COMMAND_BUFFER];
+  CmdPool.SetUpBufferArrays(1);
+  CmdPool.Active            := True;
+  Try
+    Cmd        := CmdPool.AcquireUploadCommand(0);
+    Cmd.Active := True;
+    Cmd.PrepareForRecording;
+    Cmd.BeginRecording;
+
+    Barrier                     := Default(TVkImageMemoryBarrier);
+    Barrier.sType               := VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    Barrier.srcAccessMask       := 0;
+    Barrier.dstAccessMask       := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
+    Barrier.oldLayout           := VK_IMAGE_LAYOUT_UNDEFINED;
+    Barrier.newLayout           := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    Barrier.srcQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
+    Barrier.dstQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
+    Barrier.image               := fImage.Handle;
+    Barrier.subresourceRange    := Range;
+    Cmd.CmdPipelineBarrier(TVkPipelineStageFlags(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+                           TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
+                           0, 0, nil, 0, nil, 1, @Barrier);
+
+    Cmd.CmdClearDepthStencilImage(fImage.Handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                  @ClearVal, 1, @Range);
+
+    Barrier.srcAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
+    Barrier.dstAccessMask := TVkAccessFlags(VK_ACCESS_SHADER_READ_BIT);
+    Barrier.oldLayout     := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    Barrier.newLayout     := VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    Cmd.CmdPipelineBarrier(TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
+                           TVkPipelineStageFlags(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT),
+                           0, 0, nil, 0, nil, 1, @Barrier);
+
+    Cmd.EndRecording;
+    Cmd.ExecuteCommand(VD.GraphicsQueue,
+                       TVkPipelineStageFlags(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+                       nil, nil,
+                       True,   // wait fence
+                       True);  // submit
+  Finally
+    CmdPool.ReleaseAllCommands(True);
+    CmdPool.Active := False;
+    FreeAndNil(CmdPool);
+  End;
+
+  fUploadNeeded := False;
+end;
+
+procedure TvgDescriptor_PerFrame_ShadowMap.UpLoadDescriptorData(aFrameIndex: TvkUint32;
+  aGraphicPool, aTransferPool: TvgCommandBufferPool);
+begin
+  //Nothing comes from the CPU: the map only has to exist.
+  if not Active then
+    SetActiveState(True);
+  fUploadNeeded := False;
+end;
+
+{ TvgDescriptor_Data_ShadowMap }
+
+constructor TvgDescriptor_Data_ShadowMap.Create;
+begin
+  inherited;
+  fMapSize := 1;
+end;
+
+function TvgDescriptor_Data_ShadowMap.GetGLSLBaseTypeName: String;
+begin
+  Result := 'sampler2DShadow';
+end;
+
+function TvgDescriptor_Data_ShadowMap.GetOrAddFrameDataObject(aFrameIndex: Integer): TvgDescriptorPerFrameData;
+  Var DI : TvgDescriptor_PerFrame_ShadowMap;
+begin
+  If (aFrameIndex>=0) and (aFrameIndex<Length(fFrameData)) then
+  Begin
+    If Not assigned(fFrameData[aFrameIndex]) then
+    Begin
+       DI := TvgDescriptor_PerFrame_ShadowMap.Create;
+       DI.fDescriptorData := Self;
+       fFrameData[aFrameIndex] := DI;
+       Result := DI;
+    End else
+      Result := fFrameData[aFrameIndex];
+  End else
+    Result := Nil;
+end;
+
+function TvgDescriptor_Data_ShadowMap.ShadowMapFrame(aFrameIndex: Integer): TvgDescriptor_PerFrame_ShadowMap;
+  Var DF : TvgDescriptorPerFrameData;
+begin
+  Result := nil;
+  If (aFrameIndex < 0) or (aFrameIndex >= Length(fFrameData)) then exit;
+  DF := fFrameData[aFrameIndex];
+  If DF is TvgDescriptor_PerFrame_ShadowMap then
+    Result := TvgDescriptor_PerFrame_ShadowMap(DF);
+end;
+
+procedure TvgDescriptor_Data_ShadowMap.SetMapSize(const Value: TvkUint32);
+  Var I : Integer;
+begin
+  If fMapSize = Value then exit;
+  fMapSize := Value;
+  //Made again, at the new size, when next enabled.
+  For I := 0 to High(fFrameData) do
+    If assigned(fFrameData[I]) then
+      fFrameData[I].Active := False;
+end;
+
+{ TvgDescriptorArray_ShadowMap }
+
+function TvgDescriptorArray_ShadowMap.AddShadowMap: TvgDescriptor_Data_ShadowMap;
+begin
+  Result := TvgDescriptor_Data_ShadowMap.Create;
+  if not AddDescriptorDataToArray(Result) then
+    FreeAndNil(Result);
+end;
+
+constructor TvgDescriptorArray_ShadowMap.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  fDescriptorType := VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  fStageFlags     := TVkShaderStageFlags(VK_SHADER_STAGE_FRAGMENT_BIT);
+  fResourceType   := RT_SHADOWMAP;
+  fDataFlow       := [DF_UP];
+end;
+
+function TvgDescriptorArray_ShadowMap.GetGLSLDeclarationBody: String;
+begin
+  Result := 'uniform sampler2DShadow';
+end;
+
+class function TvgDescriptorArray_ShadowMap.GetPropertyName: String;
+begin
+  Result := 'Descriptor_ShadowMap';
+end;
+
+function TvgDescriptorArray_ShadowMap.GetShadowMapData(Index: Integer): TvgDescriptor_Data_ShadowMap;
+begin
+  if (Index >= 0) and (Index < Length(fDescriptorArray)) and
+     (fDescriptorArray[Index] is TvgDescriptor_Data_ShadowMap) then
+    Result := TvgDescriptor_Data_ShadowMap(fDescriptorArray[Index])
+  else
+    Result := nil;
+end;
+
+
 Initialization
 
   RegisterDescriptorType(TvgDescriptorArray_Texture);
   RegisterDescriptorType(TvgDescriptorArray_StorageImage);
+  RegisterDescriptorType(TvgDescriptorArray_ShadowMap);
 
   RegisterDescriptorType(TvgDescriptorArray_UBO_4x4MatrixD);
   RegisterDescriptorType(TvgDescriptorArray_UBO_4x4MatrixS);
