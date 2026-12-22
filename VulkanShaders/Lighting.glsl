@@ -1,5 +1,6 @@
 // Canonical fragment lighting. Generated shaders embed the same source.
-// The caller provides TvgLightGPUData and VG_LIGHTS (an array expression).
+// The caller provides TvgLightGPUData and VG_LIGHTS (an array expression);
+// with VG_SHADOWS defined, also vgShadowFactor (ShadowMap.glsl).
 vec3 vgSafeNormal(vec3 value) {
     float n2 = dot(value, value);
     return n2 > 1e-20 ? value * inversesqrt(n2) : vec3(0.0);
@@ -43,6 +44,10 @@ vec4 vgApplyLights(vec4 baseColor, vec3 normal, vec3 worldPos,
                 atten *= smoothstep(outer, inner, cd);
             }
         }
+#ifdef VG_SHADOWS
+        // ConeAngles.z: this is the light the shadow map was drawn from.
+        if (L.ConeAngles.z > 0.5) atten *= vgShadowFactor(worldPos, N);
+#endif
         float NdotL = max(dot(N, toLight), 0.0);
         lit += L.ColorIntensity.rgb * L.ColorIntensity.w * NdotL * atten;
     }

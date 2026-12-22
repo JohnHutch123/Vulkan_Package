@@ -474,6 +474,20 @@ TvgBaseComponent = class(TComponent)
     procedure SetStereoViewProjectMatrices(aFrameIndex : TvkUint32; const aFirst, aSecond : TpvMatrix4x4D);
   end;
 
+  // A global data target that may draw a shadow map (TvgRenderEngine.Shadows).
+  // Separate, like IvgStereoDataTarget: ask with Supports.
+  IvgShadowDataTarget = interface(IInterface) ['{5E1D7A3C-9B24-4F6E-8C0A-2D7B94E1F635}']
+    // True when this renderer draws a shadow map each frame.
+    function  ShadowsWanted : Boolean;
+
+    // This frame's shadow: the light view-projection the map is drawn with,
+    // local to TvgScene.WorldOrigin (Vulkan_Components_Light.
+    // vgShadowLightMatrix).  aEnabled False: no light casts one this frame,
+    // nothing is drawn into the map and every surface is lit.
+    procedure SetShadowData(aFrameIndex : TvkUint32; aEnabled : Boolean;
+                            const aLightViewProjection : TpvMatrix4x4D);
+  end;
+
 
   TvgExtension = Class(TCollectionItem)
   private
@@ -1398,6 +1412,7 @@ TvgBaseComponent = class(TComponent)
 
     Procedure CreatePipelineCache;
     Procedure SaveAndFreePipelineCache;
+    Function  PipelineCacheFileMatches(const aFileName: string): Boolean;
     function  GetPipelineCacheHandle: TVkPipelineCache;
 
 
@@ -4241,6 +4256,8 @@ TvgBaseComponent = class(TComponent)
      fPipelineHandles       : Array of Array of TVkPipeline;
      //holds Array of Frame In Flight worker array of   pipelines
 
+     fDepthOnlySize         : TvkUint32;   //0: draws into the renderer's targets
+
      procedure DefineProperties(Filer: TFiler); override;
 
      Function EnableDesigning : Boolean;   Override;
@@ -4314,6 +4331,13 @@ TvgBaseComponent = class(TComponent)
     Property ObjectStore       : TvgBaseObjectStore read fObjectStore write SetObjectStore;
 
     Property ValidStructure: Boolean Read fValidStructure write SetValidStructure;
+
+    { Non-zero: a depth-only pipeline for a square depth target this many
+      texels across (a shadow map, vgShadowMapFormat) - no colour attachment,
+      one sample, a fixed viewport of that size and no dynamic state.  Set
+      before the pipeline is enabled.  The store draws with it not culled
+      by the camera.  0 (the default): the renderer's own targets. }
+    Property DepthOnlySize : TvkUint32 Read fDepthOnlySize write fDepthOnlySize;
 
   Published
 
@@ -6248,6 +6272,13 @@ TvgBaseComponent = class(TComponent)
 
     Procedure StartRenderEnginePrepare( ImageIndex:Integer; aFrame:TvgFrame);  Virtual;
     Procedure FinishRenderEnginePrepare;                                       Virtual;
+
+    { Adds passes that draw what the scene pass reads - a shadow map - to
+      aFrame.FramePasses, between the uploads and the scene, recording into
+      aCommandBuffer.  Returns the image the scene samples (declared a
+      shader read on the Scene pass), or nil.  Dynamic rendering only.  The
+      base adds none; TvgRenderEngine adds its Shadow pass. }
+    Function AddPreScenePasses(aFrame : TvgFrame; aCommandBuffer : TvgCommandBuffer) : TvgFrameImage; Virtual;
 
     { Whether dynamic rendering could be used right now: RenderingMode is
       rmDynamic, the screen device has the feature, and the render pass is a
@@ -14357,6 +14388,7 @@ procedure TvgBaseRenderEngine.StartRenderEnginePrepare(ImageIndex:Integer; aFram
       CB                 : TvgCommandBuffer;
       Passes             : TvgFramePassList;
       ScenePass          : TvgFramePass;
+      SceneReads         : TvgFrameImage;
 
 
 begin
@@ -14483,6 +14515,11 @@ begin
             PrepareSceneObjectData(fCurrentPrepareFrame);
           end);
 
+        //What the scene samples, drawn first: the shadow map.
+        SceneReads := nil;
+        If DynamicPath then
+          SceneReads := AddPreScenePasses(fCurrentPrepareFrame, CB);
+
         ScenePass := Passes.AddPass('Scene',
           procedure(aPass: TvgFramePass)
           begin
@@ -14522,6 +14559,8 @@ begin
             ScenePass.UseImage(fCurrentPrepareFrame.FrameImage, iuColorAttachment, True)
           else
             ScenePass.UseImage(fCurrentPrepareFrame.SwapImage, iuColorAttachment, True);
+          If assigned(SceneReads) then
+            ScenePass.UseImage(SceneReads, iuShaderRead);
         End else
           fCurrentPrepareFrame.SwapImage.HasContent := True;
 
@@ -14548,6 +14587,11 @@ begin
     raise;
   End;
 
+end;
+
+function TvgBaseRenderEngine.AddPreScenePasses(aFrame: TvgFrame; aCommandBuffer: TvgCommandBuffer): TvgFrameImage;
+begin
+  Result := nil;
 end;
 
 procedure TvgBaseRenderEngine.TriggerWindowRepaint;
@@ -17354,6 +17398,11 @@ begin
 
      width  := WL.RenderWidth;
      height := WL.RenderHeight;
+     If fDepthOnlySize > 0 then
+     Begin
+       width  := fDepthOnlySize;
+       height := fDepthOnlySize;
+     End;
 
      FillChar(fvp,SizeOf(fvp),#0);
      fvp.x := 0;
@@ -17390,12 +17439,19 @@ begin
        fDynamicState.pDynamicStates := @fDynamicStateArray[0];
      end;
 
-     If assigned(fRenderEngine) and
+     If (fDepthOnlySize = 0) and
+        assigned(fRenderEngine) and
         assigned(fRenderEngine.RenderPass) and
         fRenderEngine.RenderPass.IsMSAAOn then
      Begin
        fMultisamplingState.fSampleShadingEnable  := True;
        fMultisamplingState.fRasterizationSamples := GetVKSampleCountFlagBit(fRenderEngine.RenderPass.MSAASample);
+     End;
+     //A shadow map has one sample, whatever the window's MSAA.
+     If fDepthOnlySize > 0 then
+     Begin
+       fMultisamplingState.fSampleShadingEnable  := False;
+       fMultisamplingState.fRasterizationSamples := VK_SAMPLE_COUNT_1_BIT;
      End;
 
      If assigned(fVertexInputState)   then fVertexInputState.Active  := True;
@@ -17448,8 +17504,19 @@ begin
     For I:=0 to High(fPipelineHandles) do
         SetLength(fPipelineHandles[I], fFrameCount);
 
-    UseDR := fRenderEngine.UseDynamicRendering;
+    UseDR := fRenderEngine.UseDynamicRendering or (fDepthOnlySize > 0);
     FillChar(PipeRend, SizeOf(PipeRend), #0);
+    If fDepthOnlySize > 0 then
+    Begin
+      //The Shadow pass: vkCmdBeginRendering with a depth attachment only.
+      PipeRend.sType                   := VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+      PipeRend.pNext                   := nil;
+      PipeRend.viewMask                := 0;
+      PipeRend.colorAttachmentCount    := 0;
+      PipeRend.pColorAttachmentFormats := nil;
+      PipeRend.depthAttachmentFormat   := VK_FORMAT_D32_SFLOAT;   //vgShadowMapFormat
+      PipeRend.stencilAttachmentFormat := VK_FORMAT_UNDEFINED;
+    End else
     If UseDR then
     Begin
       //Same source as the secondaries' inheritance and vkCmdBeginRendering.
@@ -17494,6 +17561,12 @@ begin
         Info[I].layout              := fPipelineLayoutHandle;
         If fDynamicStates.Count>0 then
           Info[I].pDynamicState    := @fDynamicState;
+        If fDepthOnlySize > 0 then
+        Begin
+          //No colour to blend; the viewport is fixed at the map's size.
+          Info[I].pColorBlendState := nil;
+          Info[I].pDynamicState    := nil;
+        End;
 
     end;
 
@@ -26745,6 +26818,29 @@ begin
     Result := VK_NULL_HANDLE;
 end;
 
+function TvgLogicalDevice.PipelineCacheFileMatches(const aFileName: string): Boolean;
+  Var FS    : TFileStream;
+      UUID  : array[0..VK_UUID_SIZE-1] of Byte;
+      Props : TVkPhysicalDeviceProperties;
+begin
+  Result := False;
+  If not assigned(fPhysicalDevice) or not assigned(fPhysicalDevice.VulkanPhysicalDevice) then exit;
+  Props := fPhysicalDevice.VulkanPhysicalDevice.Properties;
+  Try
+    FS := TFileStream.Create(aFileName, fmOpenRead or fmShareDenyWrite);
+    Try
+      If FS.Read(UUID[0], VK_UUID_SIZE) <> VK_UUID_SIZE then exit;
+    Finally
+      FS.Free;
+    End;
+    //PasVulkan's file starts with the GPU's pipelineCacheUUID, which changes
+    //with every driver build
+    Result := CompareMem(@UUID[0], @Props.pipelineCacheUUID[0], VK_UUID_SIZE);
+  Except
+    Result := False;
+  End;
+end;
+
 procedure TvgLogicalDevice.CreatePipelineCache;
   Var FileName : string;
 begin
@@ -26760,7 +26856,10 @@ begin
   Begin
     FileName := PipelineCacheFileName;
     //an empty or header-only file holds nothing worth loading
-    If (FileName <> '') and FileExists(FileName) and (TFile.GetSize(FileName) > VK_UUID_SIZE) then
+    //and one from another driver build is skipped here rather than refused
+    //by PasVulkan with an exception (which stops the debugger)
+    If (FileName <> '') and FileExists(FileName) and (TFile.GetSize(FileName) > VK_UUID_SIZE) and
+       PipelineCacheFileMatches(FileName) then
     Try
       fPipelineCache       := TpvVulkanPipelineCache.CreateFromFile(fVulkanDevice, FileName);
       fPipelineCacheLoaded := True;

@@ -16,7 +16,10 @@ program FramePassTest;
     - today's frame on the main paths, recorded the way TvgFrame and the
       render engine record it: offscreen + dynamic rendering + HUD, screen +
       dynamic rendering + HUD, screen + classic render pass + HUD, and a
-      frame that reuses the last offscreen render. }
+      frame that reuses the last offscreen render;
+    - the Shadow pass: the shadow map drawn as a depth attachment, then
+      read by the scene, and left resting where a frame without a shadow
+      pass reads it with no barrier at all. }
 
 uses
   System.SysUtils,
@@ -98,6 +101,7 @@ const
   IMG_SWAP  = TVkImage(1001);
   IMG_FRAME = TVkImage(2002);
   IMG_DEPTH = TVkImage(3003);
+  IMG_SHADOW = TVkImage(4004);
 
   ST_COLOR    = TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
   ST_TRANSFER = TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -549,6 +553,74 @@ begin
   Writeln;
 end;
 
+procedure TestShadowPass;
+const
+  ST_TESTS  = TVkPipelineStageFlags(VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT) or
+              TVkPipelineStageFlags(VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+  AC_DEPTH_RW = TVkAccessFlags(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT) or
+                TVkAccessFlags(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+  AC_DEPTH_W  = TVkAccessFlags(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+  AC_SHADER_R = TVkAccessFlags(VK_ACCESS_SHADER_READ_BIT);
+var
+  L : TvgFramePassList;
+  Swap, Frame, Shadow : TvgFrameImage;
+  C : TCall;
+  I : Integer;
+  Found : Boolean;
+begin
+  Writeln('--- shadow pass, then the scene reads the map ---');
+  L := MakeFrameList(Swap, Frame, False);
+  try
+    // As TvgRenderEngine.AddPreScenePasses finds a new map: made cleared,
+    // resting in SHADER_READ_ONLY.
+    Shadow := L.AddImage('ShadowMap', TVkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT));
+    Shadow.Reset(IMG_SHADOW, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, ST_FRAGMENT, 0, True);
+    Check('found again by name', L.FindImage('ShadowMap') = Shadow);
+
+    ResetLog;
+    L.AddPass('Uploads', nil);
+    L.AddPass('Shadow', nil).UseImage(Shadow, iuDepthAttachment, True);
+    L.AddPass('Scene', nil).UseImage(Swap, iuColorAttachment, True).UseImage(Shadow, iuShaderRead);
+    L.Execute(Recorder(), OnPass());
+
+    Check('passes', Order = 'Uploads;Shadow;Scene;', Order);
+    Check('shadow: one barrier', CallsIn('Shadow') = 1);
+    FirstIn('Shadow', C);
+    Check('  map cleared from UNDEFINED into a depth attachment, after last frame''s reads',
+      (Length(C.Barriers) = 1) and
+      IsB(C.Barriers[0], IMG_SHADOW, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+         0, AC_DEPTH_RW) and (C.Src = ST_FRAGMENT) and (C.Dst = ST_TESTS), Describe(C.Barriers[0]));
+    Check('  depth aspect', C.Barriers[0].subresourceRange.aspectMask = TVkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT));
+
+    FirstIn('Scene', C);
+    Found := False;
+    for I := 0 to High(C.Barriers) do
+      if C.Barriers[I].image = IMG_SHADOW then
+      begin
+        Found := IsB(C.Barriers[I], IMG_SHADOW, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, AC_DEPTH_W, AC_SHADER_R);
+        if not Found then Writeln('       ', Describe(C.Barriers[I]));
+      end;
+    Check('scene: the map from depth writes to shader reads, in the same batch as the target', Found and (Length(C.Barriers) = 2));
+    Check('  waits for the depth tests, before the fragment shader',
+      ((C.Src and ST_TESTS) <> 0) and ((C.Dst and ST_FRAGMENT) <> 0));
+    Check('map resting in SHADER_READ_ONLY', Shadow.Layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    // Next frame: no light casts, so no Shadow pass; the scene still reads.
+    L.ClearPasses;
+    Swap.Reset(IMG_SWAP, 1, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, ST_COLOR, AC_COLOR_W, False);
+    ResetLog;
+    L.AddPass('Scene', nil).UseImage(Swap, iuColorAttachment, True).UseImage(Shadow, iuShaderRead);
+    L.Execute(Recorder(), OnPass());
+    FirstIn('Scene', C);
+    Check('no shadow pass: only the target needs a barrier',
+      (CallsIn('Scene') = 1) and (Length(C.Barriers) = 1) and (C.Barriers[0].image = IMG_SWAP));
+  finally
+    L.Free;
+  end;
+  Writeln;
+end;
+
 procedure TestReusedOffscreen;
 var
   L : TvgFramePassList;
@@ -648,6 +720,7 @@ begin
       TestScreenDynamicHUD;
       TestScreenClassicHUD;
       TestReusedOffscreen;
+      TestShadowPass;
       TestOffscreenReadback;
     except
       on E: Exception do

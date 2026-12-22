@@ -40,6 +40,7 @@ uses
   Vulkan_Components,
   Vulkan_Components_Descriptors,
   Vulkan_Components_DataStore,
+  Vulkan_FramePasses,
   Vulkan_Components_Camera,
   Vulkan_StereoViewer,
   Vulkan_Components_Light,
@@ -294,6 +295,10 @@ type
     fPrebuiltShaderVariants : Boolean;
     fLightingMode: TvgLightingMode;
     fLightingAmbient: Single;
+    fCastShadows : Boolean;
+    // Depth-only pipelines for renderers' Shadow passes, one per renderer;
+    // owned.  Built on first use, freed with the store's other pipelines.
+    fShadowPipes : TObjectDictionary<TvgBaseRenderEngine, TvgGraphicPipeline>;
     procedure SetLightingMode(const Value: TvgLightingMode);
     procedure SetLightingAmbient(const Value: Single);
     procedure RebuildLightingPipelines;
@@ -329,9 +334,25 @@ type
       ColorOverrideON. }
     class procedure AddColorOverridePushConstant(aPipe: TvgGraphicPipeline); static;
 
+    { The vertex shader (name without _vert.spv) this store's Shadow pass
+      pipeline uses, or '' when the store casts no shadow: CastShadows off,
+      no depth test, not triangles, or no such shader.  Prebuilt variants:
+      BaseVertName + 'Shadow', + 'Inst' for instances with idtMatrix, when
+      that file is found - OBJ stores get OBJShadow / OBJShadowInst. }
+    function ShadowVertexShaderName: String; Virtual;
+
+    Procedure FreeShadowPipeline(aRenderer: TvgBaseRenderEngine);
+    Procedure FreeShadowPipelines;
+
   public
     constructor Create(AOwner: TComponent);  Override;
     destructor Destroy; override;
+
+    { aRenderer's depth-only pipeline for a shadow map aSize texels across,
+      built and enabled on first use (and again if the size changed).  nil
+      when the store casts no shadow (ShadowVertexShaderName '') or cannot
+      draw yet.  Called while a frame is being recorded. }
+    Function GetShadowPipeline(aRenderer: TvgBaseRenderEngine; aSize: TvkUint32): TvgGraphicPipeline;
 
     // Size used for gl_PointSize when Topology is POINT_LIST.  Emitted as a
     // literal into the generated vertex shader.  Public, as in TvgVulkanDataStore.
@@ -425,6 +446,12 @@ type
     // Surface lighting source, independent of flat/smooth normal selection.
     property LightingMode: TvgLightingMode read fLightingMode write SetLightingMode;
     property AmbientLight: Single read fLightingAmbient write SetLightingAmbient;
+
+    // True (the default): the store's triangles cast a shadow when a
+    // renderer has Shadows on.  False for helpers that should not - a
+    // ground grid, say.  Every store receives shadows if its shaders read
+    // the map (OBJ stores do).  Takes effect from the next frame.
+    Property CastShadows : Boolean read fCastShadows write fCastShadows;
     // RGBA the shape builders use when no colour is given. White.
     Property DefaultColor : TpvVector4 read fDefaultColor write fDefaultColor;
 
@@ -1279,9 +1306,11 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
 
  End;
 
- TvgRenderEngine= Class(TvgBaseRenderEngine)
+ TvgRenderEngine= Class(TvgBaseRenderEngine, IvgShadowDataTarget)
  Private
     procedure SetScene(const Value: TvgScene);
+    procedure SetShadows(const Value: Boolean);
+    procedure SetShadowMapSize(const Value: TvkUint32);
 
  Protected
 
@@ -1290,6 +1319,13 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
    fObjectIDImage          : TvgDescriptorArray_StorageImage;
    fObjectIDBuffer         : TvgDescriptorArray_SB_2UI;
    fLightsBuffer           : TvgDescriptorArray_SB_Light;
+
+   fShadows                : Boolean;
+   fShadowMapSize          : TvkUint32;
+   fShadowMatrix           : TvgDescriptorArray_UBO_4x4MatrixS;
+   fShadowMap              : TvgDescriptorArray_ShadowMap;
+   // Per frame slot: the scene asked for a shadow this frame (SetShadowData).
+   fShadowThisFrame        : array of Boolean;
 
     Function SetDisabled :Boolean; Override;
     Function SetEnabled  :Boolean; Override;
@@ -1310,6 +1346,22 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
       and points fLightsBuffer at it either way. }
     Procedure ValidateLightsDescriptor;
 
+    { Creates the shadow matrix UBO and the shadow map if missing - always,
+      Shadows on or off, as the OBJ shaders read both - and points
+      fShadowMatrix and fShadowMap at them.  The map is ShadowMapSize across
+      with Shadows on, 1 texel without. }
+    Procedure ValidateShadowDescriptors;
+
+    //IvgShadowDataTarget
+    function  ShadowsWanted : Boolean;
+    procedure SetShadowData(aFrameIndex : TvkUint32; aEnabled : Boolean;
+                            const aLightViewProjection : TpvMatrix4x4D);
+
+    { The Shadow pass, ahead of the scene: every store that casts
+      (TvgObjectStore.GetShadowPipeline) drawn depth-only into this frame's
+      shadow map, from the light TvgScene chose. }
+    Function AddPreScenePasses(aFrame : TvgFrame; aCommandBuffer : TvgCommandBuffer) : TvgFrameImage; Override;
+
     procedure SetViewProjectMatrix(aFrameIndex : TvkUint32; const aMat  : TpvMatrix4x4D); Override;
     procedure SetStereoViewProjectMatrices(aFrameIndex : TvkUint32; const aFirst, aSecond : TpvMatrix4x4D); Override;
     procedure WriteViewProjections(aFrameIndex : TvkUint32; const aFirst, aSecond : TpvMatrix4x4D);
@@ -1318,6 +1370,8 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
 
 
  Public
+
+    constructor Create(AOwner: TComponent); Override;
 
     { The object drawn at a window position, from the picking target; the
       second at a position in one view's viewport (TvgLinker.WindowToView). }
@@ -1342,6 +1396,17 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
 //   Property ObjSelectON   : Boolean read FFlags.SelectON write SetSelectON;
 
    Property Scene :TvgScene Read fScene write SetScene;
+
+   { Shadows from the scene's first directional light with CastShadows set
+     (TvgScene.Lights, vgDirectionalLight): each frame a Shadow pass draws
+     the stores that cast (TvgObjectStore.CastShadows) into a depth map
+     ShadowMapSize texels across, fitted to the scene's data bounds, and
+     the OBJ shaders darken what it hides.  Dynamic rendering only (the
+     default RenderingMode); the classic render-pass path draws no shadows.
+     Changing either deactivates the renderer, like SelectMode: set them
+     before activating it, or activate it again. }
+   Property Shadows       : Boolean   Read fShadows       write SetShadows default False;
+   Property ShadowMapSize : TvkUint32 Read fShadowMapSize write SetShadowMapSize default 2048;
  End;
 
 
@@ -2848,6 +2913,8 @@ begin
   fInDataBounds  := True;
   fDepthTest     := True;
   fColorOverrideON := True;
+  fCastShadows   := True;
+  fShadowPipes   := TObjectDictionary<TvgBaseRenderEngine, TvgGraphicPipeline>.Create([doOwnsValues]);
 
 
 //  fInstanceDataON   := False;
@@ -2868,7 +2935,99 @@ begin
   ReleaseFromScene;
   FreeAndNil(fObjects);
 
+  FreeShadowPipelines;
+  FreeAndNil(fShadowPipes);
+
   inherited;
+end;
+
+function TvgObjectStore.ShadowVertexShaderName: String;
+begin
+  Result := '';
+  If not fCastShadows or not fDepthTest then exit;
+  If not (Topology in [TRIANGLE_LIST, TRIANGLE_STRIP, TRIANGLE_FAN]) then exit;
+  If not fPrebuiltShaderVariants or (fShaderBaseVertName = '') then exit;
+
+  Result := fShaderBaseVertName + 'Shadow';
+  If IsInstanceTypeSet(idtMatrix) then
+    Result := Result + 'Inst';
+  If vgFindShaderFile(Result + '_vert.spv') = '' then
+    Result := '';
+end;
+
+Function TvgObjectStore.GetShadowPipeline(aRenderer: TvgBaseRenderEngine; aSize: TvkUint32): TvgGraphicPipeline;
+  Var GP       : TvgGraphicPipeline;
+      VertName : String;
+begin
+  Result := nil;
+  If not assigned(aRenderer) or (aSize = 0) or not assigned(fShadowPipes) then exit;
+
+  If fShadowPipes.TryGetValue(aRenderer, GP) then
+  Begin
+    If assigned(GP) and GP.Active and (GP.DepthOnlySize = aSize) then
+      Exit(GP);
+    FreeShadowPipeline(aRenderer);   //the map changed size: build again
+  End;
+
+  If not Active then exit;
+  If not (assigned(aRenderer.RenderPass) and assigned(aRenderer.RenderPass.SubPasses) and
+          (aRenderer.RenderPass.SubPasses.Count > 0)) then exit;
+  VertName := ShadowVertexShaderName;
+  If VertName = '' then exit;
+
+  GP := TvgGraphicPipeline.Create(nil);
+  Try
+    GP.ObjectStore   := Self;
+    // Never added to the subpass's list: the scene pass must not draw it.
+    GP.SubPass       := aRenderer.RenderPass.SubPasses.Items[0];
+    GP.Renderer      := aRenderer;
+    GP.DepthOnlySize := aSize;
+    CustomAssert(GP.BuildShaderNames(VertName, '', ''), 'Shadow shader file name not assigned', GP);
+    GP.UseShaders    := [PS_VERTEX];
+
+    GP.InputAssembly.Topology := Topology;
+    GP.Rasterizer.PolygonMode := POLYGON_FILL;
+    // Both faces: open meshes and single-sided walls still cast.  The bias
+    // keeps a lit surface from shadowing itself (acne); slope-scaled for
+    // surfaces turned away from the light.
+    GP.Rasterizer.CullMode    := CULL_NONE;
+    GP.Rasterizer.DepthBiasEnable         := True;
+    GP.Rasterizer.DepthBiasConstantFactor := 1.25;
+    GP.Rasterizer.DepthBiasSlopeFactor    := 1.75;
+    GP.SetUpDepthStencilState(True, False, VK_COMPARE_OP_LESS_OR_EQUAL);
+
+    // The store's vertex layout - the shader reads only some of it.
+    UpdateGraphicPipeBindingAndAttributeDescriptions(GP);
+
+    GP.ValidStructure := True;
+    GP.Active         := True;
+  Except
+    GP.Free;
+    raise;
+  End;
+
+  fShadowPipes.AddOrSetValue(aRenderer, GP);
+  Result := GP;
+end;
+
+Procedure TvgObjectStore.FreeShadowPipeline(aRenderer: TvgBaseRenderEngine);
+  Var GP : TvgGraphicPipeline;
+begin
+  If not assigned(fShadowPipes) then exit;
+  If not fShadowPipes.TryGetValue(aRenderer, GP) then exit;
+  If assigned(GP) and GP.Active then
+    GP.Active := False;
+  fShadowPipes.Remove(aRenderer);   //doOwnsValues frees it
+end;
+
+Procedure TvgObjectStore.FreeShadowPipelines;
+  Var Keys : TArray<TvgBaseRenderEngine>;
+      R    : TvgBaseRenderEngine;
+begin
+  If not assigned(fShadowPipes) or (fShadowPipes.Count = 0) then exit;
+  Keys := fShadowPipes.Keys.ToArray;
+  For R in Keys do
+    FreeShadowPipeline(R);
 end;
 
 procedure TvgObjectStore.DisConnectDataFromSceneandRenderer( aRenderer: TvgBaseRenderEngine);
@@ -2880,6 +3039,13 @@ var
   J             : Integer;
 
 begin
+  //Its Shadow pass pipeline, if it has one for this renderer.
+  If assigned(fShadowPipes) and fShadowPipes.ContainsKey(aRenderer) then
+  Begin
+    FinishFramesInFlight;
+    FreeShadowPipeline(aRenderer);
+  End;
+
   if not assigned(fGraphicPipes) or (fGraphicPipes.Count = 0) then exit;
 
   //Frees this store's pipeline(s) and GPU buffers, which a frame still
@@ -2940,6 +3106,8 @@ procedure TvgObjectStore.SetDisabled;
 begin
   Inherited;
   fActive := False;
+
+  FreeShadowPipelines;
 
    FVulkanDevice := Nil;
 
@@ -5579,6 +5747,10 @@ var
   Lens1     : TvgEyeTangents;
   Lens2     : TvgEyeTangents;
   Stereo    : IvgStereoDataTarget;
+  Shadow    : IvgShadowDataTarget;
+  ShadowIdx : Integer;
+  BMin,
+  BMax      : TpvVector3D;
   GPULights : TArray<TvgLightGPUData>;
   I         : Integer;
   LodView   : TvgLodView;
@@ -5592,6 +5764,32 @@ begin
     for I := 0 to fLights.Count - 1 do
       GPULights[I] := TvgLightToGPUData(fLights[I], fWorldOrigin);
   end;
+
+  // The shadow: from the first directional light that casts one, over the
+  // whole of the data, when the renderer draws shadows.  Every frame, on or
+  // off, so a frame slot never keeps an older frame's.
+  Shadow := nil;
+  if Supports(aTarget, IvgShadowDataTarget, Shadow) then
+  begin
+    ShadowIdx := -1;
+    if Shadow.ShadowsWanted and Assigned(fLights) then
+      for I := 0 to Min(fLights.Count, MaxGlobalLights) - 1 do
+        if (fLights[I].LightType = ltDirectional) and fLights[I].CastShadows then
+        begin
+          ShadowIdx := I;
+          Break;
+        end;
+    if (ShadowIdx >= 0) and GetDataBounds(BMin, BMax) then
+    begin
+      GPULights[ShadowIdx].ConeAngles[2] := 1;
+      Shadow.SetShadowData(aFrameIndex, True,
+        vgShadowLightMatrix(fLights[ShadowIdx].Direction, BMin - fWorldOrigin, BMax - fWorldOrigin));
+    end
+    else
+      Shadow.SetShadowData(aFrameIndex, False,
+        TpvMatrix4x4D.Create(1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1));
+  end;
+
   aTarget.SetLightData(aFrameIndex, GPULights);
 
   // No camera means no cull volume.  PrepareGlobalAndSceneDescriptors has
@@ -7856,6 +8054,8 @@ begin
   fObjectIDImage :=nil;
   fObjectIDBuffer:=nil;
   fLightsBuffer  :=nil;
+  fShadowMatrix  :=nil;
+  fShadowMap     :=nil;
 
   //simple Model/View/Proj Matrix
   //Should to the initial Model/View/Project multiplation in Dpouble precision in CPU
@@ -7868,6 +8068,7 @@ begin
 
   ValidateViewProjectionDescriptor;
   ValidateLightsDescriptor;
+  ValidateShadowDescriptors;
 
 
   If SelectON  then     //all OK
@@ -7896,8 +8097,9 @@ begin
   End;
 
   // Fixed bindings, whatever SelectMode is: 0 view-projection, 1 object-ID
-  // target, 2 lights.  A binding is only stamped (from the item's Index)
-  // when an item is made, and items come and go as SelectMode changes; the
+  // target, 2 lights, 3 shadow matrix, 4 shadow map.  A binding is only
+  // stamped (from the item's Index) when an item is made, and items come
+  // and go as SelectMode changes; the
   // layout, the writes and the generated shaders all read Binding, so it is
   // set here every time.  Anything else takes the next free one from
   // GlobalBindingFirstFree.
@@ -7914,6 +8116,10 @@ begin
       DI.Descriptor.Binding := GlobalBindingObjectID
     else If SameText(DI.Name, GlobalLightsDescriptor) then
       DI.Descriptor.Binding := GlobalBindingLights
+    else If SameText(DI.Name, GlobalShadowDescriptor) then
+      DI.Descriptor.Binding := GlobalBindingShadow
+    else If SameText(DI.Name, GlobalShadowMapDescriptor) then
+      DI.Descriptor.Binding := GlobalBindingShadowMap
     else
     Begin
       DI.Descriptor.Binding := NextFree;
@@ -8191,6 +8397,264 @@ begin
   Result := nil;
   if Assigned(fScene) and Assigned(fScene.Cameras) then
     Result := fScene.Cameras.GetActiveCamera;
+end;
+
+constructor TvgRenderEngine.Create(AOwner: TComponent);
+begin
+  // Before inherited: its Create validates the global resources, which
+  // size the shadow map.
+  fShadowMapSize := 2048;
+  inherited;
+end;
+
+procedure TvgRenderEngine.SetShadows(const Value: Boolean);
+begin
+  If fShadows = Value then exit;
+  SetActiveState(False);
+  fShadows := Value;
+  // Read from a DFM: SetEnabled validates once the global items are in.
+  If not (csLoading in ComponentState) then
+    VaildateGlobalResources;
+  FlagRebuildALLFrames;
+end;
+
+procedure TvgRenderEngine.SetShadowMapSize(const Value: TvkUint32);
+  Var V : TvkUint32;
+begin
+  V := Value;
+  If V < 16 then V := 16;
+  If V > 16384 then V := 16384;
+  If fShadowMapSize = V then exit;
+  SetActiveState(False);
+  fShadowMapSize := V;
+  If not (csLoading in ComponentState) then
+    VaildateGlobalResources;
+  FlagRebuildALLFrames;
+end;
+
+procedure TvgRenderEngine.ValidateShadowDescriptors;
+var
+  DI  : TvgDescriptorItem;
+  DA  : TvgDescriptorArray;
+  DD  : TvgDescriptor_Data_ShadowMap;
+  FC  : TvkUint32;
+  Off : TpvMatrix4x4D;
+begin
+  if not Assigned(fGlobalRes) then
+    Exit;
+
+  If assigned(fLinker) then
+    FC := fLinker.FrameCount
+  else
+    FC := MaxFramesInFlight;
+
+  // The matrix and its parameters: two mat4s, as ShadowMatrix.glsl.
+  // As for the view-projection: an item read from a DFM has no data yet.
+  DI := fGlobalRes.GetDescriptorItem(GlobalShadowDescriptor);
+  if not (Assigned(DI) and Assigned(DI.Descriptor) and
+          (DI.Descriptor is TvgDescriptorArray_UBO_4x4MatrixS) and
+          Assigned(DI.Descriptor.DescriptorData[0])) then
+  begin
+    if not Assigned(DI) then
+    begin
+      DI := fGlobalRes.Descriptors.Add;
+      if not Assigned(DI) then
+        Exit;
+      DI.Name := GlobalShadowDescriptor;
+    end;
+    DI.DescriptorName := TvgDescriptorArray_UBO_4x4MatrixS.GetPropertyName;
+    If assigned(fLinker) then
+      DI.Device := fLinker.ScreenDevice;
+    DA := DI.Descriptor;
+    if not Assigned(DA) then
+      Exit;
+    DA.DescriptorItem := DI;
+    DA.ResourceType   := RT_SHADOWMATRIX;
+    DA.SetStageFlags(TVkShaderStageFlags(VK_SHADER_STAGE_VERTEX_BIT) or
+                     TVkShaderStageFlags(VK_SHADER_STAGE_FRAGMENT_BIT));
+    DA.FrameCount     := FC;
+    // Identity in every slot: data[1][0].x is then 1, not 0 - so write
+    // "off" into each frame at once, before any shader reads it.
+    TvgDescriptorArray_UBO_4x4MatrixS(DA).AddMatrix(2);
+    Off := TpvMatrix4x4D.Create(1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1);
+    fShadowMatrix := TvgDescriptorArray_UBO_4x4MatrixS(DA);
+    SetLength(fShadowThisFrame, 0);
+    if FC > 0 then
+      for var F := 0 to Integer(FC) - 1 do
+        SetShadowData(F, False, Off);
+    DA.SetUploadFlags;
+  end;
+  fShadowMatrix := TvgDescriptorArray_UBO_4x4MatrixS(DI.Descriptor);
+
+  // The depth map, one per frame slot.
+  DI := fGlobalRes.GetDescriptorItem(GlobalShadowMapDescriptor);
+  if not (Assigned(DI) and Assigned(DI.Descriptor) and
+          (DI.Descriptor is TvgDescriptorArray_ShadowMap) and
+          Assigned(DI.Descriptor.DescriptorData[0])) then
+  begin
+    if not Assigned(DI) then
+    begin
+      DI := fGlobalRes.Descriptors.Add;
+      if not Assigned(DI) then
+        Exit;
+      DI.Name := GlobalShadowMapDescriptor;
+    end;
+    DI.DescriptorName := TvgDescriptorArray_ShadowMap.GetPropertyName;
+    If assigned(fLinker) then
+      DI.Device := fLinker.ScreenDevice;
+    DA := DI.Descriptor;
+    if not Assigned(DA) then
+      Exit;
+    DA.DescriptorItem := DI;
+    DA.BindingMode    := vgdbmSingle;
+    DA.FrameCount     := FC;
+    TvgDescriptorArray_ShadowMap(DA).AddShadowMap;
+    DA.SetUploadFlags;
+  end;
+  fShadowMap := TvgDescriptorArray_ShadowMap(DI.Descriptor);
+
+  // Full size only when it will be drawn.
+  DD := fShadowMap.ShadowMapData[0];
+  if Assigned(DD) then
+    if fShadows then
+      DD.MapSize := fShadowMapSize
+    else
+      DD.MapSize := 1;
+end;
+
+function TvgRenderEngine.ShadowsWanted: Boolean;
+begin
+  Result := fShadows and UseDynamicRendering;
+end;
+
+procedure TvgRenderEngine.SetShadowData(aFrameIndex: TvkUint32; aEnabled: Boolean;
+  const aLightViewProjection: TpvMatrix4x4D);
+var
+  Params  : TpvMatrix4x4D;
+  Texel   : Double;
+begin
+  if Integer(aFrameIndex) >= Length(fShadowThisFrame) then
+    SetLength(fShadowThisFrame, Integer(aFrameIndex) + 1);
+  fShadowThisFrame[aFrameIndex] := aEnabled and fShadows;
+
+  if not Assigned(fShadowMatrix) then exit;
+
+  // data[1][0]: (on, unused, depth bias, one texel in UV).  The bias is in
+  // light depth (0..1 across the scene's sphere); the pass's slope bias
+  // does most of the work.
+  If fShadowMapSize > 0 then
+    Texel := 1.0 / fShadowMapSize
+  else
+    Texel := 1.0;
+  Params := TpvMatrix4x4D.Create(0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0);
+  if fShadowThisFrame[aFrameIndex] then
+    Params.RawComponents[0, 0] := 1;
+  Params.RawComponents[0, 2] := 0.0005;
+  Params.RawComponents[0, 3] := Texel;
+
+  fShadowMatrix.UpdateMatrixValues(0, aFrameIndex, 0, aLightViewProjection);
+  fShadowMatrix.UpdateMatrixValues(0, aFrameIndex, 1, Params);
+  fShadowMatrix.SetUploadFlag(aFrameIndex, 0, True);
+end;
+
+function TvgRenderEngine.AddPreScenePasses(aFrame: TvgFrame; aCommandBuffer: TvgCommandBuffer): TvgFrameImage;
+const
+  ShadowImageName = 'ShadowMap';
+var
+  FI     : Integer;
+  DD     : TvgDescriptor_Data_ShadowMap;
+  Map    : TvgDescriptor_PerFrame_ShadowMap;
+  Img    : TvgFrameImage;
+  Pass   : TvgFramePass;
+  Stores : TArray<TvgObjectStore>;
+  Pipes  : TArray<TvgGraphicPipeline>;
+  Store  : TvgObjectStore;
+  Pipe   : TvgGraphicPipeline;
+  I, N   : Integer;
+  CB     : TvgCommandBuffer;
+begin
+  Result := nil;
+  If not fShadows then exit;
+  If not (assigned(aFrame) and assigned(aFrame.FramePasses) and assigned(aCommandBuffer)) then exit;
+  If not assigned(fShadowMap) then exit;
+  DD := fShadowMap.ShadowMapData[0];
+  If not assigned(DD) then exit;
+
+  FI  := aFrame.FrameIndex;
+  Map := DD.ShadowMapFrame(FI);
+  If not (assigned(Map) and Map.Active and assigned(Map.Image) and assigned(Map.ImageView)) then exit;
+
+  // The frame's record of the map.  A map made again (the renderer was
+  // enabled again) is a new image; every map is made resting in
+  // SHADER_READ_ONLY_OPTIMAL, cleared.
+  Img := aFrame.FramePasses.FindImage(ShadowImageName);
+  If not assigned(Img) then
+    Img := aFrame.FramePasses.AddImage(ShadowImageName, TVkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT));
+  If Img.Image <> Map.Image.Handle then
+    Img.Reset(Map.Image.Handle, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              TVkPipelineStageFlags(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT), 0, True);
+  Result := Img;    // the scene reads it, drawn this frame or not
+
+  // No light casts this frame: the map keeps its last picture, which the
+  // shaders ignore (data[1][0].x is 0).
+  If (FI >= Length(fShadowThisFrame)) or not fShadowThisFrame[FI] or (Map.Size <= 1) then exit;
+
+  // Pipelines are built here, before recording starts, not in the pass.
+  N := 0;
+  If assigned(fScene) and assigned(fScene.fSceneData) then
+  Begin
+    SetLength(Stores, fScene.fSceneData.Count);
+    SetLength(Pipes,  fScene.fSceneData.Count);
+    For I := 0 to fScene.fSceneData.Count - 1 do
+    Begin
+      Store := fScene.fSceneData.Items[I];
+      If not (assigned(Store) and Store.Active) then Continue;
+      Pipe := Store.GetShadowPipeline(Self, Map.Size);
+      If not (assigned(Pipe) and Pipe.Active) then Continue;
+      Stores[N] := Store;
+      Pipes[N]  := Pipe;
+      Inc(N);
+    End;
+  End;
+  SetLength(Stores, N);
+  SetLength(Pipes,  N);
+
+  CB := aCommandBuffer;
+  Pass := aFrame.FramePasses.AddPass('Shadow',
+    procedure(aPass: TvgFramePass)
+      Var Att   : TVkRenderingAttachmentInfo;
+          Info  : TVkRenderingInfo;
+          K, C  : Integer;
+    begin
+      FillChar(Att, SizeOf(Att), #0);
+      Att.sType       := VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+      Att.imageView   := Map.ImageView.Handle;
+      Att.imageLayout := VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+      Att.resolveMode := VK_RESOLVE_MODE_NONE;
+      Att.loadOp      := VK_ATTACHMENT_LOAD_OP_CLEAR;
+      Att.storeOp     := VK_ATTACHMENT_STORE_OP_STORE;
+      Att.clearValue.depthStencil.depth   := 1.0;
+      Att.clearValue.depthStencil.stencil := 0;
+
+      FillChar(Info, SizeOf(Info), #0);
+      Info.sType                    := VK_STRUCTURE_TYPE_RENDERING_INFO;
+      Info.renderArea.extent.width  := Map.Size;
+      Info.renderArea.extent.height := Map.Size;
+      Info.layerCount               := 1;
+      Info.viewMask                 := 0;
+      Info.colorAttachmentCount     := 0;
+      Info.pDepthAttachment         := @Att;
+
+      CB.CmdBeginRendering(@Info);
+      C := 0;
+      For K := 0 to High(Pipes) do
+      Begin
+        Pipes[K].BindPipeline(CB, 0, TvkUint32(FI));
+        Stores[K].RecordVulkanCommand(CB, Pipes[K], TvkUint32(FI), C);
+      End;
+      CB.CmdEndRendering;
+    end);
+  Pass.UseImage(Img, iuDepthAttachment, True);
 end;
 
 procedure TvgRenderEngine.ValidateViewProjectionDescriptor;

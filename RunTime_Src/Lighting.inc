@@ -1,6 +1,7 @@
 { Generated from VulkanShaders/Lighting.glsl. Run Tools/GenerateLightingInclude.ps1. }
   '// Canonical fragment lighting. Generated shaders embed the same source.' + #10 +
-  '// The caller provides TvgLightGPUData and VG_LIGHTS (an array expression).' + #10 +
+  '// The caller provides TvgLightGPUData and VG_LIGHTS (an array expression);' + #10 +
+  '// with VG_SHADOWS defined, also vgShadowFactor (ShadowMap.glsl).' + #10 +
   'vec3 vgSafeNormal(vec3 value) {' + #10 +
   '    float n2 = dot(value, value);' + #10 +
   '    return n2 > 1e-20 ? value * inversesqrt(n2) : vec3(0.0);' + #10 +
@@ -44,6 +45,10 @@
   '                atten *= smoothstep(outer, inner, cd);' + #10 +
   '            }' + #10 +
   '        }' + #10 +
+  '#ifdef VG_SHADOWS' + #10 +
+  '        // ConeAngles.z: this is the light the shadow map was drawn from.' + #10 +
+  '        if (L.ConeAngles.z > 0.5) atten *= vgShadowFactor(worldPos, N);' + #10 +
+  '#endif' + #10 +
   '        float NdotL = max(dot(N, toLight), 0.0);' + #10 +
   '        lit += L.ColorIntensity.rgb * L.ColorIntensity.w * NdotL * atten;' + #10 +
   '    }' + #10 +
