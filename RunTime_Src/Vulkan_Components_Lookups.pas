@@ -121,7 +121,8 @@ Type
                        VG_VULKAN_MANAGE);
 
   TvgLayerRequireMode = (VGL_NOT_REQUIRED ,  //do not need to initialize default
-                         VGL_MUST_HAVE,     //Instance initialization MUST have this layer
+                         VGL_MUST_HAVE,     //Always asked for; if missing (e.g. a 32-bit build) a
+                                            //warning goes to TvgInstance.OnSetupWarning, not an exception
                          VGL_OPTIONAL,     //Instance may have the layer
                          VGL_ON_VALIDATION);  //ONLY if Validation is ON
 
