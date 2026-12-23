@@ -1,7 +1,7 @@
 param([switch]$Check)
 $ErrorActionPreference = 'Stop'
 $repoPath = Split-Path -Parent $PSScriptRoot
-foreach ($name in @('Lighting', 'LightingVertex')) {
+foreach ($name in @('Lighting', 'LightingVertex', 'ShadowFactor')) {
   $sourcePath = Join-Path $repoPath "VulkanShaders\$name.glsl"
   $targetPath = Join-Path $repoPath "RunTime_Src\$name.inc"
   $lines = [System.IO.File]::ReadAllLines($sourcePath)

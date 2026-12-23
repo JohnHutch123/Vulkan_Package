@@ -13,7 +13,9 @@ program ShadowMathTest;
     - what is nearer the light gets the smaller depth, as the Shadow pass's
       LESS_OR_EQUAL test and the compare sampler expect;
     - the matrix is orthographic (w stays 1), and a zero direction gives
-      the identity rather than NaNs. }
+      the identity rather than NaNs;
+    - vgShadowFactorGLSL, the lookup generated shaders embed, reads the
+      UBO expression and map name it is given, with no placeholder left. }
 
 uses
   System.SysUtils,
@@ -41,6 +43,19 @@ end;
 function V3(X, Y, Z: Double): TpvVector3D;
 begin
   Result := TpvVector3D.Create(X, Y, Z);
+end;
+
+procedure TestShadowFactorGLSL;
+var
+  S : string;
+begin
+  Writeln('--- vgShadowFactorGLSL ---');
+  S := vgShadowFactorGLSL('Shadow.value', 'ShadowMap');
+  Check('defines vgShadowFactor(worldPos, N)', Pos('float vgShadowFactor(vec3 worldPos, vec3 N)', S) > 0);
+  Check('reads the parameters from the UBO it is given', Pos('Shadow.value[1][0]', S) > 0);
+  Check('...and the light matrix', Pos('Shadow.value[0]', S) > 0);
+  Check('samples the map it is given', Pos('texture(ShadowMap,', S) > 0);
+  Check('no placeholder left', (Pos('VG_SHADOW_DATA', S) = 0) and (Pos('VG_SHADOW_MAP', S) = 0));
 end;
 
 procedure TestDirectionalLight;
@@ -138,6 +153,7 @@ begin
   try
     TestDirectionalLight;
     TestLightMatrix;
+    TestShadowFactorGLSL;
   except
     on E: Exception do
     begin
