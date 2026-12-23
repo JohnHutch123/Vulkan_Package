@@ -60,8 +60,14 @@ passes still reads it safely.
 
 Limits for now: dynamic rendering only (the default `RenderingMode`; the
 classic render-pass path draws no shadow), one directional light, and one map
-over the whole scene, so a very large scene gets a coarse shadow. Generated
-shaders do not define `VG_SHADOWS` yet, so they draw no shadow.
+over the whole scene, so a very large scene gets a coarse shadow.
+
+The lookup itself, `vgShadowFactor`, is in `ShadowFactor.glsl`, written against
+two names, `VG_SHADOW_DATA` (the shadow UBO's `mat4[2]`) and `VG_SHADOW_MAP`
+(the `sampler2DShadow`). `ShadowMap.glsl` points them at its own declarations
+for the prebuilt shaders. A shader generator embeds it with
+`vgShadowFactorGLSL(DataExpression, MapName)`, defines `VG_SHADOWS`, and puts
+both ahead of `vgLightingGLSL`.
 
 ## Transforms and ownership
 
@@ -78,7 +84,7 @@ metadata and is absent from `TvgLightGPUData`.
 
 ## Shader sources and deployment
 
-`VulkanShaders/Lighting.glsl` and `LightingVertex.glsl` are the canonical sources
+`VulkanShaders/Lighting.glsl`, `LightingVertex.glsl` and `ShadowFactor.glsl` are the canonical sources
 shared by both repositories. `LightingBuffer.glsl` declares the prebuilt shader
 light buffer. Fragment specialization constants 10 (`VG_AMBIENT`) and 11
 (`VG_LIGHTING_MODE`) are reserved for these surface shaders.

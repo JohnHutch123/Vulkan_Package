@@ -89,6 +89,14 @@ type
   function vgLightingGLSL(const aLightArray: String): String;
   function vgLightingVertexGLSL: String;
 
+  { vgShadowFactor (VulkanShaders/ShadowFactor.glsl) for a generated
+    fragment shader: aShadowData is the GLSL expression of the shadow UBO's
+    mat4[2] (the renderer's ShadowMatrix descriptor, binding 3) and aShadowMap
+    the name of its sampler2DShadow (ShadowMap, binding 4).  Define
+    VG_SHADOWS and put this ahead of vgLightingGLSL for Lighting.glsl to
+    darken the shadow light by it. }
+  function vgShadowFactorGLSL(const aShadowData, aShadowMap: String): String;
+
   { A directional light: white, shining along aDirection (normalised here).
     Add it to TvgScene.Lights. }
   function vgDirectionalLight(const aDirection: TpvVector3D; aIntensity: Double = 1;
@@ -112,6 +120,8 @@ const
     {$I Lighting.inc}
   VertexSource =
     {$I LightingVertex.inc}
+  ShadowFactorSource =
+    {$I ShadowFactor.inc}
 
 function vgLightingGLSL(const aLightArray: String): String;
 begin
@@ -121,6 +131,12 @@ end;
 function vgLightingVertexGLSL: String;
 begin
   Result := VertexSource;
+end;
+
+function vgShadowFactorGLSL(const aShadowData, aShadowMap: String): String;
+begin
+  Result := StringReplace(ShadowFactorSource, 'VG_SHADOW_DATA', aShadowData, [rfReplaceAll]);
+  Result := StringReplace(Result, 'VG_SHADOW_MAP', aShadowMap, [rfReplaceAll]);
 end;
 
 function vgDirectionalLight(const aDirection: TpvVector3D; aIntensity: Double;
