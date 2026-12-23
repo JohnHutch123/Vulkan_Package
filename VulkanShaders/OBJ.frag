@@ -55,7 +55,10 @@ void main() {
     outColor *= texel;
 #endif
     if (SHADING != 0) {
-        vec3 n = (SHADING == 1) ? cross(dFdx(modelPosition), dFdy(modelPosition)) : normal;
+        // Flat: the triangle's plane from screen derivatives.  Vulkan's
+        // framebuffer y runs down the screen, so dFdx x dFdy points away
+        // from the viewer; dFdy x dFdx is the outward normal.
+        vec3 n = (SHADING == 1) ? cross(dFdy(modelPosition), dFdx(modelPosition)) : normal;
         outColor = vgApplyLights(outColor, n, modelPosition, lightDir, VG_LIGHTING_MODE, VG_AMBIENT);
     }
 #ifdef VG_PICK
