@@ -700,6 +700,9 @@ Try
   If assigned(fInstance) and fInstance.Validation and not fInstance.ValidationLayerActive then
     MessagesTxt.Lines.Add('Validation requested but the layer is not available to this process');
 
+  If assigned(fInstance) and assigned(fInstance.SetupWarnings) then
+    MessagesTxt.Lines.AddStrings(fInstance.SetupWarnings);
+
  MessagesTxt.lines.add('Test for RenderDoc')   ;
 
  If IsRenderDocActive then

@@ -707,6 +707,8 @@ TvgBaseComponent = class(TComponent)
   TvgLayerSetupCallback          = Procedure(aLayers:TvgLayers) of Object;
   TvgExtensionSetupCallback      = Procedure(aExtensions:TvgExtensions) of Object;
   TvgPhysicalDeviceSetupCallback = Procedure(aPhysicalDevices:TvgPhysDevices) of Object;
+  //A setup problem that does not stop the instance, e.g. a layer missing in 32-bit
+  TvgSetupWarningEvent           = Procedure(Sender:TObject; const aMessage:String) of Object;
 
   TvgInstance = class(TvgBaseComponent)
   private
@@ -773,6 +775,8 @@ TvgBaseComponent = class(TComponent)
 
        fOnLayerSetup        : TvgLayerSetupCallback;
        fOnExtensionSetup    : TvgExtensionSetupCallback;
+       fOnSetupWarning      : TvgSetupWarningEvent;
+       fSetupWarnings       : TStringList;
 
        procedure Notification(AComponent: TComponent; Operation: TOperation); override;
        Procedure Loaded;Override;
@@ -861,6 +865,15 @@ TvgBaseComponent = class(TComponent)
       validated.  Check this rather than trusting Validation. }
     Function ValidationLayerActive : Boolean;
 
+    { Records a setup problem that did not stop the instance (layers missing
+      for this process's bitness and the like) and passes it to
+      OnSetupWarning.  Also used by the logical devices. }
+    Procedure AddSetupWarning(const aMessage:String);
+
+    { The warnings of the last enable, cleared each time the instance is
+      enabled.  Read only. }
+    property SetupWarnings  : TStringList read fSetupWarnings;
+
 
   published
     { Published declarations }
@@ -896,6 +909,10 @@ TvgBaseComponent = class(TComponent)
      property OnInstanceDebugReportCallback:TpvVulkanInstanceDebugReportCallback read fOnInstanceDebugReportCallback write fOnInstanceDebugReportCallback;
      property OnInstanceDebugUtilsMessengerCallback:TpvVulkanInstanceDebugUtilsMessengerCallback read fOnInstanceDebugUtilsMessengerCallback write fOnInstanceDebugUtilsMessengerCallback;
      property OnLayerSetup        : TvgLayerSetupCallback read fOnLayerSetup write fOnLayerSetup;
+
+     { Called for each setup problem that did not stop the instance, such as
+       the validation layer not being installed for 32-bit.  See SetupWarnings. }
+     property OnSetupWarning      : TvgSetupWarningEvent read fOnSetupWarning write fOnSetupWarning;
 
   end;
 
@@ -7692,6 +7709,7 @@ begin
 
    fLayers            := TvgLayers.Create(self);
    fExtensions        := TvgExtensions.Create(self);
+   fSetupWarnings     := TStringList.Create;
 
    Inherited;      //must stay here
 
@@ -7741,6 +7759,8 @@ begin
 
   If assigned(fPhysicalDeviceList) then
      FreeAndNil(fPhysicalDeviceList);
+
+  FreeAndNil(fSetupWarnings);
 
   If assigned(fAllocationManager) then
      FreeAndNil(fAllocationManager);
@@ -8197,7 +8217,7 @@ begin
        E:=TvgExtension(fExtensions.Items[I]);
        If (CompareText(String(E.fExtensionName),S1)=0) or
           (CompareText(String(E.fExtensionName),S2)=0) then
-         E.fExtMode:= VGE_MUST_HAVE;
+         E.fExtMode:= VGE_ON_VALIDATION;   //debugging aid: enabled when present, never fatal
      End;
 
 end;
@@ -8217,8 +8237,11 @@ begin
        L:=TvgLayer(fLayers.Items[I]);
          If assigned(L) then
          Begin
+         //A debugging aid, never a requirement: the SDK installs it for
+         //64-bit only unless its 32-bit component is added.  SetUpLayers
+         //warns when Validation is on and it is missing.
          If fValidation and (CompareText(String(L.fLayerName),S1)=0) then
-           L.fLayerMode    := VGL_MUST_HAVE;
+           L.fLayerMode    := VGL_ON_VALIDATION;
 
          If CompareText(String(L.fLayerName),S2)=0 then
            L.fLayerMode    := VGL_NOT_REQUIRED;            //don't enable RenderDoc Layer
@@ -8270,6 +8293,14 @@ begin
  *)
 
 
+end;
+
+procedure TvgInstance.AddSetupWarning(const aMessage: String);
+begin
+  If assigned(fSetupWarnings) then
+     fSetupWarnings.Add(aMessage);
+  If assigned(fOnSetupWarning) then
+     fOnSetupWarning(Self, aMessage);
 end;
 
 function TvgInstance.ValidationLayerActive: Boolean;
@@ -8436,13 +8467,22 @@ begin
 
      B := IsLayerAvailable(L) ;
 
+     If (not B) and fValidation and (L.fLayerMode=VGL_ON_VALIDATION) then
+        AddSetupWarning(Format('Validation is on but layer %s is not available to this %d-bit process; running without it.',
+                               [String(L.fLayerName), SizeOf(Pointer)*8]));
+
      Case L.fLayerMode of
          VGL_NOT_REQUIRED: ;  //do not need to initialize default
           VGL_MUST_HAVE  :Begin
                               if Not B then
                               Begin
-                                 ES:= Format('%s (%s) %s',['Must have instance layer (', String(L.fLayerName), ') is NOT available on this hardware platform.']);
-                                 raise EvgVulkanResultException.Create(VK_ERROR_EXTENSION_NOT_PRESENT, ES);
+                                 //Layers only debug, trace or capture: a missing
+                                 //one (often a 32-bit build) is a warning.  A
+                                 //feature that really needs one fails on its
+                                 //extension instead.
+                                 ES:= Format('Must have instance layer %s is not available to this %d-bit process; continuing without it.',
+                                             [String(L.fLayerName), SizeOf(Pointer)*8]);
+                                 AddSetupWarning(ES);
                               end else
                               Begin
                                  fVulkanInstance.EnabledLayerNames.Add(String(L.LayerName));
@@ -8695,6 +8735,8 @@ begin
 
   //need to start from scratch
     fPhysicalDeviceList.Clear;
+    If assigned(fSetupWarnings) then
+       fSetupWarnings.Clear;
 
     If assigned(fVulkanInstance) then      //free stale instance from a failed/partial prior transition
        FreeAndNil(fVulkanInstance);
@@ -8724,7 +8766,10 @@ begin
     //Chained into VkInstanceCreateInfo by Initialize.  The layers themselves
     //are managed here (Validation is passed to PasVulkan as False), but this
     //feature switch works independently of that.
-    fVulkanInstance.SynchronizationValidation := fValidation and fSyncValidation;
+    //Its settings struct belongs to the validation layer: only chain it
+    //when the layer was really enabled (it is missing in most 32-bit setups).
+    fVulkanInstance.SynchronizationValidation := fValidation and fSyncValidation and
+      (fVulkanInstance.EnabledLayerNames.IndexOf('VK_LAYER_KHRONOS_validation') >= 0);
 
     fVulkanInstance.Initialize;  //may fail if using local allocation manager NOT SURE WHY.  The recall fixes the issue NOT GOOD
 
@@ -11431,8 +11476,11 @@ begin
           VGL_MUST_HAVE  :Begin
                           if Not B then
                           Begin
-                             ES:= Format('%s (%s) %s',['Must have instance layer (', String(L.fLayerName), ') NOT available on this hardware.']);
-                             raise EvgVulkanResultException.Create(VK_ERROR_EXTENSION_NOT_PRESENT, ES);
+                             //as for instance layers: a warning, not fatal
+                             ES:= Format('Must have device layer %s is not available to this %d-bit process; continuing without it.',
+                                         [String(L.fLayerName), SizeOf(Pointer)*8]);
+                             If assigned(fInstance) then
+                                fInstance.AddSetupWarning(ES);
                           end else
                           Begin
                              fVulkanDevice.EnabledLayerNames.Add(String(L.LayerName));
