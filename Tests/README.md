@@ -348,3 +348,11 @@ buffer / image picking add `Pick` / `PickImage` to the fragment shader, with
 the base names for a float, unselectable or renderer-less pipeline; and every
 variant `Shader Compile.bat` should build is in `VulkanShaders`.
 Runs without a Vulkan device; included in RunTests.bat.
+
+
+FrameProviderLifetimeTest runs without a Vulkan device. It unregisters a provider
+on another thread while two frames retain it, checks that new frames cannot
+retain it, and checks removal completes only after both frames release it.
+Provider removal must run outside provider callbacks. Removal waits for recording
+and submission, then uses the device's thread-safe idle wait before callers may
+free provider-owned GPU resources; normal frames keep nonblocking submission.

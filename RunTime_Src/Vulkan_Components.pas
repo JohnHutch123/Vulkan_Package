@@ -4968,7 +4968,17 @@ TvgBaseComponent = class(TComponent)
     image, say.  Register with TvgLinker.AddFramePassProvider.  AddPasses
     runs on whichever thread records the frame. }
   TvgFramePassProvider = class
+  private
+    fUseLock: TCriticalSection;
+    fUnused: TEvent;
+    fFrameUsers: Integer;
   public
+    constructor Create;
+    destructor Destroy; override;
+    { Retained until submission/cancellation. Unregister outside callbacks. }
+    procedure RetainForFrame;
+    procedure ReleaseFromFrame;
+    procedure WaitForFrames;
     { Append passes to aFrame.FramePasses.  aSceneReused: the scene was not
       drawn again this frame - the offscreen image holds an older one. }
     procedure AddPasses(aFrame: TvgFrame; aCommandBuffer: TvgCommandBuffer;
@@ -5286,7 +5296,9 @@ TvgBaseComponent = class(TComponent)
       The linker does not own them; remove one before freeing it. }
     Procedure AddFramePassProvider(aProvider: TvgFramePassProvider);
     Procedure RemoveFramePassProvider(aProvider: TvgFramePassProvider);
-    Function  FramePassProviders: TArray<TvgFramePassProvider>;   //a snapshot
+    Function  FramePassProviders: TArray<TvgFramePassProvider>;   //inspection only; no retention
+    { Release each returned provider after submission/cancellation. }
+    Function AcquireFramePassProviders: TArray<TvgFramePassProvider>;
 
   {$IFDEF TIMINGON}
     Property PrepareFrameTime : Int64 read fPrepareFrameTime;
@@ -5416,6 +5428,7 @@ TvgBaseComponent = class(TComponent)
     fHUDStaging                 : TpvVulkanBuffer;
     fHUDImageLayout             : TVkImageLayout;
 
+    fProviderLeases             : TArray<TvgFramePassProvider>;
     fPasses                     : TvgFramePassList;
     fSwapFI                     : TvgFrameImage;
     fFrameFI                    : TvgFrameImage;
@@ -5466,6 +5479,7 @@ TvgBaseComponent = class(TComponent)
     Function SetEnabled:Boolean;   override  ;
 
     Procedure ResetPrepareCommandBuffer;
+    procedure ReleaseProviderLeases;
     Procedure SyncGPUTimer;   //adds, keeps or drops fGPUTimer as TvgLinker.GPUTiming says
 
     Procedure FrameToScreenCopy_Record;  Virtual;
@@ -17290,16 +17304,13 @@ begin
   If assigned(fGeomShader) then  fGeomShader.Active:=False;
   If assigned(fFragShader) then  fFragShader.Active:=False;
 
-  For I:= 0 to High(fPipelineHandles) do
-    For J:=0 to High(fPipelineHandles[I]) do
-      If fPipelineHandles[I,J]<>VK_NULL_HANDLE then
-      Begin
-
-         SD.VulkanDevice.Commands.DestroyPipeline( SDVD.Handle,
-                                                   fPipelineHandles[I,J],
-                                                   SDVD.AllocationCallbacks);
-         fPipelineHandles[I,J] :=  VK_NULL_HANDLE;
-      End;
+  // All worker/frame entries alias one immutable pipeline.
+  if (Length(fPipelineHandles) > 0) and (Length(fPipelineHandles[0]) > 0) and
+     (fPipelineHandles[0,0] <> VK_NULL_HANDLE) then
+    SDVD.Commands.DestroyPipeline(SDVD.Handle, fPipelineHandles[0,0], SDVD.AllocationCallbacks);
+  for I := 0 to High(fPipelineHandles) do
+    for J := 0 to High(fPipelineHandles[I]) do
+      fPipelineHandles[I,J] := VK_NULL_HANDLE;
 
   If fPipelineLayoutHandle<>VK_NULL_HANDLE then
   Begin
@@ -17325,12 +17336,12 @@ end;
 
 Function TvgGraphicPipeline.SetEnabled:Boolean;
 
-  Var I, ShaderC: Integer;
+  Var I, J, ShaderC: Integer;
       WC   : TvkUint32;
       WL   : TvgLinker;
       SD   : TvgScreenRenderDevice;
       SDVD : TpvVulkanDevice;
-      Info : Array of TVkGraphicsPipelineCreateInfo;
+      Info : TVkGraphicsPipelineCreateInfo;
       PipeRend : TVkPipelineRenderingCreateInfo;
       ColorFmt, DepthFmt, StencilFmt : TVkFormat;
       DRSamples: TVkSampleCountFlagBits;
@@ -17578,59 +17589,49 @@ begin
       PipeRend.stencilAttachmentFormat := StencilFmt;
     End;
 
-    SetLength(Info, fFrameCount);
-    For I:=0 to fFrameCount-1 do
+    FillChar(Info,SizeOf(TVkGraphicsPipelineCreateInfo),#0);
+
+    Info.sType               := VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    Info.stageCount          := ShaderC;
+    Info.pStages             := @fShaderStages[0];
+    Info.pVertexInputState   := @fVertexInputState.fvertexInputInfo;
+    Info.pInputAssemblyState := @fInputAssemblyState.fpipelineIACreateInfo;
+    Info.pTessellationState  := @fTessellationState.fTessCreateInfo;
+    Info.pViewportState      := @fvpCreateInfo;
+    Info.pDepthStencilState  := @fDepthStencilState.fDepthStencilInfo  ;
+    Info.pRasterizationState := @fRasterizerState.fRastCreateInfo ;
+    Info.pMultisampleState   := @fMultisamplingState.fPipelineMSCreateInfo;
+    Info.pColorBlendState    := @fColorBlendingState.fBlendCreateInfo;
+    If UseDR then
     Begin
-        FillChar(Info[I],SizeOf(TVkGraphicsPipelineCreateInfo),#0);
-
-        Info[I].sType               := VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-        Info[I].stageCount          := ShaderC;
-        Info[I].pStages             := @fShaderStages[0];
-        Info[I].pVertexInputState   := @fVertexInputState.fvertexInputInfo;
-        Info[I].pInputAssemblyState := @fInputAssemblyState.fpipelineIACreateInfo;
-        Info[I].pTessellationState  := @fTessellationState.fTessCreateInfo;
-        Info[I].pViewportState      := @fvpCreateInfo;
-        Info[I].pDepthStencilState  := @fDepthStencilState.fDepthStencilInfo  ;
-        Info[I].pRasterizationState := @fRasterizerState.fRastCreateInfo ;
-        Info[I].pMultisampleState   := @fMultisamplingState.fPipelineMSCreateInfo;
-        Info[I].pColorBlendState    := @fColorBlendingState.fBlendCreateInfo;
-        If UseDR then
-        Begin
-          Info[I].pNext      := @PipeRend;
-          Info[I].renderPass := VK_NULL_HANDLE;
-          Info[I].subpass    := 0;
-        End else
-        Begin
-          Info[I].renderPass := fRenderEngine.RenderPass.RenderPassHandle; //RENDERPASS Handle  check
-          If assigned(fSubPass) then
-            Info[I].subpass  := fSubPass.Index;
-        End;
-        Info[I].basePipelineIndex   := VK_NULL_HANDLE;
-        Info[I].layout              := fPipelineLayoutHandle;
-        If fDynamicStates.Count>0 then
-          Info[I].pDynamicState    := @fDynamicState;
-        If fDepthOnlySize > 0 then
-        Begin
-          //No colour to blend; the viewport is fixed at the map's size.
-          Info[I].pColorBlendState := nil;
-          Info[I].pDynamicState    := nil;
-        End;
-
-    end;
-
-
-    For I:= 0 to WC-1 do   //thread   count
+      Info.pNext      := @PipeRend;
+      Info.renderPass := VK_NULL_HANDLE;
+      Info.subpass    := 0;
+    End else
     Begin
-
-      VulkanCheckResult(SDVD.Commands.CreateGraphicsPipelines(SDVD.Handle,
-                                                                SD.PipelineCacheHandle,
-                                                                fFrameCount,  //1 is minimum
-                                                                @Info[0],
-                                                                SDVD.AllocationCallbacks,
-                                                                @fPipelineHandles[I, 0]));
+      Info.renderPass := fRenderEngine.RenderPass.RenderPassHandle; //RENDERPASS Handle  check
+      If assigned(fSubPass) then
+        Info.subpass  := fSubPass.Index;
+    End;
+    Info.basePipelineIndex   := VK_NULL_HANDLE;
+    Info.layout              := fPipelineLayoutHandle;
+    If fDynamicStates.Count>0 then
+      Info.pDynamicState    := @fDynamicState;
+    If fDepthOnlySize > 0 then
+    Begin
+      //No colour to blend; the viewport is fixed at the map's size.
+      Info.pColorBlendState := nil;
+      Info.pDynamicState    := nil;
     End;
 
-     SetLength(Info,0);          //free module data
+    // Descriptor bindings vary by worker/frame; pipeline state does not.
+    VulkanCheckResult(SDVD.Commands.CreateGraphicsPipelines(SDVD.Handle,
+                      SD.PipelineCacheHandle, 1, @Info, SDVD.AllocationCallbacks,
+                      @fPipelineHandles[0,0]));
+    for I := 0 to High(fPipelineHandles) do
+      for J := 0 to High(fPipelineHandles[I]) do
+        fPipelineHandles[I,J] := fPipelineHandles[0,0];
+
      SetLength(fSpecBuffers,0);   //free buffer data
 
      Result := True;
@@ -25653,6 +25654,76 @@ begin
     fGPUTimingStats.Clear;
 end;
 
+constructor TvgFramePassProvider.Create;
+begin
+  inherited Create;
+  fUseLock := TCriticalSection.Create;
+  fUnused := TEvent.Create(nil, True, True, '');
+end;
+
+destructor TvgFramePassProvider.Destroy;
+begin
+  WaitForFrames;
+  fUnused.Free;
+  fUseLock.Free;
+  inherited;
+end;
+
+procedure TvgFramePassProvider.RetainForFrame;
+begin
+  fUseLock.Enter;
+  try
+    fUnused.ResetEvent;
+    Inc(fFrameUsers);
+  finally
+    fUseLock.Leave;
+  end;
+end;
+
+procedure TvgFramePassProvider.ReleaseFromFrame;
+begin
+  fUseLock.Enter;
+  try
+    Dec(fFrameUsers);
+    if fFrameUsers = 0 then fUnused.SetEvent;
+  finally
+    fUseLock.Leave;
+  end;
+end;
+
+procedure TvgFramePassProvider.WaitForFrames;
+begin
+  if Assigned(fUnused) then
+  begin
+    // PRO posts completion through TThread.Queue. On the main thread let
+    // that completion submit/cancel its frame while removal is waiting.
+    if TThread.CurrentThread.ThreadID = MainThreadID then
+    begin
+      while fUnused.WaitFor(1) = wrTimeout do
+        CheckSynchronize(0);
+    end else
+      fUnused.WaitFor(High(Cardinal));
+    // The final release signals while holding this lock; let it return
+    // before a destructor can free the lock itself.
+    fUseLock.Enter;
+    fUseLock.Leave;
+  end;
+end;
+
+function TvgLinker.AcquireFramePassProviders: TArray<TvgFramePassProvider>;
+var Provider: TvgFramePassProvider;
+begin
+  Result := nil;
+  if not Assigned(fFramePassProviders) then Exit;
+  fFramePassLock.Enter;
+  try
+    Result := fFramePassProviders.ToArray;
+    for Provider in Result do Provider.RetainForFrame;
+  finally
+    fFramePassLock.Leave;
+  end;
+end;
+
 procedure TvgLinker.AddFramePassProvider(aProvider: TvgFramePassProvider);
 begin
   If not assigned(aProvider) or not assigned(fFramePassProviders) then exit;
@@ -25666,13 +25737,21 @@ begin
 end;
 
 procedure TvgLinker.RemoveFramePassProvider(aProvider: TvgFramePassProvider);
+var Removed: Boolean;
 begin
   If not assigned(fFramePassProviders) then exit;
   fFramePassLock.Enter;
   try
-    fFramePassProviders.Remove(aProvider);
+    Removed := fFramePassProviders.Remove(aProvider) >= 0;
   finally
     fFramePassLock.Leave;
+  end;
+  if Removed then
+  begin
+    // Wait outside the registry lock. Leases cover recording and submission.
+    aProvider.WaitForFrames;
+    if Assigned(fScreenDevice) and Assigned(fScreenDevice.VulkanDevice) then
+      fScreenDevice.VulkanDevice.ThreadSafeWaitIdle;
   end;
 end;
 
@@ -25708,6 +25787,8 @@ function TvgLinker.VulkanPaint_Cancel: Boolean;
 begin
   Result          := True;
   fLinkRenderLock := False;
+  if (fPrepareFrameIndex >= 0) and (fPrepareFrameIndex < Length(fFrames)) then
+    fFrames[fPrepareFrameIndex].ReleaseProviderLeases;
 
   AdvanceToNextFrames;
 
@@ -27374,13 +27455,25 @@ end;
 
 procedure TvgFrame.RunPasses(aCommandBuffer: TvgCommandBuffer);
 begin
-  If not assigned(aCommandBuffer) or not assigned(fPasses) then exit;
-  fPasses.Execute(BarrierEmitter(aCommandBuffer),
-                  procedure(aPass: TvgFramePass)
-                  begin
-                    aCommandBuffer.GPUSection(aPass.Name);
-                  end);
-  aCommandBuffer.GPUSection(vgGPUTimingOther);
+  try
+    If not assigned(aCommandBuffer) or not assigned(fPasses) then exit;
+    fPasses.Execute(BarrierEmitter(aCommandBuffer),
+                    procedure(aPass: TvgFramePass)
+                    begin
+                      aCommandBuffer.GPUSection(aPass.Name);
+                    end);
+    aCommandBuffer.GPUSection(vgGPUTimingOther);
+  except
+    ReleaseProviderLeases;
+    raise;
+  end;
+end;
+
+procedure TvgFrame.ReleaseProviderLeases;
+var Provider: TvgFramePassProvider;
+begin
+  for Provider in fProviderLeases do Provider.ReleaseFromFrame;
+  fProviderLeases := nil;
 end;
 
 procedure TvgFrame.AddPresentPasses(aCommandBuffer: TvgCommandBuffer; aSceneReused: Boolean);
@@ -27388,60 +27481,68 @@ procedure TvgFrame.AddPresentPasses(aCommandBuffer: TvgCommandBuffer; aSceneReus
       P        : TvgFramePass;
       Provider : TvgFramePassProvider;
 begin
-  If not assigned(fPasses) then exit;
-  HUDOn := HUDEnabledForFrame;
+  try
+    If not assigned(fPasses) then exit;
+    HUDOn := HUDEnabledForFrame;
 
-  //What applications add after the scene (a readback, say), before the
-  //picture goes to the window.
-  If assigned(fLinker) then
-    For Provider in fLinker.FramePassProviders do
-      Provider.AddPasses(Self, aCommandBuffer, aSceneReused);
+    //What applications add after the scene (a readback, say), before the
+    //picture goes to the window.
+    If assigned(fLinker) then
+    begin
+      fProviderLeases := fLinker.AcquireFramePassProviders;
+      For Provider in fProviderLeases do
+        Provider.AddPasses(Self, aCommandBuffer, aSceneReused);
+    end;
 
-  If fUseImageBuffer and assigned(fLinker) and fLinker.ComposesStereo then
-  Begin
-    //The eyes' layers drawn into the swapchain image; the HUD goes into the
-    //window afterwards, or into the eyes first for a headset - all inside.
-    P := fPasses.AddPass('Stereo composite',
-           procedure(aPass: TvgFramePass)
-           begin
-             RecordStereoComposite(aCommandBuffer, HUDOn, aSceneReused);
-           end);
-    P.UseImage(fSwapFI, iuColorAttachment, True);
-    If not (HUDOn and fLinker.HeadsetActive) then
-      P.UseImage(fFrameFI, iuShaderRead);
-  End else
-  Begin
-    //A screen target has nothing to blit; the pass is kept so the GPU
-    //timings name the same sections whatever the target.
-    P := fPasses.AddPass('Present blit',
-           procedure(aPass: TvgFramePass)
-           begin
-             RecordPresentBlit(aCommandBuffer, not HUDOn);
-           end);
-    If fUseImageBuffer then
+    If fUseImageBuffer and assigned(fLinker) and fLinker.ComposesStereo then
     Begin
-      P.UseImage(fSwapFI,  iuTransferDst, True);
-      P.UseImage(fFrameFI, iuTransferSrc);
+      //The eyes' layers drawn into the swapchain image; the HUD goes into the
+      //window afterwards, or into the eyes first for a headset - all inside.
+      P := fPasses.AddPass('Stereo composite',
+             procedure(aPass: TvgFramePass)
+             begin
+               RecordStereoComposite(aCommandBuffer, HUDOn, aSceneReused);
+             end);
+      P.UseImage(fSwapFI, iuColorAttachment, True);
+      If not (HUDOn and fLinker.HeadsetActive) then
+        P.UseImage(fFrameFI, iuShaderRead);
+    End else
+    Begin
+      //A screen target has nothing to blit; the pass is kept so the GPU
+      //timings name the same sections whatever the target.
+      P := fPasses.AddPass('Present blit',
+             procedure(aPass: TvgFramePass)
+             begin
+               RecordPresentBlit(aCommandBuffer, not HUDOn);
+             end);
+      If fUseImageBuffer then
+      Begin
+        P.UseImage(fSwapFI,  iuTransferDst, True);
+        P.UseImage(fFrameFI, iuTransferSrc);
+      End;
+
+      If HUDOn then
+        fPasses.AddPass('HUD',
+          procedure(aPass: TvgFramePass)
+          begin
+            RecordHUDOverlay(aCommandBuffer, aSceneReused);
+          end).UseImage(fSwapFI, iuTransferDst);
     End;
 
-    If HUDOn then
-      fPasses.AddPass('HUD',
-        procedure(aPass: TvgFramePass)
-        begin
-          RecordHUDOverlay(aCommandBuffer, aSceneReused);
-        end).UseImage(fSwapFI, iuTransferDst);
-  End;
-
-  //Not declared as a use: an image already PRESENT_SRC needs no barrier,
-  //which RecordSwapImagePresentable knows.
-  fPasses.AddPass('Present',
-    procedure(aPass: TvgFramePass)
-    begin
-      fHUDCaptured := False;   //consumed
-      //Whatever the HUD did - including leaving early with nothing drawn -
-      //the image must go to the present engine in PRESENT_SRC.
-      RecordSwapImagePresentable(aCommandBuffer);
-    end);
+    //Not declared as a use: an image already PRESENT_SRC needs no barrier,
+    //which RecordSwapImagePresentable knows.
+    fPasses.AddPass('Present',
+      procedure(aPass: TvgFramePass)
+      begin
+        fHUDCaptured := False;   //consumed
+        //Whatever the HUD did - including leaving early with nothing drawn -
+        //the image must go to the present engine in PRESENT_SRC.
+        RecordSwapImagePresentable(aCommandBuffer);
+      end);
+  except
+    ReleaseProviderLeases;
+    raise;
+  end;
 end;
 
 procedure TvgFrame.EndFrame;
@@ -27805,6 +27906,7 @@ begin
   except
     // An acquired image and its signaled semaphore cannot be reused after
     // abandoned recording. Rebuild before the next acquire to retire both.
+    ReleaseProviderLeases;
     fRenderNeeded := True;
     fLinker.fRenderer.fRenderLock := False;
     fImageIndex := -1;
@@ -28605,64 +28707,68 @@ procedure TvgFrame.PresentFrame;
   Var StopWatch  : TStopwatch;
   {$ENDIF}
 begin
-  If (csDestroying in ComponentState) then exit;
-  CustomAssert((fState=vgcsActive) ,'Frame not active' ,Self);
+  try
+    If (csDestroying in ComponentState) then exit;
+    CustomAssert((fState=vgcsActive) ,'Frame not active' ,Self);
 
-  CustomAssert(assigned(fLinker) ,'Window Link not defined' ,Self);
-  CustomAssert(Assigned(fLinker.SwapChain.VulkanSwapChain),'Vulkan Swap Chain not created.',Self);
-  CustomAssert(Assigned(fLinker.fRenderer),'Vulkan Renderer not assigned.',Self);
+    CustomAssert(assigned(fLinker) ,'Window Link not defined' ,Self);
+    CustomAssert(Assigned(fLinker.SwapChain.VulkanSwapChain),'Vulkan Swap Chain not created.',Self);
+    CustomAssert(Assigned(fLinker.fRenderer),'Vulkan Renderer not assigned.',Self);
 
-  CustomAssert((fLinker.fRenderer.Active=True),'Vulkan Renderer not ACTIVE.',Self);
+    CustomAssert((fLinker.fRenderer.Active=True),'Vulkan Renderer not ACTIVE.',Self);
 
-  {$IFDEF TIMINGON}
-  StopWatch   := TStopwatch.Create;
-  StopWatch.Start;
-  {$ENDIF}
-
-  Try
-
-        if (fFrameIndex>=0) and (fFrameIndex<Length(fLinker.ScreenDevice.VulkanDevice.GraphicsQueues)) then
-           fGraphicQueue := fLinker.ScreenDevice.VulkanDevice.GraphicsQueues[fFrameIndex]
-        else
-           fGraphicQueue := fLinker.ScreenDevice.VulkanDevice.GraphicsQueue;
-
-        fPresentQueue := fLinker.ScreenDevice.VulkanDevice.PresentQueue;
-        fTransferQueue:= fLinker.ScreenDevice.VulkanDevice.TransferQueue;
-        //main render
-
-        //------------------------------------------------------------------
-        //  One submit, one present, both targets.
-        //
-        //  The image was acquired in StartFramePrepare and the offscreen blit
-        //  (if any) was recorded into this same buffer, so there is nothing
-        //  target-specific left to do here.
-        //------------------------------------------------------------------
-        if (fImageIndex >= 0) and Assigned(fFramePrepareCommandBuffer) then
-        Begin
-             //Fence is used but NOT waited on here.  Blocking on it right after
-             //submitting is what made frames-in-flight meaningless: the CPU sat
-             //out every frame, so the per-frame pools, buffers and semaphores
-             //could never overlap.  The wait now happens when this slot comes
-             //round again, in ResetPrepareCommandBuffer -> PrepareForRecording.
-             fFramePrepareCommandBuffer.ExecuteCommand( fGraphicQueue,
-                                                        TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT) or
-                                                        TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
-                                                        fImageAvailableSemaphore,                 //wait for the acquire
-                                                        fRenderFinishedSemaphores[fImageIndex],   //signal when finished
-                                                        True,      //use a fence
-                                                        False) ;   //...but do not block on it
-
-             fLinker.SwapChain.QueuePresent(fPresentQueue, fRenderFinishedSemaphores[fImageIndex]);
-        End;
-
-
-  Finally
     {$IFDEF TIMINGON}
-       Stopwatch.Stop;
-       fPresentFrameTime := StopWatch.ElapsedMilliseconds;
+    StopWatch   := TStopwatch.Create;
+    StopWatch.Start;
     {$ENDIF}
-  End;
 
+    Try
+
+          if (fFrameIndex>=0) and (fFrameIndex<Length(fLinker.ScreenDevice.VulkanDevice.GraphicsQueues)) then
+             fGraphicQueue := fLinker.ScreenDevice.VulkanDevice.GraphicsQueues[fFrameIndex]
+          else
+             fGraphicQueue := fLinker.ScreenDevice.VulkanDevice.GraphicsQueue;
+
+          fPresentQueue := fLinker.ScreenDevice.VulkanDevice.PresentQueue;
+          fTransferQueue:= fLinker.ScreenDevice.VulkanDevice.TransferQueue;
+          //main render
+
+          //------------------------------------------------------------------
+          //  One submit, one present, both targets.
+          //
+          //  The image was acquired in StartFramePrepare and the offscreen blit
+          //  (if any) was recorded into this same buffer, so there is nothing
+          //  target-specific left to do here.
+          //------------------------------------------------------------------
+          if (fImageIndex >= 0) and Assigned(fFramePrepareCommandBuffer) then
+          Begin
+               //Fence is used but NOT waited on here.  Blocking on it right after
+               //submitting is what made frames-in-flight meaningless: the CPU sat
+               //out every frame, so the per-frame pools, buffers and semaphores
+               //could never overlap.  The wait now happens when this slot comes
+               //round again, in ResetPrepareCommandBuffer -> PrepareForRecording.
+               fFramePrepareCommandBuffer.ExecuteCommand( fGraphicQueue,
+                                                          TVkPipelineStageFlags(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT) or
+                                                          TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
+                                                          fImageAvailableSemaphore,                 //wait for the acquire
+                                                          fRenderFinishedSemaphores[fImageIndex],   //signal when finished
+                                                          True,      //use a fence
+                                                          False) ;   //...but do not block on it
+
+               fLinker.SwapChain.QueuePresent(fPresentQueue, fRenderFinishedSemaphores[fImageIndex]);
+          End;
+
+
+    Finally
+      {$IFDEF TIMINGON}
+         Stopwatch.Stop;
+         fPresentFrameTime := StopWatch.ElapsedMilliseconds;
+      {$ENDIF}
+    End;
+
+  finally
+    ReleaseProviderLeases;
+  end;
 end;
 
 Function TvgFrame.SetDisabled:Boolean;
@@ -28704,6 +28810,7 @@ begin
   end;
 
   fFramePrepareCommandBuffer := Nil;
+  ReleaseProviderLeases;
   FreeAndNil(fGPUTimer);   //its command buffer is gone and no longer pending
 
   Result := Inherited;
