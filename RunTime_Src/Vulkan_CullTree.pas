@@ -272,7 +272,8 @@ var
   Nodes : TpvBVHDynamicAABBTree.TTreeNodes;
 begin
   Nodes := fTree.Nodes;
-  SetLength(Result, fProxies + fAlwaysN + 16);
+  // Grow with visible matches instead of the total store size.
+  SetLength(Result, 16);
   N := 0;
 
   if (fProxies > 0) and (fTree.Root <> TpvBVHDynamicAABBTree.NULLNODE) then
