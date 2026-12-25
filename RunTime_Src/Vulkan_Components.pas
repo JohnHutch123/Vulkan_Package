@@ -5888,6 +5888,8 @@ TvgBaseComponent = class(TComponent)
      fDynamicStateTypeCore : TvgDynamicStateTypeCORE;
 
      fShaderBaseVertName    : String;
+
+     fTransparent           : Boolean;   //see Transparent
      fShaderBaseGeomName    : String;
      fShaderBaseFragName    : String;
 
@@ -6013,6 +6015,13 @@ TvgBaseComponent = class(TComponent)
    Property BaseFragName    : String  Read fShaderBaseFragName write SetShaderFragtName  ;
 
    Property ResourceUse    : TvgResourceUse Read fResourceUse write SetResourceUse;
+
+   // True: the store's colour is blended over what is behind it by its alpha
+   // (glass, say).  A subpass records its transparent stores after every
+   // opaque one, so they blend over the finished opaque picture; a
+   // transparent store tests depth but does not write it.  Default False.
+   // Read when the pipeline is built, so set it before the store is connected.
+   Property Transparent    : Boolean read fTransparent write fTransparent;
    Property ObjectStoreRes : TvgDescriptorSet read fObjectStoreRes;  //SET=2
    Property ObjectModelRes : TvgDescriptorSet read fObjectModelRes;
 
@@ -21467,10 +21476,14 @@ procedure TvgSubPass.AddObjectStoreToCommand(aTask: TvgRenderTask; aRenderWorker
        GP : TvgGraphicPipeline;
        ObjStr : TvgBaseObjectStore;
        PR : TPair<TvgGraphicPipeline, TvgBaseObjectStore>;
+       Pass : Boolean;
 begin
   CustomAssert(Assigned(fGraphicPipeList),'fGraphicPipeList NOT assigned');
   If fGraphicPipeList.Count=0 then exit;
 
+  //Opaque stores first, then the transparent ones (Transparent), which
+  //blend over the finished opaque picture.
+  For Pass := False to True do
   For PR in fGraphicPipeList do     //Keys MUST exist
   Begin
 
@@ -21479,7 +21492,8 @@ begin
       ObjStr := PR.Value;
       GP     := PR.Key;
 
-      If assigned(ObjStr) and (ObjStr.ObjectCount>0)  and Assigned(GP) then
+      If assigned(ObjStr) and (ObjStr.Transparent = Pass) and
+         (ObjStr.ObjectCount>0)  and Assigned(GP) then
       Begin
 
         GP.CurrentFrameIndex := TvgRenderPass(Collection.Owner).Linker.CurrentPrepareFrame.FrameIndex;

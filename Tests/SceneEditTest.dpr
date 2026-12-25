@@ -807,6 +807,55 @@ begin
 end;
 
 // ---------------------------------------------------------------------------
+{ Transparent: the store's pipeline blends by alpha ("over") and tests but
+  does not write depth; an opaque store's pipeline does neither. }
+procedure TestTransparent;
+var
+  Store : TvgObjectStore;
+  GP    : TvgGraphicPipeline;
+  CB    : TvgColorBlendAttachment;
+begin
+  Writeln('--- Transparent ---');
+  Store := NewLineStore;
+  GP    := TvgGraphicPipeline.Create(nil);
+  try
+    Check('opaque by default', Store.Transparent, False);
+    GP.DepthStencil.DepthWriteEnable := True;
+    Store.UpdateGraphicPipeline(GP);
+    Check('opaque: no blending',
+      (GP.ColorBlending.ColorAttachments.Count > 0) and
+      GP.ColorBlending.ColorAttachments[0].BlendEnable, False);
+    Check('opaque: depth written', GP.DepthStencil.DepthWriteEnable, True);
+  finally
+    GP.Free;
+    Store.Free;
+  end;
+
+  Store := NewLineStore;
+  GP    := TvgGraphicPipeline.Create(nil);
+  try
+    Store.Transparent := True;
+    GP.DepthStencil.DepthWriteEnable := True;
+    Store.UpdateGraphicPipeline(GP);
+    Check('has a colour attachment', GP.ColorBlending.ColorAttachments.Count > 0, True);
+    if GP.ColorBlending.ColorAttachments.Count > 0 then
+    begin
+      CB := GP.ColorBlending.ColorAttachments[0];
+      Check('transparent: blending on', CB.BlendEnable, True);
+      Check('...colour src*alpha + dst*(1-alpha)',
+        (CB.SrcColorBlendFactor = BF_SRC_ALPHA) and
+        (CB.DstColorBlendFactor = BF_ONE_MINUS_SRC_ALPHA) and
+        (CB.ColorBlendOp = BO_ADD), True);
+    end;
+    Check('transparent: depth not written', GP.DepthStencil.DepthWriteEnable, False);
+  finally
+    GP.Free;
+    Store.Free;
+  end;
+  Writeln;
+end;
+
+// ---------------------------------------------------------------------------
 { An object with no indices in a store that has an index type (every store
   does by default) is drawn unindexed - VulkanDraw decides per object.
   GetPrimitives, and so picking, must read it the same way: its vertices in
@@ -895,6 +944,7 @@ begin
     TestObjectEdits;
     TestVisibleON;
     TestColorOverride;
+    TestTransparent;
     TestPrimitivesFollowDraw;
     TestTeardown;
 
