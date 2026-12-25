@@ -220,6 +220,10 @@ Shadows: set `Renderer.Shadows := True` and add a directional light with
 `Scene.Lights.Add(vgDirectionalLight(Direction))`. A `Shadow` pass draws a depth map ahead of the scene,
 and the OBJ shaders darken what it hides. See [Shadows](RunTime_Src/LIGHTING.md#shadows).
 
+Transparency: `Store.Transparent := True` (before the store is connected) blends the store over what is
+behind it by its colour's alpha. Each subpass draws its transparent stores after the opaque ones; they test
+depth but don't write it, and cast no shadow.
+
 For drawings to scale, `TvgCamera.SetOrthographicScale(ViewWidthMm, ViewHeightMm, MmPerUnit)` sets an
 orthographic view in paper millimetres. `Vulkan_CaptureMath` (no Vulkan needed) has the arithmetic:
 model units, `vgMmPerModelUnit`, `vgFitStandardScale` (the largest standard scale that fits), `vgScaleText`,

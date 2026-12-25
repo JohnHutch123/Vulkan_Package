@@ -1903,6 +1903,11 @@ function  vgRenderEngines: TArray<TvgRenderEngineInfo>;
   when there is no such renderer. }
 function  vgFindRenderEngine(const aName: string): TvgRenderEngineClass;
 
+{ Standard "over" alpha blending on aPipe's first colour attachment
+  (colour: src*srcAlpha + dst*(1-srcAlpha); alpha: src + dst*(1-srcAlpha)),
+  depth tested but not written.  TvgObjectStore.Transparent uses it. }
+procedure vgSetAlphaBlending(aPipe: TvgGraphicPipeline);
+
 
 implementation
 
@@ -1969,6 +1974,25 @@ begin
   For Info in gRenderEngines do
     If SameText(Info.Name, aName) then
       Exit(Info.EngineClass);
+end;
+
+procedure vgSetAlphaBlending(aPipe: TvgGraphicPipeline);
+  Var CB : TvgColorBlendAttachment;
+begin
+  If not assigned(aPipe) then exit;
+  If assigned(aPipe.ColorBlending) and (aPipe.ColorBlending.ColorAttachments.Count > 0) then
+  Begin
+    CB := aPipe.ColorBlending.ColorAttachments[0];
+    CB.BlendEnable         := True;
+    CB.ColorBlendOp        := BO_ADD;
+    CB.AlphaBlendOp        := BO_ADD;
+    CB.SrcColorBlendFactor := BF_SRC_ALPHA;
+    CB.DstColorBlendFactor := BF_ONE_MINUS_SRC_ALPHA;
+    CB.SrcAlphaBlendFactor := BF_ONE;
+    CB.DstAlphaBlendFactor := BF_ONE_MINUS_SRC_ALPHA;
+  End;
+  If assigned(aPipe.DepthStencil) then
+    aPipe.DepthStencil.DepthWriteEnable := False;
 end;
 
 { TvgObject }
@@ -2944,7 +2968,7 @@ end;
 function TvgObjectStore.ShadowVertexShaderName: String;
 begin
   Result := '';
-  If not fCastShadows or not fDepthTest then exit;
+  If not fCastShadows or not fDepthTest or fTransparent then exit;
   If not (Topology in [TRIANGLE_LIST, TRIANGLE_STRIP, TRIANGLE_FAN]) then exit;
   If not fPrebuiltShaderVariants or (fShaderBaseVertName = '') then exit;
 
@@ -3646,6 +3670,12 @@ begin
     aPipe.DepthStencil.DepthTestEnable  := False;
     aPipe.DepthStencil.DepthWriteEnable := False;
   end;
+
+  // Transparent: blended over what is behind by its alpha, and tested
+  // against depth but not writing it, so what is drawn after it (other
+  // transparent stores) still shows through.
+  if fTransparent and (aPipe.DepthOnlySize = 0) then
+    vgSetAlphaBlending(aPipe);
 
   // Last, after the renderer's push constants: theirs are declared at
   // offset 0 in their shaders, so nothing may go in front of them.
