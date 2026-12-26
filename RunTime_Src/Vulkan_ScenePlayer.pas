@@ -151,6 +151,7 @@ type
     procedure StopTimer;
     procedure TimerStep;           // main thread
     procedure Watch(aLoader: TComponent);
+    function  GetItem(Index: Integer): TvgSceneAnimation;
   protected
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
     // An animation started or stopped.
@@ -188,6 +189,8 @@ type
 
     { The scene (its owner). }
     function  Scene: TComponent;
+    { Animations[Index]: Player[0] is the first. }
+    property Items[Index: Integer]: TvgSceneAnimation read GetItem; default;
   published
     { The animations the loaders found, each switched on and off by its own
       Playing.  Made by the loads, so not stored in the DFM. }
@@ -453,6 +456,11 @@ begin
   for I := 0 to fAnimations.Count - 1 do
     if SameText(fAnimations[I].fName, aName) then Exit(fAnimations[I]);
   Result := nil;
+end;
+
+function TvgScenePlayer.GetItem(Index: Integer): TvgSceneAnimation;
+begin
+  Result := fAnimations[Index];
 end;
 
 function TvgScenePlayer.Count: Integer;
