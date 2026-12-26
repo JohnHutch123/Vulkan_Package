@@ -65,7 +65,8 @@ type
                        vdtTexCoord,
                        vdtTangent,
                        vdtBiTangent,
-                       vdtIndex);
+                       vdtIndex,
+                       vdtTexCoord1);   // a second UV set (glTF TEXCOORD_1)
   TVertexDataTypes = set of TvgVertexDataType;
 
   TInstanceDataType = (idtObjID,
@@ -643,6 +644,7 @@ type
     procedure SetObjectVertexColor(ObjectIndex, LocalIndex: Integer; R, G, B, A: Single);
     procedure SetObjectVertexNormal(ObjectIndex, LocalIndex: Integer; X, Y, Z: Single);
     procedure SetObjectVertexTexCoord(ObjectIndex, LocalIndex: Integer; U, V: Single);
+    procedure SetObjectVertexTexCoord1(ObjectIndex, LocalIndex: Integer; U, V: Single);
     procedure SetObjectVertexTangent(ObjectIndex, LocalIndex: Integer; X, Y, Z: Single);
     procedure SetObjectVertexBiTangent(ObjectIndex, LocalIndex: Integer; X, Y, Z: Single);
     procedure SetObjectVertexIndex(ObjectIndex, LocalIndex: Integer; I: Cardinal);
@@ -650,12 +652,13 @@ type
     { Bulk setters: write consecutive vertices of one object, starting at
       local index AFirst, under one lock.  AData holds the values packed, so
       Positions, Normals, Tangents and BiTangents take 3 Singles per vertex,
-      Colors 4 and TexCoords 2.  Much faster than the single-vertex setters
+      Colors 4 and TexCoords (and TexCoords1) 2.  Much faster than the single-vertex setters
       in a loop, and only the written range is uploaded. }
     procedure SetObjectVertexPositions(ObjectIndex, AFirst: Integer; const AData: array of Single);
     procedure SetObjectVertexColors(ObjectIndex, AFirst: Integer; const AData: array of Single);
     procedure SetObjectVertexNormals(ObjectIndex, AFirst: Integer; const AData: array of Single);
     procedure SetObjectVertexTexCoords(ObjectIndex, AFirst: Integer; const AData: array of Single);
+    procedure SetObjectVertexTexCoords1(ObjectIndex, AFirst: Integer; const AData: array of Single);
     procedure SetObjectVertexTangents(ObjectIndex, AFirst: Integer; const AData: array of Single);
     procedure SetObjectVertexBiTangents(ObjectIndex, AFirst: Integer; const AData: array of Single);
     procedure SetObjectVertexIndices(ObjectIndex, AFirst: Integer; const AData: array of Cardinal);
@@ -881,6 +884,7 @@ begin
     vdtTangent: Result   := VK_FORMAT_R32G32B32_SFLOAT;
     vdtBiTangent: Result := VK_FORMAT_R32G32B32_SFLOAT;
     vdtIndex: Result     := VK_FORMAT_R32_UINT;
+    vdtTexCoord1: Result := VK_FORMAT_R32G32_SFLOAT;
   else
     raise EVulkanDataStoreException.CreateFmt('Unknown vertex data type: %d', [Ord(ADataType)]);
   end;
@@ -911,6 +915,7 @@ begin
     vdtTangent:    Result := SIZE_VEC3;
     vdtBiTangent:  Result := SIZE_VEC3;
     vdtIndex:      Result := SIZE_VECUINT1;
+    vdtTexCoord1:  Result := SIZE_VEC2;
   else
     raise EVulkanDataStoreException.CreateFmt('Unknown vertex data type: %d', [Ord(ADataType)]);
   end;
@@ -941,6 +946,7 @@ begin
     vdtTangent: begin Result.GLSLType := 'vec3'; Result.GLSLName := 'inTangent'; end;
     vdtBiTangent: begin Result.GLSLType := 'vec3'; Result.GLSLName := 'inBiTangent'; end;
     vdtIndex: begin Result.GLSLType := 'uint'; Result.GLSLName := 'inIndex'; end;
+    vdtTexCoord1: begin Result.GLSLType := 'vec2'; Result.GLSLName := 'inTexCoord1'; end;
   else
     raise Exception.Create('Unknown vertex attribute for GLSL');
   end;
@@ -971,6 +977,7 @@ begin
     vdtTangent:   Result := AT_TANGENT;
     vdtBiTangent: Result := AT_BITANGENT;
     vdtIndex:     Result := AT_INDEX;
+    vdtTexCoord1: Result := AT_TEXTURE1;
   else
     raise EVulkanDataStoreException.CreateFmt(
       'Unknown vertex attribute semantic: %d', [Ord(ADataType)]);
@@ -2696,6 +2703,22 @@ begin
   end;
 end;
 
+procedure TvgVulkanDataStore.SetObjectVertexTexCoord1(ObjectIndex, LocalIndex: Integer; U, V: Single);
+var
+  GlobalIndex: Integer;
+  Data: array[0..1] of Single;
+begin
+  FCriticalSection.Enter;
+  try
+    GlobalIndex := VertexGlobalIndex(ObjectIndex, LocalIndex);
+    Data[0] := U; Data[1] := V;
+    SetVertexAttributeData(GlobalIndex, vdtTexCoord1, Data);
+    SetVertexRangeDirty(GlobalIndex, 1);
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
 procedure TvgVulkanDataStore.SetObjectVertexTangent(ObjectIndex, LocalIndex: Integer; X, Y, Z: Single);
 var
   GlobalIndex: Integer;
@@ -2853,6 +2876,21 @@ begin
   FCriticalSection.Enter;
   try
     SetObjectVertexRunLocked(ObjectIndex, AFirst, Count, vdtTexCoord, AData[0]);
+  finally
+    FCriticalSection.Leave;
+  end;
+end;
+
+procedure TvgVulkanDataStore.SetObjectVertexTexCoords1(ObjectIndex, AFirst: Integer;
+  const AData: array of Single);
+var
+  Count : Integer;
+begin
+  Count := PackedVertexCount(Length(AData), 2);
+  if Count = 0 then Exit;
+  FCriticalSection.Enter;
+  try
+    SetObjectVertexRunLocked(ObjectIndex, AFirst, Count, vdtTexCoord1, AData[0]);
   finally
     FCriticalSection.Leave;
   end;
