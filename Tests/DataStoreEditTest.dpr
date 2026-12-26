@@ -13,6 +13,8 @@ program DataStoreEditTest;
 
 uses
   System.SysUtils,
+  System.Math,
+  Vulkan,
   PasVulkan.Math,
   Vulkan_Components_Lookups,
   Vulkan_Components_Camera,
@@ -827,6 +829,54 @@ begin
 end;
 
 // ---------------------------------------------------------------------------
+{ A second UV set (vdtTexCoord1): its own vec2 after the other attributes,
+  last in the vertex, written by both setters and read back. }
+procedure TestSecondTexCoord;
+var
+  DS     : TvgVulkanDataStore;
+  O, L   : Integer;
+  UV1    : TArray<Single>;
+  Attrs  : TArray<TVkVertexInputAttributeDescription>;
+  I      : Integer;
+  Found  : Boolean;
+begin
+  Writeln('--- second UV set ---');
+  DS := TvgVulkanDataStore.Create(nil);
+  try
+    DS.SetupVertexAttributes([vdtPosition, vdtColor, vdtNormal, vdtTexCoord, vdtTexCoord1]);
+    DS.SetupInstanceAttributes([idtObjID]);
+    Check('store has vdtTexCoord1', DS.IsVertexTypeSet(vdtTexCoord1), True);
+    // 12 + 16 + 12 + 8 + 8 bytes, before any alignment padding.
+    Check('stride holds both UV sets', DS.GetStride(0) >= 56, True);
+
+    Attrs := DS.GetAttributeDescriptions;
+    Found := False;
+    for I := 0 to High(Attrs) do
+      if (Attrs[I].location = 4) and (Attrs[I].format = VK_FORMAT_R32G32_SFLOAT) and
+         (Attrs[I].offset = 48) then Found := True;
+    Check('TEXCOORD_1 at location 4, offset 48, vec2', Found, True);
+
+    O := DS.AddDataObject(True);
+    L := DS.AddObjectVertex(O);
+    DS.SetObjectVertexTexCoord(O, L, 0.1, 0.2);
+    DS.SetObjectVertexTexCoord1(O, L, 0.7, 0.8);
+    DS.AddObjectVertex(O);
+    DS.SetObjectVertexTexCoords1(O, 1, [0.3, 0.4]);
+    UV1 := DS.GetObjectVertexAttribute(O, vdtTexCoord1);
+    CheckInt('two UV1 pairs read back', Length(UV1), 4);
+    if Length(UV1) = 4 then
+    begin
+      Check('UV1 vertex 0', SameValue(UV1[0], 0.7, 1e-6) and SameValue(UV1[1], 0.8, 1e-6), True);
+      Check('UV1 vertex 1 (bulk)', SameValue(UV1[2], 0.3, 1e-6) and SameValue(UV1[3], 0.4, 1e-6), True);
+    end;
+    UV1 := DS.GetObjectVertexAttribute(O, vdtTexCoord);
+    Check('first UV set untouched', (Length(UV1) = 4) and SameValue(UV1[0], 0.1, 1e-6), True);
+  finally
+    DS.Free;
+  end;
+  Writeln;
+end;
+
 procedure TestBulkSetters;
 var
   DS    : TvgVulkanDataStore;
@@ -895,6 +945,7 @@ begin
     TestHidden;
     TestColorOverride;
     TestBulkSetters;
+    TestSecondTexCoord;
 
     if Failures = 0 then
       Writeln('ALL CHECKS PASSED')

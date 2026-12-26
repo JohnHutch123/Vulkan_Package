@@ -1431,7 +1431,8 @@ Type
       AT_OBJID,
       AT_MATRIX,
       AT_TRANSFORM,
-      AT_INDEX
+      AT_INDEX,
+      AT_TEXTURE1      // a second UV set
       );
 
       TvgResourceType =

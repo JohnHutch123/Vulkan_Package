@@ -138,6 +138,8 @@ type
     procedure SetVertexColor(R, G, B: Single; A: Single = 1.0);
     procedure SetVertexNormal(X, Y, Z: Single);
     procedure SetVertexTexCoord(U, V: Single);
+    // The second UV set (vdtTexCoord1): only in a store that has it.
+    procedure SetVertexTexCoord1(U, V: Single);
     procedure SetVertexTangent(X, Y, Z: Single);
     procedure SetVertexBiTangent(X, Y, Z: Single);
     procedure SetVertexIndex(I: Cardinal);
@@ -2783,6 +2785,19 @@ begin
     Exit;
 
   fDataStore.SetObjectVertexTexCoord(fObjIndex, fCurrentVertex, U, V);
+  fDataStore.SetDataDirty;
+end;
+
+procedure TvgObject.SetVertexTexCoord1(U, V: Single);
+begin
+  if not Assigned(fDataStore) then
+    Exit;
+  if fObjIndex = -1 then
+    Exit;
+  if fCurrentVertex = -1 then
+    Exit;
+
+  fDataStore.SetObjectVertexTexCoord1(fObjIndex, fCurrentVertex, U, V);
   fDataStore.SetDataDirty;
 end;
 
