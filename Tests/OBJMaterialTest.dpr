@@ -181,6 +181,21 @@ begin
     Stream.LoadFromFile(TPath.Combine(ExtractFilePath(MTLPath), 'checker map.png'));
     Check('PNG inspector reads big-endian dimensions', InspectTexture(Stream, Info) and
       (Info.FormatKind = tfPNG) and (Info.Width = 2) and (Info.Height = 2));
+    // The colour space a loader asks for wins over the file's (a PNG says none).
+    Tex := TvgDescriptorArray_Texture.Create(nil);
+    try
+      Tex.FrameCount := 1;
+      Tex.BindingCount := 3;
+      Stream.Position := 0;
+      I := Tex.AddSharedTexture('Colour', Stream, tcsSRGB);
+      Stream.Position := 0;
+      Tex.AddSharedTexture('File', Stream);
+      Stream.Position := 0;
+      Tex.AddSharedTexture('Data', Stream, tcsLinear);
+      Check('texture as sRGB when asked', (I = 0) and Tex.TextureData[0].TextureFrame[0].TextureSource.Info.IsSRGB);
+      Check('texture as the file says by default (PNG: linear)', not Tex.TextureData[1].TextureFrame[0].TextureSource.Info.IsSRGB);
+      Check('texture as linear when asked', not Tex.TextureData[2].TextureFrame[0].TextureSource.Info.IsSRGB);
+    finally Tex.Free; end;
   finally Stream.Free; end;
   Bytes := TFile.ReadAllBytes(TPath.Combine(ExtractFilePath(MTLPath), 'checker map.png'));
   SetLength(Bytes, 20);
