@@ -30,6 +30,15 @@ type
 
 function InspectTexture(AStream: TStream; out Info: TTextureInfo): Boolean;
 
+// True when PasVulkan's own JPEG decoder gets a non-square image's size
+// right. Its Delphi decoder swaps width and height (reading the frame
+// header's line count as the width), which scrambles every JPEG that is
+// not square; Patches/0009-pasvulkan-jpeg-width-height.patch fixes it.
+// Checked once, by decoding a 16 x 8 JPEG. While it is False InspectTexture
+// flags non-square JPEGs NeedsSystemDecoder, so they go to the system
+// decoder instead of being drawn scrambled.
+function vgPasVulkanJPEGSizeOK: Boolean;
+
 var
   // Largest width or height a texture is uploaded at. A bigger image is
   // shrunk (keeping its shape) before it reaches the GPU. 0 means no limit
@@ -345,6 +354,76 @@ end;
 { Public inspector. It tries format detection then calls format-specific header readers.
   The routine is best-effort and intentionally conservative (returns unknown rather than guessing). }
 
+const
+  // A 16 x 8 baseline JPEG, left half black, right half white.
+  JPEG_16x8: array[0..631] of Byte = (
+    $FF, $D8, $FF, $E0, $00, $10, $4A, $46, $49, $46, $00, $01, $01, $00, $00, $01,
+    $00, $01, $00, $00, $FF, $DB, $00, $43, $00, $10, $0B, $0C, $0E, $0C, $0A, $10,
+    $0E, $0D, $0E, $12, $11, $10, $13, $18, $28, $1A, $18, $16, $16, $18, $31, $23,
+    $25, $1D, $28, $3A, $33, $3D, $3C, $39, $33, $38, $37, $40, $48, $5C, $4E, $40,
+    $44, $57, $45, $37, $38, $50, $6D, $51, $57, $5F, $62, $67, $68, $67, $3E, $4D,
+    $71, $79, $70, $64, $78, $5C, $65, $67, $63, $FF, $DB, $00, $43, $01, $11, $12,
+    $12, $18, $15, $18, $2F, $1A, $1A, $2F, $63, $42, $38, $42, $63, $63, $63, $63,
+    $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63,
+    $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63,
+    $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $63, $FF, $C0,
+    $00, $11, $08, $00, $08, $00, $10, $03, $01, $22, $00, $02, $11, $01, $03, $11,
+    $01, $FF, $C4, $00, $1F, $00, $00, $01, $05, $01, $01, $01, $01, $01, $01, $00,
+    $00, $00, $00, $00, $00, $00, $00, $01, $02, $03, $04, $05, $06, $07, $08, $09,
+    $0A, $0B, $FF, $C4, $00, $B5, $10, $00, $02, $01, $03, $03, $02, $04, $03, $05,
+    $05, $04, $04, $00, $00, $01, $7D, $01, $02, $03, $00, $04, $11, $05, $12, $21,
+    $31, $41, $06, $13, $51, $61, $07, $22, $71, $14, $32, $81, $91, $A1, $08, $23,
+    $42, $B1, $C1, $15, $52, $D1, $F0, $24, $33, $62, $72, $82, $09, $0A, $16, $17,
+    $18, $19, $1A, $25, $26, $27, $28, $29, $2A, $34, $35, $36, $37, $38, $39, $3A,
+    $43, $44, $45, $46, $47, $48, $49, $4A, $53, $54, $55, $56, $57, $58, $59, $5A,
+    $63, $64, $65, $66, $67, $68, $69, $6A, $73, $74, $75, $76, $77, $78, $79, $7A,
+    $83, $84, $85, $86, $87, $88, $89, $8A, $92, $93, $94, $95, $96, $97, $98, $99,
+    $9A, $A2, $A3, $A4, $A5, $A6, $A7, $A8, $A9, $AA, $B2, $B3, $B4, $B5, $B6, $B7,
+    $B8, $B9, $BA, $C2, $C3, $C4, $C5, $C6, $C7, $C8, $C9, $CA, $D2, $D3, $D4, $D5,
+    $D6, $D7, $D8, $D9, $DA, $E1, $E2, $E3, $E4, $E5, $E6, $E7, $E8, $E9, $EA, $F1,
+    $F2, $F3, $F4, $F5, $F6, $F7, $F8, $F9, $FA, $FF, $C4, $00, $1F, $01, $00, $03,
+    $01, $01, $01, $01, $01, $01, $01, $01, $01, $00, $00, $00, $00, $00, $00, $01,
+    $02, $03, $04, $05, $06, $07, $08, $09, $0A, $0B, $FF, $C4, $00, $B5, $11, $00,
+    $02, $01, $02, $04, $04, $03, $04, $07, $05, $04, $04, $00, $01, $02, $77, $00,
+    $01, $02, $03, $11, $04, $05, $21, $31, $06, $12, $41, $51, $07, $61, $71, $13,
+    $22, $32, $81, $08, $14, $42, $91, $A1, $B1, $C1, $09, $23, $33, $52, $F0, $15,
+    $62, $72, $D1, $0A, $16, $24, $34, $E1, $25, $F1, $17, $18, $19, $1A, $26, $27,
+    $28, $29, $2A, $35, $36, $37, $38, $39, $3A, $43, $44, $45, $46, $47, $48, $49,
+    $4A, $53, $54, $55, $56, $57, $58, $59, $5A, $63, $64, $65, $66, $67, $68, $69,
+    $6A, $73, $74, $75, $76, $77, $78, $79, $7A, $82, $83, $84, $85, $86, $87, $88,
+    $89, $8A, $92, $93, $94, $95, $96, $97, $98, $99, $9A, $A2, $A3, $A4, $A5, $A6,
+    $A7, $A8, $A9, $AA, $B2, $B3, $B4, $B5, $B6, $B7, $B8, $B9, $BA, $C2, $C3, $C4,
+    $C5, $C6, $C7, $C8, $C9, $CA, $D2, $D3, $D4, $D5, $D6, $D7, $D8, $D9, $DA, $E2,
+    $E3, $E4, $E5, $E6, $E7, $E8, $E9, $EA, $F2, $F3, $F4, $F5, $F6, $F7, $F8, $F9,
+    $FA, $FF, $DA, $00, $0C, $03, $01, $00, $02, $11, $03, $11, $00, $3F, $00, $F3,
+    $FA, $FA, $02, $8A, $28, $03, $FF, $D9);
+
+var
+  JPEGSizeChecked: Boolean = False;
+  JPEGSizeOK: Boolean = False;
+
+function vgPasVulkanJPEGSizeOK: Boolean;
+var
+  Image: TpvPointer;
+  W, H: TpvInt32;
+begin
+  if not JPEGSizeChecked then
+  begin
+    Image := nil;
+    W := 0;
+    H := 0;
+    try
+      JPEGSizeOK := LoadJPEGImage(@JPEG_16x8[0], Length(JPEG_16x8), Image, W, H, False) and
+                    (W = 16) and (H = 8);
+    except
+      JPEGSizeOK := False;
+    end;
+    if Image <> nil then FreeMem(Image);
+    JPEGSizeChecked := True;
+  end;
+  Result := JPEGSizeOK;
+end;
+
 function InspectTexture(AStream: TStream; out Info: TTextureInfo): Boolean;
 var
   Buf: array[0..511] of Byte;
@@ -409,7 +488,8 @@ var
           if AStream.Read(F, 5) <> 5 then Exit;
           Info.Height := (F[1] shl 8) or F[2];
           Info.Width  := (F[3] shl 8) or F[4];
-          Info.NeedsSystemDecoder := M[1] <> $C0;
+          Info.NeedsSystemDecoder := (M[1] <> $C0) or
+            ((Info.Width <> Info.Height) and not vgPasVulkanJPEGSizeOK);
           Exit;
         end;
         At := At + 2 + Len;
@@ -862,6 +942,9 @@ begin
       if Image <> nil then begin FreeMem(Image); Image := nil; end;
 
       if not Load(False) or (Image = nil) then Exit;
+      // PasVulkan's Delphi decoder swaps a non-square JPEG's sides (see
+      // vgPasVulkanJPEGSizeOK): its pixels are scrambled, so not ours.
+      if (Kind = kJPEG) and (W <> H) and not vgPasVulkanJPEGSizeOK then Exit;
       if (Kind = kPNG) and (PNGFormat = TpvPNGPixelFormat.R16G16B16A16) then
       begin
         // 16 bits a channel: keep the top 8, in place.

@@ -103,8 +103,9 @@ begin
   end;
 end;
 
-{ A 64 x 32 JPEG, left half red, right half blue. }
-function MakeJPEG(aProgressive: Boolean): TMemoryStream;
+{ A JPEG, 64 x 32 unless given, left half red, right half blue. }
+function MakeJPEG(aProgressive: Boolean; aWidth: Integer = 64;
+  aHeight: Integer = 32): TMemoryStream;
 var
   Bmp: TBitmap;
   Jpg: TJPEGImage;
@@ -114,11 +115,11 @@ begin
   Jpg := TJPEGImage.Create;
   try
     Bmp.PixelFormat := pf24bit;
-    Bmp.SetSize(64, 32);
+    Bmp.SetSize(aWidth, aHeight);
     Bmp.Canvas.Brush.Color := clRed;
-    Bmp.Canvas.FillRect(Rect(0, 0, 32, 32));
+    Bmp.Canvas.FillRect(Rect(0, 0, aWidth div 2, aHeight));
     Bmp.Canvas.Brush.Color := clBlue;
-    Bmp.Canvas.FillRect(Rect(32, 0, 64, 32));
+    Bmp.Canvas.FillRect(Rect(aWidth div 2, 0, aWidth, aHeight));
     Jpg.Assign(Bmp);
     Jpg.CompressionQuality := 95;
     Jpg.ProgressiveEncoding := aProgressive;
@@ -144,11 +145,21 @@ var
   P: TBytes;
 begin
   Writeln('progressive JPEG');
+  Writeln('  PasVulkan JPEG sizes right (Patches\0009 applied): ', vgPasVulkanJPEGSizeOK);
+  S := MakeJPEG(False, 32, 32);
+  try
+    Check('baseline square: PasVulkan reads it',
+          InspectTexture(S, Info) and not Info.NeedsSystemDecoder);
+  finally
+    S.Free;
+  end;
   S := MakeJPEG(False);
   try
     Check('baseline: inspected', InspectTexture(S, Info) and (Info.FormatKind = tfJPEG));
     Check('baseline: size from its header', (Info.Width = 64) and (Info.Height = 32));
-    Check('baseline: PasVulkan reads it', not Info.NeedsSystemDecoder);
+    // Not square: PasVulkan reads it only with its width/height fix.
+    Check('baseline 64 x 32: system decoder only while PasVulkan swaps the sides',
+          Info.NeedsSystemDecoder = not vgPasVulkanJPEGSizeOK);
     Check('baseline: stream left at the start', S.Position = 0);
   finally
     S.Free;
@@ -232,20 +243,33 @@ begin
       S.Free;
     end;
 
-    S := MakeJPEG(False);
+    S := MakeJPEG(False, 32, 32);
     try
       Check('baseline JPEG: aEvenIfFits decodes it at its own size',
-            vgDecodeTextureScaled(S, 4096, W, H, P, True) and (W = 64) and (H = 32));
-      Check('baseline JPEG: shrinks to 16 x 8',
-            vgDecodeTextureScaled(S, 16, W, H, P) and (W = 16) and (H = 8) and
-            (Length(P) = 16 * 8 * 4));
-      if Length(P) = 16 * 8 * 4 then
+            vgDecodeTextureScaled(S, 4096, W, H, P, True) and (W = 32) and (H = 32));
+      Check('baseline JPEG: shrinks to 16 x 16',
+            vgDecodeTextureScaled(S, 16, W, H, P) and (W = 16) and (H = 16) and
+            (Length(P) = 16 * 16 * 4));
+      if Length(P) = 16 * 16 * 4 then
       begin
-        I := (4 * 16 + 2) * 4;
+        I := (8 * 16 + 2) * 4;
         Check('left is red', Near(P[I], 255) and Near(P[I+1], 0) and Near(P[I+2], 0));
-        I := (4 * 16 + 13) * 4;
+        I := (8 * 16 + 13) * 4;
         Check('right is blue', Near(P[I], 0) and Near(P[I+1], 0) and Near(P[I+2], 255));
       end;
+    finally
+      S.Free;
+    end;
+
+    S := MakeJPEG(False);
+    try
+      if vgPasVulkanJPEGSizeOK then
+        Check('not square, PasVulkan fixed: 64 x 32 shrinks to 16 x 8',
+              vgDecodeTextureScaled(S, 16, W, H, P) and (W = 16) and (H = 8) and
+              Near(P[(4 * 16 + 2) * 4], 255) and Near(P[(4 * 16 + 13) * 4 + 2], 255))
+      else
+        Check('not square, PasVulkan unfixed: refused, not scrambled',
+              not vgDecodeTextureScaled(S, 16, W, H, P) and (P = nil));
     finally
       S.Free;
     end;

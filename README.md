@@ -213,6 +213,11 @@ device limit, which is shrunk before upload, and a JPEG that is not baseline
   app with a `TvgWindowFMX` has it already.
 - Anything else: set `vgSystemTextureDecoder` to your own `TvgTextureDecoder`.
 
+PasVulkan's Delphi JPEG decoder swaps the width and height of a JPEG that
+is not square; `Patches\0009` fixes it (run SetupDependencies again).
+Until then such JPEGs are sent to the system decoder too
+(`vgPasVulkanJPEGSizeOK`).
+
 With no system decoder, oversized BMP, PNG and baseline JPEG textures are
 still decoded by PasVulkan and averaged down (`vgDecodeTexturePascal`); a
 progressive JPEG then raises an error saying which decoder it needs.

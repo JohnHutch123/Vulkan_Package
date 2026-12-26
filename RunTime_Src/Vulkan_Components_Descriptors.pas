@@ -3621,10 +3621,10 @@ begin
   Begin
     If fTextureSource.Info.NeedsSystemDecoder then
       raise EArgumentException.Create(
-        'A progressive (or other non-baseline) JPEG texture needs a system ' +
-        'image decoder, and none could read it. Outside Windows use ' +
-        'Vulkan_TextureDecoderFMX or set vgSystemTextureDecoder, or save ' +
-        'the image as a baseline JPEG or PNG.');
+        'PasVulkan cannot decode this JPEG texture (progressive, or not ' +
+        'square while PasVulkan lacks Patches\0009), and no system image ' +
+        'decoder could. Outside Windows use Vulkan_TextureDecoderFMX or set ' +
+        'vgSystemTextureDecoder, or save the image as a PNG.');
     exit;
   End;
 

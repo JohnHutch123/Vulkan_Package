@@ -14,6 +14,7 @@ Re-apply these after every `git pull` of PasVulkan.
 | `0005-pasvulkan-crashreport-delphi-libdl.patch` | `src/PasVulkan.CrashReport.pas` | `ld: cannot find dl` linking for Android: `external 'dl'` is FreePascal's spelling |
 | `0006-pasmp-delphi-arm64.patch` | `externals/pasmp/src/PasMP.pas` | `E2250` on `TPasMPInterlocked.Add`/`CompareExchange` and `E2034` on `TThread.Create` for Delphi Android64 |
 | `0007-pasdblstrutils-delphi-llvm-fpu.patch` | `externals/pasdblstrutils/src/PasDblStrUtils.pas` | `E2003 Undeclared identifier: 'TFPURoundingMode'` (and `TFPUExceptionMask`, `GetPrecisionMode`) on Delphi's LLVM targets |
+| `0009-pasvulkan-jpeg-width-height.patch` | `src/PasVulkan.Image.JPEG.pas` | Delphi's JPEG decoder read the frame header's height as the width, so every JPEG that is not square decoded scrambled (with its sides swapped). Free Pascal builds use FPReadJPEG and were not affected. `vgPasVulkanJPEGSizeOK` reports whether this is applied; until it is, non-square JPEGs go to the system decoder (WIC). |
 
 Numbering is historical and has a gap; see below.
 

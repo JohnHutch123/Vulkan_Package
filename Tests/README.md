@@ -307,9 +307,13 @@ frame header, and `aEvenIfFits` decodes it at its own size with WIC; a
 baseline JPEG is not flagged. 32-bit builds check that `vgMaxTextureSize`
 defaults to 4096. `vgShrinkTextureRGBA` averages each block of pixels. With
 `vgSystemTextureDecoder` set to nil (as outside Windows with no FireMonkey)
-the BMP still shrinks to 1000 x 333 and a baseline JPEG decodes and shrinks
-with PasVulkan's decoders, while a progressive JPEG returns False rather
-than raising. On Windows the system decoder is WIC.
+the BMP still shrinks to 1000 x 333 and a square baseline JPEG decodes and
+shrinks with PasVulkan's decoders, while a progressive JPEG returns False
+rather than raising. On Windows the system decoder is WIC. PasVulkan's
+Delphi JPEG decoder swaps a non-square image's sides unless
+`Patches\0009` is applied: the test prints `vgPasVulkanJPEGSizeOK`, and a
+64 x 32 JPEG must then decode correctly (fixed) or be refused and flagged
+`NeedsSystemDecoder` (unfixed), never come out scrambled.
 Included in RunTests.bat.
 
 ## TextureDecoderFMXTest
