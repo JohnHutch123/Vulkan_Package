@@ -181,6 +181,24 @@ The public runtime includes a load-only OBJ loader. See [OBJ loader](RunTime_Src
 
 STL files (binary or ASCII) load into a scene and a scene saves as STL. The file format unit also works on its own, without Vulkan. See [STL loading and saving](RunTime_Src/STL_LOADER.md).
 
+### Animation (`Scene.Player`)
+
+Every scene owns an animation player, `Scene.Player` (`Vulkan_ScenePlayer`). A loader whose file has
+animations adds one entry per clip to `Scene.Player.Animations` while it loads, so nothing needs
+setting up, whether the file was loaded by a loader component or by `vgLoadSceneFile`. Each animation
+is switched on and off by its own `Playing`, and has `Loop`, `Speed` and `Time` (seconds; setting it
+shows that moment, playing or not). With `AutoPlay` (the default) the first clip of each file starts
+playing. `Interval` sets the step in milliseconds; `OnStep` fires after each step on the main thread.
+
+```pascal
+vgLoadSceneFile(Scene, FileName);
+Scene.Player.Animations[0].Playing := False;   // or Scene.Player.Find('Spin')
+```
+
+A loader's animations go when it loads again or its object set is removed, and every one when the scene
+is cleared or replaced; they stay when only the loader is freed. The player knows nothing about file
+formats: a loader gives each animation a `TvgAnimationSource` that shows the clip at a time.
+
 ### Sky (`vgSkyBox`)
 
 `vgSkyBox(Scene).Visible := True` (`Vulkan_SkyBox`) draws a sky behind the scene: a day panorama with
