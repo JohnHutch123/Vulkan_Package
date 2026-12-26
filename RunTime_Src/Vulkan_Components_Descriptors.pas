@@ -3608,12 +3608,15 @@ begin
     Limit := vgMaxTextureSize;
   If Limit <= 0 then exit;
 
-  // Size known from the header and already small enough: skip WIC.
+  // Size known from the header and already small enough: skip WIC - unless
+  // PasVulkan cannot decode it at all (a progressive JPEG).
   W := fTextureSource.Info.Width;
   H := fTextureSource.Info.Height;
-  If (W > 0) and (H > 0) and not vgFitTextureSize(W, H, Limit) then exit;
+  If (W > 0) and (H > 0) and not vgFitTextureSize(W, H, Limit) and
+     not fTextureSource.Info.NeedsSystemDecoder then exit;
 
-  If not vgDecodeTextureScaled(fTextureSource.Stream, Limit, W, H, Pixels) then exit;
+  If not vgDecodeTextureScaled(fTextureSource.Stream, Limit, W, H, Pixels,
+                               fTextureSource.Info.NeedsSystemDecoder) then exit;
 
   If fTextureSource.Info.IsSRGB then
     Fmt := VK_FORMAT_R8G8B8A8_SRGB

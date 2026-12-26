@@ -301,7 +301,11 @@ device. `vgFitTextureSize` shrinks wide, tall and square sizes keeping their
 shape and leaves sizes that fit alone; `vgDecodeTextureScaled` decodes a
 3000 x 1000 BMP straight to 1000 x 333 RGBA with WIC (colours checked in
 RGBA order), skips an image that already fits and refuses data that is not
-an image. 32-bit builds check that `vgMaxTextureSize` defaults to 4096.
+an image. A progressive JPEG (which PasVulkan's decoder cannot read) is
+flagged `NeedsSystemDecoder` by `InspectTexture`, with its size from the
+frame header, and `aEvenIfFits` decodes it at its own size with WIC; a
+baseline JPEG is not flagged. 32-bit builds check that `vgMaxTextureSize`
+defaults to 4096.
 Included in RunTests.bat.
 
 ## InstancingTest

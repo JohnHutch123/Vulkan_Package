@@ -21,6 +21,10 @@ type
     HasMipMaps   : Boolean;   // MipMapCount > 1
     IsSRGB       : Boolean;       // true if file explicitly marks sRGB
     AllocationGroupID: string; // best-effort metadata lookup (empty if none)
+    // PasVulkan's own decoder cannot read it (a progressive, arithmetic-coded
+    // or lossless JPEG: only baseline is supported), so it is decoded with
+    // the system's codecs (WIC) instead.
+    NeedsSystemDecoder: Boolean;
   end;
 
 function InspectTexture(AStream: TStream; out Info: TTextureInfo): Boolean;
@@ -44,8 +48,11 @@ function vgFitTextureSize(var aWidth, aHeight: Integer; aMaxSize: Integer): Bool
 // neither side is over aMaxSize. WIC scales while it decodes, so the full
 // size image is never held in memory. Returns False when the image already
 // fits or WIC cannot read it; the caller then loads the stream as usual.
+// With aEvenIfFits an image that fits is decoded too, at its own size: for
+// one PasVulkan cannot read (TTextureInfo.NeedsSystemDecoder).
 function vgDecodeTextureScaled(aStream: TStream; aMaxSize: Integer;
-  out aWidth, aHeight: Integer; out aPixels: TBytes): Boolean;
+  out aWidth, aHeight: Integer; out aPixels: TBytes;
+  aEvenIfFits: Boolean = False): Boolean;
 {$ENDIF}
 
 implementation
@@ -328,6 +335,47 @@ var
     Info.HasMipMaps := False;
     Info.IsSRGB := False;
     Info.AllocationGroupID := '';
+    Info.NeedsSystemDecoder := False;
+  end;
+
+  // A JPEG's size and coding from its frame header (SOFn), the stream left
+  // where it was.  Coded other than baseline (SOF0) it needs WIC.
+  procedure ScanJPEG;
+  var
+    Start, At, Size: Int64;
+    M: array[0..1] of Byte;
+    L: array[0..1] of Byte;
+    F: array[0..4] of Byte;
+    Len: Integer;
+  begin
+    Start := AStream.Position;
+    try
+      Size := AStream.Size;
+      At  := Start + 2;                      // after SOI
+      while At + 4 <= Size do
+      begin
+        AStream.Position := At;
+        if AStream.Read(M, 2) <> 2 then Exit;
+        if M[0] <> $FF then Exit;
+        if M[1] = $FF then begin Inc(At); Continue; end;   // fill byte
+        if M[1] in [$D0..$D7, $01] then begin Inc(At, 2); Continue; end;
+        if M[1] in [$D9, $DA] then Exit;      // EOI / SOS: no frame header before it
+        if AStream.Read(L, 2) <> 2 then Exit;
+        Len := (L[0] shl 8) or L[1];
+        if Len < 2 then Exit;
+        if (M[1] in [$C0..$CF]) and not (M[1] in [$C4, $C8, $CC]) then
+        begin
+          if AStream.Read(F, 5) <> 5 then Exit;
+          Info.Height := (F[1] shl 8) or F[2];
+          Info.Width  := (F[3] shl 8) or F[4];
+          Info.NeedsSystemDecoder := M[1] <> $C0;
+          Exit;
+        end;
+        At := At + 2 + Len;
+      end;
+    finally
+      AStream.Position := Start;
+    end;
   end;
 begin
   Result := False;
@@ -629,6 +677,11 @@ begin
   if (n >= 3) and (Buf[0] = $FF) and (Buf[1] = $D8) and (Buf[2] = $FF) then
   begin
     Info.FormatKind := tfJPEG;
+    try
+      ScanJPEG;
+    except
+      // size and coding stay unknown
+    end;
     Result := True;
     Exit;
   end;
@@ -659,7 +712,8 @@ end;
 
 {$IFDEF MSWINDOWS}
 function vgDecodeTextureScaled(aStream: TStream; aMaxSize: Integer;
-  out aWidth, aHeight: Integer; out aPixels: TBytes): Boolean;
+  out aWidth, aHeight: Integer; out aPixels: TBytes;
+  aEvenIfFits: Boolean): Boolean;
 const
   // Spelled out so the unit does not depend on which GUIDs a given Delphi
   // version's Winapi.Wincodec declares.
@@ -673,6 +727,7 @@ var
   Frame: IWICBitmapFrameDecode;
   Scaler: IWICBitmapScaler;
   Converter: IWICFormatConverter;
+  Source: IWICBitmapSource;
   SrcWidth, SrcHeight, Stride: UINT;
 begin
   Result  := False;
@@ -697,13 +752,19 @@ begin
 
     aWidth  := Integer(SrcWidth);
     aHeight := Integer(SrcHeight);
-    if not vgFitTextureSize(aWidth, aHeight, aMaxSize) then Exit;
-
-    if Failed(Factory.CreateBitmapScaler(Scaler)) then Exit;
-    if Failed(Scaler.Initialize(Frame, UINT(aWidth), UINT(aHeight),
-                                WICBitmapInterpolationModeFant)) then Exit;
+    if vgFitTextureSize(aWidth, aHeight, aMaxSize) then
+    begin
+      if Failed(Factory.CreateBitmapScaler(Scaler)) then Exit;
+      if Failed(Scaler.Initialize(Frame, UINT(aWidth), UINT(aHeight),
+                                  WICBitmapInterpolationModeFant)) then Exit;
+      Source := Scaler;
+    end
+    else if aEvenIfFits then
+      Source := Frame
+    else
+      Exit;
     if Failed(Factory.CreateFormatConverter(Converter)) then Exit;
-    if Failed(Converter.Initialize(Scaler, PixelFormat32bppRGBA,
+    if Failed(Converter.Initialize(Source, PixelFormat32bppRGBA,
                 WICBitmapDitherTypeNone, nil, 0, WICBitmapPaletteTypeCustom)) then Exit;
 
     Stride := UINT(aWidth) * 4;
@@ -722,6 +783,7 @@ begin
     end;
     // Release every WIC object before CoUninitialize.
     Converter := nil;
+    Source    := nil;
     Scaler    := nil;
     Frame     := nil;
     Decoder   := nil;

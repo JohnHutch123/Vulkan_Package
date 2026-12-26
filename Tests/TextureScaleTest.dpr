@@ -2,12 +2,15 @@ program TextureScaleTest;
 
 { vgFitTextureSize and vgDecodeTextureScaled (Vulkan_Components_TextureInspector):
   textures larger than the size limit are decoded straight to a smaller
-  RGBA image with WIC. No device needed. }
+  RGBA image with WIC. No device needed.  A progressive JPEG, which
+  PasVulkan's decoder cannot read, is recognised by InspectTexture and
+  decoded by WIC at its own size. }
 
 {$APPTYPE CONSOLE}
 
 uses
   System.SysUtils, System.Classes, System.Math,
+  Vcl.Graphics, Vcl.Imaging.jpeg,
   Vulkan_Components_TextureInspector;
 
 var
@@ -98,6 +101,80 @@ begin
   end;
 end;
 
+{ A 64 x 32 JPEG, left half red, right half blue. }
+function MakeJPEG(aProgressive: Boolean): TMemoryStream;
+var
+  Bmp: TBitmap;
+  Jpg: TJPEGImage;
+begin
+  Result := TMemoryStream.Create;
+  Bmp := TBitmap.Create;
+  Jpg := TJPEGImage.Create;
+  try
+    Bmp.PixelFormat := pf24bit;
+    Bmp.SetSize(64, 32);
+    Bmp.Canvas.Brush.Color := clRed;
+    Bmp.Canvas.FillRect(Rect(0, 0, 32, 32));
+    Bmp.Canvas.Brush.Color := clBlue;
+    Bmp.Canvas.FillRect(Rect(32, 0, 64, 32));
+    Jpg.Assign(Bmp);
+    Jpg.CompressionQuality := 95;
+    Jpg.ProgressiveEncoding := aProgressive;
+    Jpg.Compress;
+    Jpg.SaveToStream(Result);
+  finally
+    Jpg.Free;
+    Bmp.Free;
+  end;
+  Result.Position := 0;
+end;
+
+function Near(A, B: Byte): Boolean;
+begin
+  Result := Abs(Integer(A) - Integer(B)) <= 24;
+end;
+
+procedure TestProgressiveJPEG;
+var
+  S: TMemoryStream;
+  Info: TTextureInfo;
+  W, H, I: Integer;
+  P: TBytes;
+begin
+  Writeln('progressive JPEG');
+  S := MakeJPEG(False);
+  try
+    Check('baseline: inspected', InspectTexture(S, Info) and (Info.FormatKind = tfJPEG));
+    Check('baseline: size from its header', (Info.Width = 64) and (Info.Height = 32));
+    Check('baseline: PasVulkan reads it', not Info.NeedsSystemDecoder);
+    Check('baseline: stream left at the start', S.Position = 0);
+  finally
+    S.Free;
+  end;
+
+  S := MakeJPEG(True);
+  try
+    Check('progressive: inspected', InspectTexture(S, Info) and (Info.FormatKind = tfJPEG));
+    Check('progressive: size from its header', (Info.Width = 64) and (Info.Height = 32));
+    Check('progressive: needs the system decoder', Info.NeedsSystemDecoder);
+    Check('fits: not decoded without aEvenIfFits', not vgDecodeTextureScaled(S, 4096, W, H, P));
+    Check('aEvenIfFits: decoded at its own size',
+          vgDecodeTextureScaled(S, 4096, W, H, P, True) and (W = 64) and (H = 32) and
+          (Length(P) = 64 * 32 * 4));
+    if Length(P) = 64 * 32 * 4 then
+    begin
+      I := (16 * 64 + 8) * 4;
+      Check('left is red', Near(P[I], 255) and Near(P[I+1], 0) and Near(P[I+2], 0));
+      I := (16 * 64 + 56) * 4;
+      Check('right is blue', Near(P[I], 0) and Near(P[I+1], 0) and Near(P[I+2], 255));
+    end;
+    Check('too big: shrunk as before',
+          vgDecodeTextureScaled(S, 16, W, H, P, True) and (W = 16) and (H = 8));
+  finally
+    S.Free;
+  end;
+end;
+
 begin
   Writeln('vgMaxTextureSize default: ', vgMaxTextureSize);
   {$IF SizeOf(Pointer) = 4}
@@ -105,6 +182,7 @@ begin
   {$IFEND}
   TestFit;
   TestDecode;
+  TestProgressiveJPEG;
   if Failures > 0 then
   begin
     Writeln(Failures, ' FAILED');
