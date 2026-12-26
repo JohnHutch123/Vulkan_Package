@@ -6,7 +6,8 @@ uses
   {$IFDEF MSWINDOWS}
   Winapi.Windows, Winapi.ActiveX, Winapi.Wincodec,
   {$ENDIF}
-  System.Classes, System.SysUtils, System.Math;
+  System.Classes, System.SysUtils, System.Math,
+  PasVulkan.Types, PasVulkan.Image.BMP, PasVulkan.Image.JPEG, PasVulkan.Image.PNG;
 
 type
   TTextureFormatKind = (tfUnknown, tfBMP, tfPNG, tfJPEG, tfGIF, tfICO,
@@ -23,7 +24,7 @@ type
     AllocationGroupID: string; // best-effort metadata lookup (empty if none)
     // PasVulkan's own decoder cannot read it (a progressive, arithmetic-coded
     // or lossless JPEG: only baseline is supported), so it is decoded with
-    // the system's codecs (WIC) instead.
+    // the system's codecs (vgSystemTextureDecoder: WIC on Windows) instead.
     NeedsSystemDecoder: Boolean;
   end;
 
@@ -42,15 +43,55 @@ var
 // or aMaxSize <= 0.
 function vgFitTextureSize(var aWidth, aHeight: Integer; aMaxSize: Integer): Boolean;
 
-{$IFDEF MSWINDOWS}
-// Decodes a BMP, PNG, JPEG, GIF, ICO, TIFF or WebP image with the Windows
-// Imaging Component and returns it as 32-bit RGBA, rows top down, shrunk so
-// neither side is over aMaxSize. WIC scales while it decodes, so the full
-// size image is never held in memory. Returns False when the image already
-// fits or WIC cannot read it; the caller then loads the stream as usual.
-// With aEvenIfFits an image that fits is decoded too, at its own size: for
-// one PasVulkan cannot read (TTextureInfo.NeedsSystemDecoder).
+type
+  // Decodes an image to 32-bit RGBA, rows top down, shrunk (keeping its
+  // shape) so neither side is over aMaxSize. Returns False when it already
+  // fits - unless aEvenIfFits, when it is decoded at its own size - or the
+  // decoder cannot read it. The stream may be left anywhere.
+  TvgTextureDecoder = function(aStream: TStream; aMaxSize: Integer;
+    out aWidth, aHeight: Integer; out aPixels: TBytes;
+    aEvenIfFits: Boolean): Boolean;
+
+var
+  // The platform's image decoder, tried first by vgDecodeTextureScaled.
+  // Windows: vgDecodeTextureWIC (any format WIC has a codec for: BMP, PNG,
+  // JPEG of every kind, GIF, ICO, TIFF, WebP; scales while it decodes).
+  // Elsewhere nil, until a unit sets it: an FMX app gets FireMonkey's
+  // codecs (Android, macOS, iOS, Linux) by using Vulkan_TextureDecoderFMX,
+  // which Vulkan_WindowFMX does. Set it to your own decoder (stb_image,
+  // libjpeg-turbo ...) on a platform with neither, or to nil to use only
+  // the Pascal decoder below.
+  vgSystemTextureDecoder: TvgTextureDecoder = nil;
+
+// Decodes a BMP, PNG, JPEG, GIF, ICO, TIFF or WebP image and returns it as
+// 32-bit RGBA, rows top down, shrunk so neither side is over aMaxSize.
+// Tries vgSystemTextureDecoder first, then vgDecodeTexturePascal. Returns
+// False when the image already fits or neither can read it; the caller
+// then loads the stream as usual. With aEvenIfFits an image that fits is
+// decoded too, at its own size: for one PasVulkan cannot read
+// (TTextureInfo.NeedsSystemDecoder).
 function vgDecodeTextureScaled(aStream: TStream; aMaxSize: Integer;
+  out aWidth, aHeight: Integer; out aPixels: TBytes;
+  aEvenIfFits: Boolean = False): Boolean;
+
+// The same with PasVulkan's own decoders, on any platform: BMP, PNG and
+// baseline JPEG only (no GIF, ICO, TIFF, WebP or progressive JPEG). The
+// whole image is decoded at full size and then averaged down, so it needs
+// the memory of both - the system decoder is lighter where there is one.
+function vgDecodeTexturePascal(aStream: TStream; aMaxSize: Integer;
+  out aWidth, aHeight: Integer; out aPixels: TBytes;
+  aEvenIfFits: Boolean = False): Boolean;
+
+// Shrinks an RGBA image (rows top down) to aDstWidth x aDstHeight, each
+// destination pixel the average of the source pixels it covers. Both
+// destination sides must be no bigger than the source's.
+function vgShrinkTextureRGBA(aSrc: PByte; aSrcWidth, aSrcHeight: Integer;
+  aDstWidth, aDstHeight: Integer): TBytes;
+
+{$IFDEF MSWINDOWS}
+// vgDecodeTextureScaled with the Windows Imaging Component only. WIC
+// scales while it decodes, so the full size image is never held in memory.
+function vgDecodeTextureWIC(aStream: TStream; aMaxSize: Integer;
   out aWidth, aHeight: Integer; out aPixels: TBytes;
   aEvenIfFits: Boolean = False): Boolean;
 {$ENDIF}
@@ -710,8 +751,182 @@ begin
   aHeight := Max(1, Min(aMaxSize, Round(aHeight * Scale)));
 end;
 
-{$IFDEF MSWINDOWS}
+function vgShrinkTextureRGBA(aSrc: PByte; aSrcWidth, aSrcHeight: Integer;
+  aDstWidth, aDstHeight: Integer): TBytes;
+var
+  DX, DY, SX, SY, X0, X1, Y0, Y1, C, N: Integer;
+  Sum: array[0..3] of Int64;
+  Row, Px, Dst: PByte;
+begin
+  Result := nil;
+  if (aSrc = nil) or (aSrcWidth <= 0) or (aSrcHeight <= 0) or
+     (aDstWidth <= 0) or (aDstHeight <= 0) or
+     (aDstWidth > aSrcWidth) or (aDstHeight > aSrcHeight) then Exit;
+  SetLength(Result, NativeInt(aDstWidth) * aDstHeight * 4);
+  Dst := @Result[0];
+  for DY := 0 to aDstHeight - 1 do
+  begin
+    Y0 := Int64(DY) * aSrcHeight div aDstHeight;
+    Y1 := Max(Y0 + 1, Int64(DY + 1) * aSrcHeight div aDstHeight);
+    for DX := 0 to aDstWidth - 1 do
+    begin
+      X0 := Int64(DX) * aSrcWidth div aDstWidth;
+      X1 := Max(X0 + 1, Int64(DX + 1) * aSrcWidth div aDstWidth);
+      for C := 0 to 3 do Sum[C] := 0;
+      for SY := Y0 to Y1 - 1 do
+      begin
+        Row := aSrc + (NativeInt(SY) * aSrcWidth + X0) * 4;
+        Px  := Row;
+        for SX := X0 to X1 - 1 do
+        begin
+          for C := 0 to 3 do Inc(Sum[C], Px[C]);
+          Inc(Px, 4);
+        end;
+      end;
+      N := (X1 - X0) * (Y1 - Y0);
+      for C := 0 to 3 do Dst[C] := Byte((Sum[C] + N div 2) div N);
+      Inc(Dst, 4);
+    end;
+  end;
+end;
+
+function vgDecodeTexturePascal(aStream: TStream; aMaxSize: Integer;
+  out aWidth, aHeight: Integer; out aPixels: TBytes;
+  aEvenIfFits: Boolean): Boolean;
+type
+  TKind = (kNone, kBMP, kPNG, kJPEG);
+var
+  Buf: TBytes;
+  Data, Image: TpvPointer;
+  Size: TpvUInt32;
+  Kind: TKind;
+  W, H: TpvInt32;
+  PNGFormat: TpvPNGPixelFormat;
+  I, Count: NativeInt;
+  Src16: PWord;
+  Dst: PByte;
+
+  function Load(aHeaderOnly: Boolean): Boolean;
+  begin
+    Result := False;
+    W := 0;
+    H := 0;
+    case Kind of
+      kBMP:  Result := LoadBMPImage(Data, Size, Image, W, H, aHeaderOnly);
+      kJPEG: Result := LoadJPEGImage(Data, Size, Image, W, H, aHeaderOnly);
+      kPNG:
+        begin
+          PNGFormat := TpvPNGPixelFormat.Unknown;
+          Result := LoadPNGImage(Data, Size, Image, W, H, aHeaderOnly, PNGFormat);
+        end;
+    end;
+    Result := Result and (W > 0) and (H > 0);
+  end;
+
+begin
+  Result  := False;
+  aWidth  := 0;
+  aHeight := 0;
+  aPixels := nil;
+  if (aMaxSize <= 0) or not Assigned(aStream) or (aStream.Size < 4) or
+     (aStream.Size > High(TpvUInt32)) then Exit;
+
+  if aStream is TCustomMemoryStream then
+    Data := TCustomMemoryStream(aStream).Memory
+  else
+  begin
+    SetLength(Buf, aStream.Size);
+    aStream.Position := 0;
+    aStream.ReadBuffer(Buf[0], Length(Buf));
+    Data := @Buf[0];
+  end;
+  Size := TpvUInt32(aStream.Size);
+
+  Kind := kNone;
+  if (PByte(Data)[0] = $42) and (PByte(Data)[1] = $4D) then Kind := kBMP
+  else if (PByte(Data)[0] = $FF) and (PByte(Data)[1] = $D8) then Kind := kJPEG
+  else if (Size >= 8) and IsPNG(PByte(Data), 8) then Kind := kPNG;
+  if Kind = kNone then Exit;
+
+  Image := nil;
+  try
+    try
+      // The header first: an image that already fits is left alone. (The
+      // BMP loader gives no size from its header alone: decode it whole.)
+      if Load(True) then
+      begin
+        aWidth  := W;
+        aHeight := H;
+        if not vgFitTextureSize(aWidth, aHeight, aMaxSize) and not aEvenIfFits then Exit;
+      end;
+      if Image <> nil then begin FreeMem(Image); Image := nil; end;
+
+      if not Load(False) or (Image = nil) then Exit;
+      if (Kind = kPNG) and (PNGFormat = TpvPNGPixelFormat.R16G16B16A16) then
+      begin
+        // 16 bits a channel: keep the top 8, in place.
+        Count := NativeInt(W) * H * 4;
+        Src16 := Image;
+        Dst   := Image;
+        for I := 0 to Count - 1 do
+        begin
+          Dst^ := Byte(Src16^ shr 8);
+          Inc(Src16);
+          Inc(Dst);
+        end;
+      end
+      else if (Kind = kPNG) and (PNGFormat <> TpvPNGPixelFormat.R8G8B8A8) then
+        Exit;
+
+      aWidth  := W;
+      aHeight := H;
+      if vgFitTextureSize(aWidth, aHeight, aMaxSize) then
+        aPixels := vgShrinkTextureRGBA(Image, W, H, aWidth, aHeight)
+      else if not aEvenIfFits then
+        Exit
+      else
+      begin
+        SetLength(aPixels, NativeInt(W) * H * 4);
+        Move(Image^, aPixels[0], Length(aPixels));
+      end;
+      Result := Length(aPixels) > 0;
+    except
+      // A JPEG PasVulkan cannot read (progressive) raises: not ours.
+      Result := False;
+    end;
+  finally
+    if Image <> nil then FreeMem(Image);
+    if not Result then
+    begin
+      aWidth  := 0;
+      aHeight := 0;
+      aPixels := nil;
+    end;
+    aStream.Position := 0;
+  end;
+end;
+
 function vgDecodeTextureScaled(aStream: TStream; aMaxSize: Integer;
+  out aWidth, aHeight: Integer; out aPixels: TBytes;
+  aEvenIfFits: Boolean): Boolean;
+begin
+  Result := False;
+  if Assigned(vgSystemTextureDecoder) then
+  begin
+    try
+      Result := vgSystemTextureDecoder(aStream, aMaxSize, aWidth, aHeight,
+                                       aPixels, aEvenIfFits);
+    except
+      Result := False;
+    end;
+    if Result then Exit;
+  end;
+  Result := vgDecodeTexturePascal(aStream, aMaxSize, aWidth, aHeight,
+                                  aPixels, aEvenIfFits);
+end;
+
+{$IFDEF MSWINDOWS}
+function vgDecodeTextureWIC(aStream: TStream; aMaxSize: Integer;
   out aWidth, aHeight: Integer; out aPixels: TBytes;
   aEvenIfFits: Boolean): Boolean;
 const
@@ -792,6 +1007,11 @@ begin
     if Succeeded(InitResult) then CoUninitialize;
   end;
 end;
+{$ENDIF}
+
+{$IFDEF MSWINDOWS}
+initialization
+  vgSystemTextureDecoder := vgDecodeTextureWIC;
 {$ENDIF}
 
 end.

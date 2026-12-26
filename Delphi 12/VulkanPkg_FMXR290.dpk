@@ -34,6 +34,7 @@ requires
   VulkanPkgR290;
 
 contains
+  Vulkan_TextureDecoderFMX in '..\RunTime_Src\Vulkan_TextureDecoderFMX.pas',
   Vulkan_WindowFMX in '..\RunTime_Src\Vulkan_WindowFMX.pas';
 
 end.

@@ -305,7 +305,19 @@ an image. A progressive JPEG (which PasVulkan's decoder cannot read) is
 flagged `NeedsSystemDecoder` by `InspectTexture`, with its size from the
 frame header, and `aEvenIfFits` decodes it at its own size with WIC; a
 baseline JPEG is not flagged. 32-bit builds check that `vgMaxTextureSize`
-defaults to 4096.
+defaults to 4096. `vgShrinkTextureRGBA` averages each block of pixels. With
+`vgSystemTextureDecoder` set to nil (as outside Windows with no FireMonkey)
+the BMP still shrinks to 1000 x 333 and a baseline JPEG decodes and shrinks
+with PasVulkan's decoders, while a progressive JPEG returns False rather
+than raising. On Windows the system decoder is WIC.
+Included in RunTests.bat.
+
+## TextureDecoderFMXTest
+
+`Vulkan_TextureDecoderFMX` compiled and wired: on Windows WIC stays the
+system texture decoder, elsewhere FireMonkey's codecs take over. No stream
+gives False. Decoding through `TBitmapCodecManager` needs FireMonkey's
+platform services, so it is tried on a device.
 Included in RunTests.bat.
 
 ## InstancingTest
