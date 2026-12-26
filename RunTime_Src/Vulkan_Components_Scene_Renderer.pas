@@ -1268,9 +1268,11 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
 
      // aImageStream is read (not owned/freed) - the caller frees it once this
      // returns.  For images embedded in a scene file rather than stored
-     // as a file on disk.
+     // as a file on disk.  aColorSpace: sRGB for colour whatever the file
+     // marks (glTF base colour), linear for data (occlusion maps).
      Procedure AddDescriptor_Texture( aDescriptorName : String;
-                                     aImageStream    : TStream); Overload;
+                                     aImageStream    : TStream;
+                                     aColorSpace     : TvgTextureColorSpace = tcsFile); Overload;
 
      Property CurrentObjectStore : TvgObjectStore Read fCurrentObjectStore;
 
@@ -6031,14 +6033,15 @@ begin
 end;
 
 Procedure TvgSceneLoaderStorer.AddDescriptor_Texture(aDescriptorName : String;
-                                                     aImageStream    : TStream);
+                                                     aImageStream    : TStream;
+                                                     aColorSpace     : TvgTextureColorSpace);
    Var Tex:TvgDescriptorArray_Texture;
 begin
   If not assigned(aImageStream) then exit;
 
   Tex := PrepareTextureDescriptor(aDescriptorName);
   If assigned(Tex) then
-    Tex.AddSharedTexture(aDescriptorName, aImageStream);
+    Tex.AddSharedTexture(aDescriptorName, aImageStream, aColorSpace);
 end;
 
 function TvgSceneLoaderStorer.AddObjectStore: TvgObjectStore;

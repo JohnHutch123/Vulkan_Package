@@ -305,6 +305,12 @@ Type
 
 {Texture Stuff}
 
+  { How a texture's texels are read: as its file marks them (only KTX and
+    DDS can: a PNG or JPEG is then linear), or as sRGB colour (the base
+    colour of a glTF material, whatever its file says), or as linear data
+    (an occlusion, roughness or normal map). }
+  TvgTextureColorSpace = (tcsFile, tcsSRGB, tcsLinear);
+
   TvgTextureSource = record
       FileName : string;
       Stream   : TMemoryStream;
@@ -348,7 +354,8 @@ Type
 
 
     Function LoadTexture(aFileName:String;    Var aGLSLIndex:TvkUint32):Boolean;   Overload;
-    Function LoadTexture(aFileStream:TStream; Var aGLSLIndex:TvkUint32):Boolean;   Overload; //owns the FileStream
+    Function LoadTexture(aFileStream:TStream; Var aGLSLIndex:TvkUint32;
+                         aColorSpace: TvgTextureColorSpace = tcsFile):Boolean;   Overload; //owns the FileStream
 
     Function HasTextureSource : Boolean;   //texture data has been loaded into this frame object
 
@@ -400,7 +407,7 @@ Type
     Destructor Destroy; Override;
 
     Function LoadSharedTexture(aFileName:String):Boolean;  Overload;  //ONE texture used by every frame
-    Function LoadSharedTexture(aStream:TStream):Boolean;   Overload;  //ONE texture used by every frame; aStream is read, not owned
+    Function LoadSharedTexture(aStream:TStream; aColorSpace: TvgTextureColorSpace = tcsFile):Boolean;   Overload;  //ONE texture used by every frame; aStream is read, not owned
 
     Property Sampler     : TvgSampler Read fSampler;
 
@@ -428,7 +435,8 @@ Type
 
     Function AddTexture(aTextureName, aFileName:String ) : Integer;
     Function AddSharedTexture(aTextureName, aFileName: String): Integer; Overload;
-    Function AddSharedTexture(aTextureName: String; aStream: TStream): Integer; Overload;
+    Function AddSharedTexture(aTextureName: String; aStream: TStream;
+                              aColorSpace: TvgTextureColorSpace = tcsFile): Integer; Overload;
     Function RemoveTexture(aDataTexture : TvgDescriptor_Data_Texture):Boolean;
 
 
@@ -1393,7 +1401,8 @@ begin
     TD.Free;
 end;
 
-function TvgDescriptorArray_Texture.AddSharedTexture(aTextureName: String; aStream: TStream): Integer;
+function TvgDescriptorArray_Texture.AddSharedTexture(aTextureName: String; aStream: TStream;
+  aColorSpace: TvgTextureColorSpace): Integer;
 var
   TD: TvgDescriptor_Data_Texture;
 begin
@@ -1403,7 +1412,7 @@ begin
   if AddDescriptorDataToArray(TD) then
   begin
     Result := IndexOfDescriptorData(TD);
-    TD.LoadSharedTexture(aStream);
+    TD.LoadSharedTexture(aStream, aColorSpace);
   end else
     TD.Free;
 end;
@@ -1665,7 +1674,7 @@ begin
   Result    := TvgDescriptor_PerFrame_Texture(TF).LoadTexture(aFileName, GLSLIndex);
 end;
 
-function TvgDescriptor_Data_Texture.LoadSharedTexture(aStream: TStream): Boolean;
+function TvgDescriptor_Data_Texture.LoadSharedTexture(aStream: TStream; aColorSpace: TvgTextureColorSpace): Boolean;
   Var TF:TvgDescriptorPerFrameData;
       GLSLIndex:TvkUint32;
 begin
@@ -1680,7 +1689,7 @@ begin
   If not (TF is TvgDescriptor_PerFrame_Texture) then exit;
 
   GLSLIndex := fGLSLIndex;
-  Result    := TvgDescriptor_PerFrame_Texture(TF).LoadTexture(aStream, GLSLIndex);
+  Result    := TvgDescriptor_PerFrame_Texture(TF).LoadTexture(aStream, GLSLIndex, aColorSpace);
 end;
 
 procedure TvgDescriptor_Data_Texture.SetFrameCount(aCount: Integer);
@@ -3411,7 +3420,8 @@ end;
 
 { TvgDescriptor_PerFrame_Texture }
 
-function TvgDescriptor_PerFrame_Texture.LoadTexture(aFileStream: TStream;  var aGLSLIndex: TvkUint32): Boolean;
+function TvgDescriptor_PerFrame_Texture.LoadTexture(aFileStream: TStream;  var aGLSLIndex: TvkUint32;
+  aColorSpace: TvgTextureColorSpace): Boolean;
 begin
 
   Result := False;
@@ -3432,6 +3442,11 @@ begin
   fTextureSource.Stream.LoadFromStream(aFileStream);
 
   fTextureSource.DataOK  := InspectTexture(fTextureSource.Stream,fTextureSource.Info);
+  // The caller knows better than the file what the texels are.
+  case aColorSpace of
+    tcsSRGB   : fTextureSource.Info.IsSRGB := True;
+    tcsLinear : fTextureSource.Info.IsSRGB := False;
+  end;
 
   If not fTextureSource.DataOK then
   Begin
