@@ -38,6 +38,7 @@ uses
   Vulkan_Assert,
   Vulkan_Components_Lookups,
   Vulkan_Components,
+  Vulkan_ScenePlayer,
   Vulkan_Components_Descriptors,
   Vulkan_Components_DataStore,
   Vulkan_FramePasses,
@@ -827,6 +828,7 @@ type
     fDeferLiveActivation : Boolean;
     fLoadBeginning       : Boolean;   // inside Load_Begin
     fZoomAllOnLoad       : Boolean;
+    fPlayer              : TvgScenePlayer;
     fZoomPending         : Boolean;   // a load ended; frame it once a window is up
 
     fPreviewStore     : TvgObjectStore;
@@ -1154,6 +1156,12 @@ type
      no window is up, the framing waits until the scene is enabled, so the
      window's real aspect ratio is used.  Default True. }
    Property ZoomAllOnLoad : Boolean read fZoomAllOnLoad write fZoomAllOnLoad default True;
+
+   { The scene's animations (Vulkan_ScenePlayer): every load of a file with
+     animations - a glTF file's clips, say - adds them here, and each is
+     switched on and off by its own Playing.  A loader's animations go when
+     it loads again, and all of them when the scene is cleared. }
+   Property Player : TvgScenePlayer read fPlayer;
 
    { The scene's cameras (TvgCameraItem): add, remove and edit them in the
      Object Inspector's collection editor, and pick the one the scene draws
@@ -4744,6 +4752,8 @@ begin
   If not assigned(fExtensions) or not assigned(aTarget) or (aTarget = Self) then exit;
   For I := 0 to fExtensions.Count - 1 do
     fExtensions[I].MoveTo(aTarget);
+  If assigned(fPlayer) then
+     fPlayer.MoveTo(aTarget.Player);
 end;
 
 Procedure TvgScene.RegisterStoreObjects(aDataStore: TvgObjectStore);
@@ -5217,6 +5227,8 @@ begin
     ClearObjectSetData(aSet)
   else
     aSet.DataCleared;
+  If assigned(fPlayer) and assigned(aSet.fLoader) then
+     fPlayer.RemoveFor(aSet.fLoader);
   NotifyObjectSetChanged(aSet);
   For TM in GetToolManagers do
     TM.ObjectSetGone(aSet);
@@ -5281,6 +5293,10 @@ begin
   If assigned(fExtensions) then
     For I := 0 to fExtensions.Count - 1 do
       fExtensions[I].SceneCleared;
+
+  // And the animations that moved them.
+  If assigned(fPlayer) then
+     fPlayer.Clear;
 
   CustomAssert(Assigned(fSceneData), 'Scene Data List NOT assigned',self);
   if fSceneData.Count = 0 then Exit;
@@ -5402,12 +5418,21 @@ begin
 
   fZoomAllOnLoad    := True;
 
+  fPlayer := TvgScenePlayer.Create(Self);
+  fPlayer.SetSubComponent(True);
+  fPlayer.Name := 'Player';
+  fPlayer.SetUpdateHooks(BeginUpdate, EndUpdate);
+
 end;
 
 destructor TvgScene.Destroy;
   Var TM : TvgToolManager;
       I  : Integer;
 begin
+  // The animations stop before anything they move goes.
+  If assigned(fPlayer) then
+     fPlayer.Clear;
+
   SetActiveState(False);   //disables the nodes
 
   // Whatever the tool managers hold of this scene goes with it, loaded or
@@ -6110,6 +6135,12 @@ Procedure TvgSceneLoaderStorer.BeginLoadIntoSet;
 begin
   Try
     LoadStarting;
+    // What this loader loaded before, its animations included, is replaced.
+    If assigned(fScene) and (fLoadDepth = 1) then
+      If fReplacesScene then
+        fScene.Player.Clear
+      else
+        fScene.Player.RemoveFor(Self);
     If assigned(fScene) and not fReplacesScene then
       fScene.BeginObjectSetLoad(fScene.ObjectSetFor(Self));
   Except
