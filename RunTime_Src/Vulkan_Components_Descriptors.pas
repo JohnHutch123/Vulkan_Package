@@ -3600,7 +3600,6 @@ function TvgDescriptor_PerFrame_Texture.LoadScaledTexture(aDevice: TvgLogicalDev
       MipMaps     : TpvInt32;
 begin
   Result := False;
-{$IFDEF MSWINDOWS}
   If not (fTextureSource.Info.FormatKind in [tfBMP, tfPNG, tfJPEG, tfGIF, tfICO, tfWebP]) then exit;
 
   Limit := Integer(aDevice.VulkanDevice.PhysicalDevice.Properties.limits.maxImageDimension2D);
@@ -3608,15 +3607,26 @@ begin
     Limit := vgMaxTextureSize;
   If Limit <= 0 then exit;
 
-  // Size known from the header and already small enough: skip WIC - unless
-  // PasVulkan cannot decode it at all (a progressive JPEG).
+  // Size known from the header and already small enough: skip the decoder -
+  // unless PasVulkan cannot decode it at all (a progressive JPEG).
   W := fTextureSource.Info.Width;
   H := fTextureSource.Info.Height;
   If (W > 0) and (H > 0) and not vgFitTextureSize(W, H, Limit) and
      not fTextureSource.Info.NeedsSystemDecoder then exit;
 
+  // vgSystemTextureDecoder (WIC on Windows, FireMonkey's codecs with
+  // Vulkan_TextureDecoderFMX), else PasVulkan's decoders averaged down.
   If not vgDecodeTextureScaled(fTextureSource.Stream, Limit, W, H, Pixels,
-                               fTextureSource.Info.NeedsSystemDecoder) then exit;
+                               fTextureSource.Info.NeedsSystemDecoder) then
+  Begin
+    If fTextureSource.Info.NeedsSystemDecoder then
+      raise EArgumentException.Create(
+        'PasVulkan cannot decode this JPEG texture (progressive, or not ' +
+        'square while PasVulkan lacks Patches\0009), and no system image ' +
+        'decoder could. Outside Windows use Vulkan_TextureDecoderFMX or set ' +
+        'vgSystemTextureDecoder, or save the image as a PNG.');
+    exit;
+  End;
 
   If fTextureSource.Info.IsSRGB then
     Fmt := VK_FORMAT_R8G8B8A8_SRGB
@@ -3636,7 +3646,6 @@ begin
                                 Length(Pixels),
                                 False, False, 1, True);
   Result := True;
-{$ENDIF}
 end;
 
 procedure TvgDescriptor_PerFrame_Texture.SetEnabled;

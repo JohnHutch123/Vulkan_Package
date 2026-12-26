@@ -45,7 +45,8 @@
           "0005-pasvulkan-crashreport-delphi-libdl.patch",
           "0006-pasmp-delphi-arm64.patch",
           "0007-pasdblstrutils-delphi-llvm-fpu.patch",
-          "0008-pasvulkan-load-vulkan-library-once.patch"
+          "0008-pasvulkan-load-vulkan-library-once.patch",
+          "0009-pasvulkan-jpeg-width-height.patch"
         ]
       },
       "exports": { "PASVULKAN_DIR": "{path}" }

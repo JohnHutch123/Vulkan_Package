@@ -129,8 +129,9 @@ A handler is a file `Handlers\<type>.ps1` that returns a hashtable:
 ## PasVulkan pin
 
 `pasvulkan` is pinned to upstream `5686db2d9`, the commit the packages were last built and
-tested against. Patches 0004–0008 from [`Patches`](../../Patches/README.md) go on top. 0008 is
-upstream PR #62, which isn't merged yet: it loads the Vulkan library only once.
+tested against. Patches 0004–0009 from [`Patches`](../../Patches/README.md) go on top. 0008 is
+upstream PR #62, which isn't merged yet: it loads the Vulkan library only once. 0009 fixes
+the Delphi JPEG decoder swapping a non-square image's width and height.
 
 0002 and 0003 aren't listed. Upstream fixed 0002's `_LzmaDecode` name in its own way, so the
 patch no longer applies. 0003 is a Delphi 11 fix for `PasVulkan.Application`, which the packages

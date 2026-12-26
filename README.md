@@ -199,6 +199,29 @@ A loader's animations go when it loads again or its object set is removed, and e
 is cleared or replaced; they stay when only the loader is freed. The player knows nothing about file
 formats: a loader gives each animation a `TvgAnimationSource` that shows the clip at a time.
 
+### Texture decoding (`vgSystemTextureDecoder`)
+
+PasVulkan decodes BMP, PNG, baseline JPEG, TGA, QOI, DDS, KTX and HDR
+itself. Two cases need more: a texture bigger than `vgMaxTextureSize` or the
+device limit, which is shrunk before upload, and a JPEG that is not baseline
+(progressive, common in .glb files), which PasVulkan cannot read. Both go to
+`vgSystemTextureDecoder` (`Vulkan_Components_TextureInspector`):
+
+- Windows: WIC, which reads every JPEG and scales while it decodes.
+- Android, macOS, iOS, Linux with FireMonkey: `Vulkan_TextureDecoderFMX`
+  (FMX package) sets FireMonkey's codecs. `Vulkan_WindowFMX` uses it, so an
+  app with a `TvgWindowFMX` has it already.
+- Anything else: set `vgSystemTextureDecoder` to your own `TvgTextureDecoder`.
+
+PasVulkan's Delphi JPEG decoder swaps the width and height of a JPEG that
+is not square; `Patches\0009` fixes it (run SetupDependencies again).
+Until then such JPEGs are sent to the system decoder too
+(`vgPasVulkanJPEGSizeOK`).
+
+With no system decoder, oversized BMP, PNG and baseline JPEG textures are
+still decoded by PasVulkan and averaged down (`vgDecodeTexturePascal`); a
+progressive JPEG then raises an error saying which decoder it needs.
+
 ### Sky (`vgSkyBox`)
 
 `vgSkyBox(Scene).Visible := True` (`Vulkan_SkyBox`) draws a sky behind the scene: a day panorama with

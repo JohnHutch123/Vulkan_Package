@@ -68,6 +68,7 @@ uses
   Vulkan,
   PasVulkan.Types,
   Vulkan_Components,
+  Vulkan_TextureDecoderFMX,   //big and progressive JPEG textures off Windows
   Vulkan_Assert,
   Vulkan_Components_Lookups
 {$IFDEF MSWINDOWS}

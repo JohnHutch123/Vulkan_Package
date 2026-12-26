@@ -4,7 +4,9 @@ program TextureScaleTest;
   textures larger than the size limit are decoded straight to a smaller
   RGBA image with WIC. No device needed.  A progressive JPEG, which
   PasVulkan's decoder cannot read, is recognised by InspectTexture and
-  decoded by WIC at its own size. }
+  decoded by WIC at its own size.  With no system decoder (as outside
+  Windows without FireMonkey) PasVulkan's decoders and vgShrinkTextureRGBA
+  do the same for BMP, PNG and baseline JPEG. }
 
 {$APPTYPE CONSOLE}
 
@@ -101,8 +103,9 @@ begin
   end;
 end;
 
-{ A 64 x 32 JPEG, left half red, right half blue. }
-function MakeJPEG(aProgressive: Boolean): TMemoryStream;
+{ A JPEG, 64 x 32 unless given, left half red, right half blue. }
+function MakeJPEG(aProgressive: Boolean; aWidth: Integer = 64;
+  aHeight: Integer = 32): TMemoryStream;
 var
   Bmp: TBitmap;
   Jpg: TJPEGImage;
@@ -112,11 +115,11 @@ begin
   Jpg := TJPEGImage.Create;
   try
     Bmp.PixelFormat := pf24bit;
-    Bmp.SetSize(64, 32);
+    Bmp.SetSize(aWidth, aHeight);
     Bmp.Canvas.Brush.Color := clRed;
-    Bmp.Canvas.FillRect(Rect(0, 0, 32, 32));
+    Bmp.Canvas.FillRect(Rect(0, 0, aWidth div 2, aHeight));
     Bmp.Canvas.Brush.Color := clBlue;
-    Bmp.Canvas.FillRect(Rect(32, 0, 64, 32));
+    Bmp.Canvas.FillRect(Rect(aWidth div 2, 0, aWidth, aHeight));
     Jpg.Assign(Bmp);
     Jpg.CompressionQuality := 95;
     Jpg.ProgressiveEncoding := aProgressive;
@@ -142,11 +145,21 @@ var
   P: TBytes;
 begin
   Writeln('progressive JPEG');
+  Writeln('  PasVulkan JPEG sizes right (Patches\0009 applied): ', vgPasVulkanJPEGSizeOK);
+  S := MakeJPEG(False, 32, 32);
+  try
+    Check('baseline square: PasVulkan reads it',
+          InspectTexture(S, Info) and not Info.NeedsSystemDecoder);
+  finally
+    S.Free;
+  end;
   S := MakeJPEG(False);
   try
     Check('baseline: inspected', InspectTexture(S, Info) and (Info.FormatKind = tfJPEG));
     Check('baseline: size from its header', (Info.Width = 64) and (Info.Height = 32));
-    Check('baseline: PasVulkan reads it', not Info.NeedsSystemDecoder);
+    // Not square: PasVulkan reads it only with its width/height fix.
+    Check('baseline 64 x 32: system decoder only while PasVulkan swaps the sides',
+          Info.NeedsSystemDecoder = not vgPasVulkanJPEGSizeOK);
     Check('baseline: stream left at the start', S.Position = 0);
   finally
     S.Free;
@@ -175,6 +188,104 @@ begin
   end;
 end;
 
+procedure TestShrink;
+var
+  Src, P: TBytes;
+  I: Integer;
+begin
+  Writeln('vgShrinkTextureRGBA');
+  // 4 x 2: left 2 x 2 black and white checks, right 2 x 2 all (100,50,0,200).
+  SetLength(Src, 4 * 2 * 4);
+  for I := 0 to 7 do
+  begin
+    Src[I*4] := 100; Src[I*4+1] := 50; Src[I*4+2] := 0; Src[I*4+3] := 200;
+  end;
+  FillChar(Src[0], 8, 0);           // (0,0) (1,0) black, alpha 0
+  FillChar(Src[16], 8, 255);        // (0,1) (1,1) white
+  Src[4] := 255; Src[5] := 255; Src[6] := 255; Src[7] := 255;   // (1,0) white
+  Src[16] := 0; Src[17] := 0; Src[18] := 0; Src[19] := 0;       // (0,1) black
+  P := vgShrinkTextureRGBA(@Src[0], 4, 2, 2, 1);
+  Check('2 x 1 RGBA', Length(P) = 2 * 1 * 4);
+  if Length(P) = 8 then
+  begin
+    Check('left is the average of the checks', (P[0] = 128) and (P[1] = 128) and (P[2] = 128) and (P[3] = 128));
+    Check('right keeps its colour', (P[4] = 100) and (P[5] = 50) and (P[6] = 0) and (P[7] = 200));
+  end;
+  Check('bigger than the source: nil', vgShrinkTextureRGBA(@Src[0], 4, 2, 8, 1) = nil);
+end;
+
+procedure TestPascalDecoder;
+var
+  Saved: TvgTextureDecoder;
+  S: TMemoryStream;
+  W, H, I: Integer;
+  P: TBytes;
+begin
+  Writeln('no system decoder: PasVulkan''s decoders');
+  {$IFDEF MSWINDOWS}
+  Check('Windows: WIC is the system decoder',
+        @vgSystemTextureDecoder = @vgDecodeTextureWIC);
+  {$ENDIF}
+  Saved := vgSystemTextureDecoder;
+  vgSystemTextureDecoder := nil;
+  try
+    S := MakeBMP(3000, 1000);
+    try
+      Check('3000x1000 BMP shrinks to fit 1000',
+            vgDecodeTextureScaled(S, 1000, W, H, P) and (W = 1000) and (H = 333));
+      Check('buffer is RGBA', Length(P) = W * H * 4);
+      Check('left is red',  (Length(P) > 0) and PixelIs(P, W, 100, H div 2, 255, 0, 0));
+      Check('right is blue', (Length(P) > 0) and PixelIs(P, W, 900, H div 2, 0, 0, 255));
+      Check('fits already: not decoded',
+            not vgDecodeTextureScaled(S, 4096, W, H, P) and (P = nil));
+      Check('stream left at the start', S.Position = 0);
+    finally
+      S.Free;
+    end;
+
+    S := MakeJPEG(False, 32, 32);
+    try
+      Check('baseline JPEG: aEvenIfFits decodes it at its own size',
+            vgDecodeTextureScaled(S, 4096, W, H, P, True) and (W = 32) and (H = 32));
+      Check('baseline JPEG: shrinks to 16 x 16',
+            vgDecodeTextureScaled(S, 16, W, H, P) and (W = 16) and (H = 16) and
+            (Length(P) = 16 * 16 * 4));
+      if Length(P) = 16 * 16 * 4 then
+      begin
+        I := (8 * 16 + 2) * 4;
+        Check('left is red', Near(P[I], 255) and Near(P[I+1], 0) and Near(P[I+2], 0));
+        I := (8 * 16 + 13) * 4;
+        Check('right is blue', Near(P[I], 0) and Near(P[I+1], 0) and Near(P[I+2], 255));
+      end;
+    finally
+      S.Free;
+    end;
+
+    S := MakeJPEG(False);
+    try
+      if vgPasVulkanJPEGSizeOK then
+        Check('not square, PasVulkan fixed: 64 x 32 shrinks to 16 x 8',
+              vgDecodeTextureScaled(S, 16, W, H, P) and (W = 16) and (H = 8) and
+              Near(P[(4 * 16 + 2) * 4], 255) and Near(P[(4 * 16 + 13) * 4 + 2], 255))
+      else
+        Check('not square, PasVulkan unfixed: refused, not scrambled',
+              not vgDecodeTextureScaled(S, 16, W, H, P) and (P = nil));
+    finally
+      S.Free;
+    end;
+
+    S := MakeJPEG(True);
+    try
+      Check('progressive JPEG: PasVulkan cannot, so False (no exception)',
+            not vgDecodeTextureScaled(S, 16, W, H, P, True) and (P = nil));
+    finally
+      S.Free;
+    end;
+  finally
+    vgSystemTextureDecoder := Saved;
+  end;
+end;
+
 begin
   Writeln('vgMaxTextureSize default: ', vgMaxTextureSize);
   {$IF SizeOf(Pointer) = 4}
@@ -183,6 +294,8 @@ begin
   TestFit;
   TestDecode;
   TestProgressiveJPEG;
+  TestShrink;
+  TestPascalDecoder;
   if Failures > 0 then
   begin
     Writeln(Failures, ' FAILED');
