@@ -44,8 +44,8 @@ type
     fHistoryIndex   : Integer;
     procedure SetMessageCenter(const Value: TvgMessageCenter);
     procedure SetShowKinds(const Value: TvgMessageKinds);
-    function  GetColor(const Index: Integer): TColor;
-    procedure SetColor(const Index: Integer; const Value: TColor);
+    function  GetColor(Index: Integer): TColor;
+    procedure SetColor(Index: Integer; Value: TColor);
     procedure SetShowTime(const Value: Boolean);
     function  Center: TvgMessageCenter;
     procedure Listen;
@@ -366,12 +366,12 @@ begin
     Reload;
 end;
 
-function TvgCommandLineVCL.GetColor(const Index: Integer): TColor;
+function TvgCommandLineVCL.GetColor(Index: Integer): TColor;
 begin
   Result := fColors[TvgMessageKind(Index)];
 end;
 
-procedure TvgCommandLineVCL.SetColor(const Index: Integer; const Value: TColor);
+procedure TvgCommandLineVCL.SetColor(Index: Integer; Value: TColor);
 begin
   fColors[TvgMessageKind(Index)] := Value;
   fLog.Invalidate;
