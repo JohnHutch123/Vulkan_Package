@@ -368,6 +368,18 @@ Type
 
   End;
 
+  { How a loader's texture is sampled: its wrap modes, filters and whether
+    the mip chain is used - what a glTF sampler or an OBJ -clamp says.
+    Default: repeat, linear, every mip level. }
+  TvgTextureSampling = record
+    WrapU, WrapV : TvgSamplerAddressMode;
+    MagFilter    : TvgFilter;
+    MinFilter    : TvgFilter;
+    MipmapMode   : TvgSamplerMipmapMode;
+    UseMipmaps   : Boolean;    // False: the full-size image only
+    class function Default: TvgTextureSampling; static;
+  end;
+
   TvgDescriptor_Data_Texture  = Class(TvgDescriptorData)
     private
       function GetBorderColor: TvgBorderColor;
@@ -410,6 +422,12 @@ Type
     Function LoadSharedTexture(aStream:TStream; aColorSpace: TvgTextureColorSpace = tcsFile):Boolean;   Overload;  //ONE texture used by every frame; aStream is read, not owned
 
     Property Sampler     : TvgSampler Read fSampler;
+
+    { Sets Sampler from aSampling (the wrap modes through WrapModeU/V too).
+      The loaders call it for every texture they add, so a texture's
+      smaller mip levels are used (TvgSampler's own MaxLod of 1 stops at
+      the second level, which shimmers on a fine texture seen from afar). }
+    Procedure ApplySampling(const aSampling: TvgTextureSampling);
 
     Property BorderColor : TvgBorderColor Read  GetBorderColor  Write SetBorderColor  ;
     Property WrapModeU   : TpvVulkanTextureWrapMode Read  GetWrapModeU  Write SetWrapModeU  ;
@@ -1576,6 +1594,29 @@ begin
   Result := fWrapModeW;
 end;
 
+class function TvgTextureSampling.Default: TvgTextureSampling;
+begin
+  Result.WrapU      := SA_REPEAT;
+  Result.WrapV      := SA_REPEAT;
+  Result.MagFilter  := FT_LINEAR;
+  Result.MinFilter  := FT_LINEAR;
+  Result.MipmapMode := MM_LINEAR;
+  Result.UseMipmaps := True;
+end;
+
+Procedure TvgDescriptor_Data_Texture.ApplySampling(const aSampling: TvgTextureSampling);
+begin
+  SetWrapModeU(TpvVulkanTextureWrapMode(Ord(aSampling.WrapU)));
+  SetWrapModeV(TpvVulkanTextureWrapMode(Ord(aSampling.WrapV)));
+  fSampler.MagFilter  := aSampling.MagFilter;
+  fSampler.MinFilter  := aSampling.MinFilter;
+  fSampler.MipmapMode := aSampling.MipmapMode;
+  If aSampling.UseMipmaps then
+    fSampler.MaxLod := 1000.0     // VK_LOD_CLAMP_NONE
+  else
+    fSampler.MaxLod := 0.0;
+end;
+
 procedure TvgDescriptor_Data_Texture.SetBorderColor(const Value: TvgBorderColor);
   Var V: TvkBorderColor ;
 begin
@@ -1728,6 +1769,9 @@ end;
 
 procedure TvgDescriptor_Data_Texture.SetWrapModeU( const Value: TpvVulkanTextureWrapMode);
 begin
+  // The sampler is what Vulkan uses: the two enumerations run alike.
+  If assigned(fSampler) then
+    fSampler.AddressModeU := TvgSamplerAddressMode(Ord(Value));
   If fWrapModeU = Value then exit;
   SetActiveState(False);
   fWrapModeU := Value;
@@ -1735,6 +1779,9 @@ end;
 
 procedure TvgDescriptor_Data_Texture.SetWrapModeV( const Value: TpvVulkanTextureWrapMode);
 begin
+  // The sampler is what Vulkan uses: the two enumerations run alike.
+  If assigned(fSampler) then
+    fSampler.AddressModeV := TvgSamplerAddressMode(Ord(Value));
   If fWrapModeV = Value then exit;
   SetActiveState(False);
   fWrapModeV := Value;
@@ -1742,6 +1789,9 @@ end;
 
 procedure TvgDescriptor_Data_Texture.SetWrapModeW( const Value: TpvVulkanTextureWrapMode);
 begin
+  // The sampler is what Vulkan uses: the two enumerations run alike.
+  If assigned(fSampler) then
+    fSampler.AddressModeW := TvgSamplerAddressMode(Ord(Value));
   If fWrapModeW = Value then exit;
   SetActiveState(False);
   fWrapModeW := Value;

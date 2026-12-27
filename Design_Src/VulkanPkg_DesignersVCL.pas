@@ -8,7 +8,8 @@ interface
   DesignIntf,
   DesignEditors,
   Vulkan_Components,
-  Vulkan_WindowVCL;
+  Vulkan_WindowVCL,
+  Vulkan_CommandLineVCL;
 
 Type
   { The window's right-click menu: the title line and About, as on the
@@ -56,7 +57,7 @@ end;
 procedure Register;
 begin
 
-   RegisterComponents('Vulkan Graphics', [TvgWindowVCL ]);
+   RegisterComponents('Vulkan Graphics', [TvgWindowVCL, TvgCommandLineVCL]);
    RegisterComponentEditor(TvgWindowVCL, TvgWindowVCLEditor);
 
  //  RegisterComponentEditor (TvcInstance, TvcInstanceEditor);

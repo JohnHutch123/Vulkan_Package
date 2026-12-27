@@ -36,6 +36,7 @@ uses
 //  PasVulkan.Collections,
   PasVulkan.Framework,
   Vulkan_Assert,
+  Vulkan_Messages,
   Vulkan_Components_Lookups,
   Vulkan_Components,
   Vulkan_ScenePlayer,
@@ -1193,6 +1194,7 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     procedure SetTransform(const Value: TvgSetTransform);
     procedure TransformChanged(Sender: TObject);
     function  GetObjectSet: TvgObjectSet;
+    procedure SetMessageCenter(const Value: TvgMessageCenter);
  //Descendant will load /Store data To/From the Scene using the local format
    protected
      fScene             : TvgScene;
@@ -1207,6 +1209,8 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
      fCursorShown       : Boolean;
      fOnLoadBegin       : TNotifyEvent;
      fOnLoadEnd         : TNotifyEvent;
+     fMessageCenter     : TvgMessageCenter;
+     fReported          : TArray<String>;    // ReportUnsupported's features this load
 
      { What LoadScene runs: reads the file into Scene between Scene.
        Load_Begin and Load_End.  Each format's loader overrides it. }
@@ -1229,8 +1233,23 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
 
      // For descendants: a problem the load got past (a missing material
      // library, say).  Clear them when a load starts.
+     // Each is posted to the message centre too (MessageCenter) as a
+     // warning from MessageSource.
      Procedure AddWarning(const aMessage: String);
      Procedure ClearWarnings;
+
+     { Something in the file this loader does not handle (skins, a
+       compression extension...): once per load for each aFeature, however
+       often it is met, as a warning 'Not supported: aFeature - aDetail' and
+       an mkUnsupported message.  aDetail says what happens instead ('drawn
+       in its rest pose'). }
+     Procedure ReportUnsupported(const aFeature: String; const aDetail: String = '');
+
+     { The source of this loader's messages: the format, from the class
+       name ('STL', 'OBJ', 'glTF'...).  A loader can add its file name. }
+     Function MessageSource: String; Virtual;
+     // MessageCenter, else the shared vgMessageCenter.
+     Function Messages: TvgMessageCenter;
 
      // Adds a new texture descriptor named aDescriptorName to
      // fCurrentObjectStore and returns it, ready for AddSharedTexture; nil if
@@ -1271,16 +1290,20 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
      Function AddObjectStore:TvgObjectStore;
 
 
-     Procedure AddDescriptor_Texture( aDescriptorName : String;
-                                     aImageFileName  : String); Overload;
+     { Both add the texture to CurrentObjectStore, sampled with
+       TvgTextureSampling.Default (repeat, every mip level), and return its
+       data for a loader to change that (ApplySampling); nil if it could not
+       be added. }
+     Function AddDescriptor_Texture( aDescriptorName : String;
+                                     aImageFileName  : String): TvgDescriptor_Data_Texture; Overload;
 
      // aImageStream is read (not owned/freed) - the caller frees it once this
      // returns.  For images embedded in a scene file rather than stored
      // as a file on disk.  aColorSpace: sRGB for colour whatever the file
      // marks (glTF base colour), linear for data (occlusion maps).
-     Procedure AddDescriptor_Texture( aDescriptorName : String;
+     Function AddDescriptor_Texture( aDescriptorName : String;
                                      aImageStream    : TStream;
-                                     aColorSpace     : TvgTextureColorSpace = tcsFile); Overload;
+                                     aColorSpace     : TvgTextureColorSpace = tcsFile): TvgDescriptor_Data_Texture; Overload;
 
      Property CurrentObjectStore : TvgObjectStore Read fCurrentObjectStore;
 
@@ -1315,6 +1338,10 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
        fire once. }
      Property OnLoadBegin : TNotifyEvent Read fOnLoadBegin write fOnLoadBegin;
      Property OnLoadEnd   : TNotifyEvent Read fOnLoadEnd   write fOnLoadEnd;
+
+     { Where the loader's warnings and what it does not support are posted
+       (see Vulkan_Messages); empty: the shared vgMessageCenter. }
+     Property MessageCenter : TvgMessageCenter Read fMessageCenter write SetMessageCenter;
 
  End;
 
@@ -6003,6 +6030,51 @@ end;
 Procedure TvgSceneLoaderStorer.AddWarning(const aMessage: String);
 begin
   fWarnings := fWarnings + [aMessage];
+  Messages.Warning(MessageSource, aMessage);
+end;
+
+Procedure TvgSceneLoaderStorer.ReportUnsupported(const aFeature: String; const aDetail: String);
+  Var F, Text : String;
+begin
+  For F in fReported do
+    If SameText(F, aFeature) then exit;
+  fReported := fReported + [aFeature];
+  Text := aFeature;
+  If aDetail <> '' then
+    Text := Text + ' - ' + aDetail;
+  fWarnings := fWarnings + ['Not supported: ' + Text];
+  Messages.Unsupported(MessageSource, Text);
+end;
+
+Function TvgSceneLoaderStorer.MessageSource: String;
+  Const Prefixes : array[0..3] of String = ('TvgSceneLoaderStorer_', 'TvgSceneLoader_', 'Tvg', 'T');
+  Var P : String;
+begin
+  Result := ClassName;
+  For P in Prefixes do
+    If Result.StartsWith(P, True) then
+    Begin
+      Result := Copy(Result, Length(P) + 1, MaxInt);
+      Break;
+    End;
+end;
+
+procedure TvgSceneLoaderStorer.SetMessageCenter(const Value: TvgMessageCenter);
+begin
+  If fMessageCenter = Value then exit;
+  If assigned(fMessageCenter) then
+    fMessageCenter.RemoveFreeNotification(Self);
+  fMessageCenter := Value;
+  If assigned(fMessageCenter) then
+    fMessageCenter.FreeNotification(Self);
+end;
+
+Function TvgSceneLoaderStorer.Messages: TvgMessageCenter;
+begin
+  If assigned(fMessageCenter) then
+    Result := fMessageCenter
+  else
+    Result := vgMessageCenter;
 end;
 
 Procedure TvgSceneLoaderStorer.ClearWarnings;
@@ -6046,27 +6118,39 @@ begin
   Result.BindingCount := 1;
 end;
 
-Procedure TvgSceneLoaderStorer.AddDescriptor_Texture(aDescriptorName : String;
-                                                     aImageFileName  : String);
+Function TvgSceneLoaderStorer.AddDescriptor_Texture(aDescriptorName : String;
+                                                     aImageFileName  : String): TvgDescriptor_Data_Texture;
    Var Tex:TvgDescriptorArray_Texture;
+       I  :Integer;
 begin
+  Result := nil;
   If (aImageFileName='') then exit;
 
   Tex := PrepareTextureDescriptor(aDescriptorName);
-  If assigned(Tex) then
-    Tex.AddSharedTexture(aDescriptorName, aImageFileName);
+  If not assigned(Tex) then exit;
+  I := Tex.AddSharedTexture(aDescriptorName, aImageFileName);
+  If I < 0 then exit;
+  Result := Tex.TextureData[I];
+  If assigned(Result) then
+    Result.ApplySampling(TvgTextureSampling.Default);
 end;
 
-Procedure TvgSceneLoaderStorer.AddDescriptor_Texture(aDescriptorName : String;
+Function TvgSceneLoaderStorer.AddDescriptor_Texture(aDescriptorName : String;
                                                      aImageStream    : TStream;
-                                                     aColorSpace     : TvgTextureColorSpace);
+                                                     aColorSpace     : TvgTextureColorSpace): TvgDescriptor_Data_Texture;
    Var Tex:TvgDescriptorArray_Texture;
+       I  :Integer;
 begin
+  Result := nil;
   If not assigned(aImageStream) then exit;
 
   Tex := PrepareTextureDescriptor(aDescriptorName);
-  If assigned(Tex) then
-    Tex.AddSharedTexture(aDescriptorName, aImageStream, aColorSpace);
+  If not assigned(Tex) then exit;
+  I := Tex.AddSharedTexture(aDescriptorName, aImageStream, aColorSpace);
+  If I < 0 then exit;
+  Result := Tex.TextureData[I];
+  If assigned(Result) then
+    Result.ApplySampling(TvgTextureSampling.Default);
 end;
 
 function TvgSceneLoaderStorer.AddObjectStore: TvgObjectStore;
@@ -6163,6 +6247,7 @@ Procedure TvgSceneLoaderStorer.LoadStarting;
 begin
   Inc(fLoadDepth);
   If fLoadDepth > 1 then exit;
+  fReported := nil;
   {$IFDEF MSWINDOWS}
   fCursorShown := fBusyCursor;
   If fCursorShown then
@@ -6273,6 +6358,8 @@ begin
                   //not SetScene: the scene is going, there is nothing to clear
                   If aComponent = fScene then
                     fScene := nil;
+                  If aComponent = fMessageCenter then
+                    fMessageCenter := nil;
                 End;
   End;
 end;

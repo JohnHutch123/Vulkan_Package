@@ -12,7 +12,8 @@ program TextureDecoderFMXTest;
 uses
   System.SysUtils, System.Classes,
   Vulkan_Components_TextureInspector,
-  Vulkan_TextureDecoderFMX;
+  Vulkan_TextureDecoderFMX,
+  Vulkan_CommandLineFMX;   // compiled here too: the FMX command line needs a form to run
 
 var
   Failures: Integer = 0;

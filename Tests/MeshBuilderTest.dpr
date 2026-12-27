@@ -9,7 +9,7 @@ uses
   System.SysUtils, System.Classes, System.Math,
   PasVulkan.Math, PasVulkan.Math.Double,
   Vulkan_Components, Vulkan_Components_Lookups, Vulkan_Components_DataStore,
-  Vulkan_Components_Scene_Renderer, Vulkan_MeshBuilder;
+  Vulkan_Components_Scene_Renderer, Vulkan_MeshBuilder, Vulkan_MeshUtils;
 
 var
   Failures: Integer = 0;
@@ -49,6 +49,85 @@ begin
   Result.Positions := [TpvVector3.Create(0, 0, 0), TpvVector3.Create(1, 0, 0),
                        TpvVector3.Create(1, 1, 0), TpvVector3.Create(0, 1, 0)];
   Result.Indices := Idx([0, 1, 2, 0, 2, 3]);
+end;
+
+// Two triangles folded 90 degrees along (0,0,0)-(1,0,0), sharing vertices 0
+// and 1: z=0 (face +z) and y=0 (face -y).
+function Fold: TvgMeshData;
+begin
+  Result.Clear;
+  Result.Topology := TRIANGLE_LIST;
+  Result.Positions := [TpvVector3.Create(0, 0, 0), TpvVector3.Create(1, 0, 0),
+                       TpvVector3.Create(0, 1, 0), TpvVector3.Create(0, 0, -1)];
+  Result.TexCoords := [TpvVector2.Create(0, 0), TpvVector2.Create(1, 0),
+                       TpvVector2.Create(0, 1), TpvVector2.Create(0, -1)];
+  Result.Indices := Idx([0, 1, 2, 1, 0, 3]);
+end;
+
+procedure TestCreaseNormals;
+var
+  M : TvgMeshData;
+  N : TArray<TpvVector3>;
+  I : Integer;
+  OK : Boolean;
+begin
+  Writeln('Crease normals');
+  M := Fold;
+  N := vgCreaseNormals(M.Positions, M.Indices, 40);
+  Check('a normal per corner', Length(N) = 6);
+  Check('40: triangle 0 faces +z', Near(N[0].z, 1) and Near(N[1].z, 1) and Near(N[2].z, 1));
+  Check('40: triangle 1 faces -y', Near(N[3].y, -1) and Near(N[4].y, -1) and Near(N[5].y, -1));
+  N := vgCreaseNormals(M.Positions, M.Indices, 100);
+  Check('100: the shared corner is smoothed', Near(N[0].y, -Sqrt(0.5)) and Near(N[0].z, Sqrt(0.5)));
+  Check('100: an unshared corner keeps its face', Near(N[2].z, 1));
+
+  // A copy of vertex 0 (a UV seam) is the same vertex.
+  M.Positions := M.Positions + [TpvVector3.Create(0, 0, 0)];
+  M.TexCoords := M.TexCoords + [TpvVector2.Create(5, 5)];
+  M.Indices := Idx([0, 1, 2, 1, 4, 3]);
+  N := vgCreaseNormals(M.Positions, M.Indices, 100);
+  Check('a UV seam does not crease', Near(N[4].y, -Sqrt(0.5)) and Near(N[4].z, Sqrt(0.5)));
+
+  M := Fold;
+  Check('vgCreaseMeshNormals on a triangle list', vgCreaseMeshNormals(M, 40));
+  Check('shared vertices split: six', M.VertexCount = 6);
+  Check('a normal each', Length(M.Normals) = 6);
+  Check('texture coordinates follow', Length(M.TexCoords) = 6);
+  OK := True;
+  for I := 0 to 5 do
+    if M.Indices[I] <> Cardinal(I) then OK := False;
+  Check('indices renumbered in order', OK);
+  Check('vertex 3 is old vertex 1 for triangle 1', Near(M.Positions[3].x, 1) and Near(M.TexCoords[3].x, 1));
+  Check('its normal faces -y', Near(M.Normals[3].y, -1));
+  M := Fold;
+  Check('a smooth enough fold keeps four vertices', vgCreaseMeshNormals(M, 100) and (M.VertexCount = 4));
+  M := Fold;
+  M.Topology := LINE_LIST;
+  Check('lines are left alone', not vgCreaseMeshNormals(M, 40) and (M.VertexCount = 4));
+end;
+
+procedure TestTextureTransform;
+var
+  T  : TvgTextureTransform;
+  UV : TpvVector2;
+  Mx : TpvMatrix3x3;
+begin
+  Writeln('Texture transform');
+  T := TvgTextureTransform.Identity;
+  Check('identity', T.IsIdentity and (T.TexCoord = -1));
+  UV := T.Apply(TpvVector2.Create(0.25, 0.75));
+  Check('identity leaves UVs', Near(UV.x, 0.25) and Near(UV.y, 0.75));
+  // KHR_texture_transform's sample: offset (0.5, 0), rotation 90 degrees, scale (2, 2).
+  T.Offset := TpvVector2.Create(0.5, 0);
+  T.Scale := TpvVector2.Create(2, 2);
+  T.Rotation := Pi / 2;
+  Check('not identity', not T.IsIdentity);
+  UV := T.Apply(TpvVector2.Create(1, 0));
+  // scale -> (2,0); rotate (c s; -s c) with s=1 -> (0,-2); + offset -> (0.5,-2)
+  Check('scale, rotate, offset', Near(UV.x, 0.5) and Near(UV.y, -2));
+  Mx := T.Matrix;
+  Check('matrix agrees (u)', Near(Mx.RawComponents[0][0] * 1 + Mx.RawComponents[1][0] * 0 + Mx.RawComponents[2][0], 0.5));
+  Check('matrix agrees (v)', Near(Mx.RawComponents[0][1] * 1 + Mx.RawComponents[1][1] * 0 + Mx.RawComponents[2][1], -2));
 end;
 
 procedure TestTopology;
@@ -184,6 +263,8 @@ end;
 begin
   try
     TestTopology;
+    TestCreaseNormals;
+    TestTextureTransform;
     TestWriteRead;
     TestSceneWalk;
     if Failures = 0 then

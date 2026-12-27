@@ -292,6 +292,12 @@ to segments; a mesh written into a shaded store and read back (positions,
 indices, made normals, default colour, zero UVs, given colours and UVs kept),
 bad indices and normal counts refused; a scene walk that skips hidden
 objects unless asked, filters by topology and gives world positions.
+Crease normals (`Vulkan_MeshUtils.vgCreaseNormals`, `vgCreaseMeshNormals`):
+a 90 degree fold keeps each face's own normal at a 40 degree crease and is
+smoothed at 100, a copy of a vertex at the same position (a UV seam) does
+not crease, shared vertices split with their UVs, and lines are left alone.
+`TvgTextureTransform`: identity, and KHR_texture_transform's offset,
+rotation and scale, by `Apply` and by its matrix.
 Included in RunTests.bat.
 
 ## TextureScaleTest
@@ -321,7 +327,25 @@ Included in RunTests.bat.
 `Vulkan_TextureDecoderFMX` compiled and wired: on Windows WIC stays the
 system texture decoder, elsewhere FireMonkey's codecs take over. No stream
 gives False. Decoding through `TBitmapCodecManager` needs FireMonkey's
-platform services, so it is tried on a device.
+platform services, so it is tried on a device. `Vulkan_CommandLineFMX` is
+compiled here too.
+Included in RunTests.bat.
+
+## MessageCenterTest
+
+`Vulkan_Messages` with no window. Messages are kept (the oldest dropped past
+`MaxMessages`), each listener is told, `ToString` gives
+`[glTF] Not supported: skins`, and a message posted from a thread arrives on
+the main thread (`CheckSynchronize`). Commands: names and aliases without
+regard to case, quoted words kept together, the line echoed after its prompt
+and kept in `History`, an empty line repeating the last command (unless
+`RepeatOnEmpty` is off), an unknown command, HELP, CLS, and a command that
+raises. Prompts: a CIRCLE command asks for a point, then a radius with a
+default; bad input is asked again, an empty line takes the default, Esc
+(`CancelPrompt`) runs the cancel handler. A loader's `AddWarning` and
+`ReportUnsupported` (each feature once a load) reach its `MessageCenter`,
+or the shared `vgMessageCenter`, and a freed centre is let go.
+`Vulkan_CommandLineVCL` is compiled here too.
 Included in RunTests.bat.
 
 ## InstancingTest

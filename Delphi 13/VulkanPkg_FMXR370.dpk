@@ -35,6 +35,7 @@ requires
 
 contains
   Vulkan_TextureDecoderFMX in '..\RunTime_Src\Vulkan_TextureDecoderFMX.pas',
-  Vulkan_WindowFMX in '..\RunTime_Src\Vulkan_WindowFMX.pas';
+  Vulkan_WindowFMX in '..\RunTime_Src\Vulkan_WindowFMX.pas',
+  Vulkan_CommandLineFMX in '..\RunTime_Src\Vulkan_CommandLineFMX.pas';
 
 end.
