@@ -25,6 +25,11 @@
         <CfgParent>Base</CfgParent>
         <Base>true</Base>
     </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='WinARM64EC' and '$(Base)'=='true') or '$(Base_WinARM64EC)'!=''">
+        <Base_WinARM64EC>true</Base_WinARM64EC>
+        <CfgParent>Base</CfgParent>
+        <Base>true</Base>
+    </PropertyGroup>
     <PropertyGroup Condition="'$(Config)'=='Debug' or '$(Cfg_1)'!=''">
         <Cfg_1>true</Cfg_1>
         <CfgParent>Base</CfgParent>
@@ -42,6 +47,12 @@
         <Cfg_1>true</Cfg_1>
         <Base>true</Base>
     </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='WinARM64EC' and '$(Cfg_1)'=='true') or '$(Cfg_1_WinARM64EC)'!=''">
+        <Cfg_1_WinARM64EC>true</Cfg_1_WinARM64EC>
+        <CfgParent>Cfg_1</CfgParent>
+        <Cfg_1>true</Cfg_1>
+        <Base>true</Base>
+    </PropertyGroup>
     <PropertyGroup Condition="'$(Config)'=='Release' or '$(Cfg_2)'!=''">
         <Cfg_2>true</Cfg_2>
         <CfgParent>Base</CfgParent>
@@ -49,6 +60,12 @@
     </PropertyGroup>
     <PropertyGroup Condition="('$(Platform)'=='Win32' and '$(Cfg_2)'=='true') or '$(Cfg_2_Win32)'!=''">
         <Cfg_2_Win32>true</Cfg_2_Win32>
+        <CfgParent>Cfg_2</CfgParent>
+        <Cfg_2>true</Cfg_2>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='WinARM64EC' and '$(Cfg_2)'=='true') or '$(Cfg_2_WinARM64EC)'!=''">
+        <Cfg_2_WinARM64EC>true</Cfg_2_WinARM64EC>
         <CfgParent>Cfg_2</CfgParent>
         <Cfg_2>true</Cfg_2>
         <Base>true</Base>
@@ -67,6 +84,8 @@
         <DCC_K>false</DCC_K>
         <VerInfo_Locale>3081</VerInfo_Locale>
         <VerInfo_Keys>CompanyName=;FileVersion=1.0.0.0;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductVersion=1.0.0.0;Comments=;ProgramID=com.embarcadero.$(MSBuildProjectName);FileDescription=$(MSBuildProjectName);ProductName=$(MSBuildProjectName)</VerInfo_Keys>
+        <UWP_DelphiLogo44>$(BDS)\bin\Artwork\Windows\UWP\delphi_UwpDefault_44.png</UWP_DelphiLogo44>
+        <UWP_DelphiLogo150>$(BDS)\bin\Artwork\Windows\UWP\delphi_UwpDefault_150.png</UWP_DelphiLogo150>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base_Win32)'!=''">
         <DCC_UsePackage>dxBarRS22;dxSpreadSheetConditionalFormattingDialogsRS22;HistoryFilesR;dxRibbonCustomizationFormRS22;FireDACPgDriver;dxFlowChartAdvancedCustomizeFormRS22;dxGaugeControlRS22;dxFireDACEMFRS22;dxPScxVGridLnkRS22;Hydra_FMX_D22;DBXInterBaseDriver;DataSnapServer;DataSnapCommon;TSSCoreDXE8;dxWizardControlRS22;DbxCommonDriver;vclimg;dbxcds;dxServerModeRS22;DatasnapConnectorsFreePascal;appanalytics;dxEMFRS22;dxADOEMFRS22;dxHttpIndyRequestRS22;vcldb;dxSpreadSheetCoreRS22;dxGDIPlusRS22;CustomIPTransport;Hydra_VCL_D22;dsnap;IndyIPServer;dacfmx220;IndyCore;CloudService;FmxTeeUI;FireDACIBDriver;BetterADO22;ECLPackd22;JvRuntimeDesign;dxPScxPivotGridLnkRS22;vclSvComV8D22;dxComnRS22;OmniThreadLibraryRuntime;cxPivotGridChartRS22;dsnapxml;dxSpellCheckerRS22;dxPScxPCProdRS22;FireDACDb2Driver;dxPScxGridLnkRS22;dxorgcRS22;dxBarExtItemsRS22;dxRibbonRS22;TSSUIDXE8;dxCoreRS22;dxPSdxGaugeControlLnkRS22;cxVerticalGridRS22;frx22;bindcompfmx;dxSkinsCoreRS22;dxSpreadSheetRS22;FireDACODBCDriver;RESTBackendComponents;cxSchedulerRS22;dbrtl;odacvcl220;FireDACCommon;bindcomp;inetdb;cxExportRS22;dxPSDBTeeChartRS22;sdac220;dxPSdxMapControlLnkRS22;DBXOdbcDriver;vclFireDAC;madDisAsm_;sdacvcl220;xmlrtl;dxPSdxDBOCLnkRS22;FireDACCommonDriver;soaprtl;bindengine;vclactnband;FMXTee;dxCloudServiceLibraryRS22;dxOrgChartAdvancedCustomizeFormRS22;bindcompvcl;dxBarExtDBItemsRS22;dxSpreadSheetCoreConditionalFormattingDialogsRS22;Jcl;vclie;dxPSdxDBTVLnkRS22;madExcept_;dxRichEditControlCoreRS22;dxPsPrVwAdvRS22;FireDACMSSQLDriver;DBXInformixDriver;Intraweb;dxPScxExtCommonRS22;DataSnapServerMidas;dsnapcon;DBXFirebirdDriver;dxMapControlRS22;inet;dxPSPrVwRibbonRS22;dxmdsRS22;FireDACMySQLDriver;soapmidas;vclx;dxSpreadSheetReportDesignerRS22;DBXSybaseASADriver;DVPrintSuite22R;dxDockingRS22;RESTComponents;dxTabbedMDIRS22;dxdborRS22;dbexpress;dxPScxTLLnkRS22;IndyIPClient;dxRichEditCoreRS22;FireDACTDataDriver;RemObjects_WebBroker_D22;FireDACSqliteDriver;FireDACDSDriver;DBXSqliteDriver;fmx;dxPSdxFCLnkRS22;IndySystem;TeeDB;tethering;cxSchedulerGridRS22;dxPDFViewerRS22;DataSnapClient;S3D200StdD22;dxNavBarRS22;DataSnapProviderClient;DBXSybaseASEDriver;frxe22;sdacfmx220;DUnitXRuntime;crcontrols220;vcldsnap;dxBarDBNavRS22;dxPSCoreRS22;dxPSRichEditControlLnkRS22;fmxFireDAC;RemObjects_Server_Indy_D22;DBXDb2Driver;S3D200ProD22;DBXOracleDriver;cxGridRS22;JvCore;oraprov220;vclribbon;odacfmx220;odac220;fmxase;vcl;DBXMSSQLDriver;IndyIPCommon;CodeSiteExpressPkg;DataSnapFireDAC;FireDACDBXDriver;cxPivotGridRS22;dxtrmdRS22;RemObjects_Server_Synapse_D22;soapserver;dxPScxSchedulerLnkRS22;dxPSdxPDFViewerLnkRS22;inetdbxpress;FireDACInfxDriver;dxRichEditDocumentModelRS22;dxFireDACServerModeRS22;adortl;cxLibraryRS22;dxPSdxSpreadSheetLnkRS22;dxPSdxLCLnkRS22;madBasic_;FireDACASADriver;dxPScxCommonRS22;emsclientfiredac;rtl;DbxClientDriver;cxGridEMFRS22;Tee;dxFlowChartRS22;dxDBXServerModeRS22;dxPSLnksRS22;dxRichEditControlRS22;Hydra_Core_D22;DataSnapNativeClient;svnui;dac220;dxFlowChartLayoutsRS22;cxTreeListdxBarPopupMenuRS22;IndyProtocols;DBXMySQLDriver;dxPSdxOCLnkRS22;bindcompdbx;TeeUI;PrintSuitePro22R;tdstream220;cxTreeListRS22;frxDB22;FireDACADSDriver;vcltouch;dxADOServerModeRS22;emsclient;dxdbtrRS22;VclSmp;FireDAC;VCLRESTComponents;RemObjects_Synapse_D22;dxTileControlRS22;cxSchedulerRibbonStyleEventEditorRS22;DataSnapConnectors;RemObjects_Indy_D22;fmxobj;JclVcl;dxPSTeeChartRS22;cxPivotGridOLAPRS22;svn;cxSchedulerTreeBrowserRS22;FireDACOracleDriver;fmxdae;cxSchedulerWebServiceStorageRS22;FireDACMSAccDriver;DataSnapIndy10ServerTransport;dxFlowChartDesignerRS22;VulkanPkgR370;$(DCC_UsePackage)</DCC_UsePackage>
@@ -88,6 +107,14 @@
         <AppEnableRuntimeThemes>true</AppEnableRuntimeThemes>
         <UWP_DelphiLogo44>$(BDS)\bin\Artwork\Windows\UWP\delphi_UwpDefault_44.png</UWP_DelphiLogo44>
         <UWP_DelphiLogo150>$(BDS)\bin\Artwork\Windows\UWP\delphi_UwpDefault_150.png</UWP_DelphiLogo150>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Base_WinARM64EC)'!=''">
+        <DCC_Namespace>Winapi;System.Win;Data.Win;Datasnap.Win;Web.Win;Soap.Win;Xml.Win;$(DCC_Namespace)</DCC_Namespace>
+        <BT_BuildType>Debug</BT_BuildType>
+        <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
+        <VerInfo_Keys>CompanyName=;FileDescription=$(MSBuildProjectName);FileVersion=1.0.0.0;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProgramID=com.embarcadero.$(MSBuildProjectName);ProductName=$(MSBuildProjectName);ProductVersion=1.0.0.0;Comments=</VerInfo_Keys>
+        <VerInfo_Locale>1033</VerInfo_Locale>
+        <Manifest_File>$(BDS)\bin\default_app.manifest</Manifest_File>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_1)'!=''">
         <DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>
@@ -111,6 +138,9 @@
         <BT_BuildType>Debug</BT_BuildType>
         <AppDPIAwarenessMode>none</AppDPIAwarenessMode>
     </PropertyGroup>
+    <PropertyGroup Condition="'$(Cfg_1_WinARM64EC)'!=''">
+        <AppDPIAwarenessMode>PerMonitorV2</AppDPIAwarenessMode>
+    </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_2)'!=''">
         <DCC_LocalDebugSymbols>false</DCC_LocalDebugSymbols>
         <DCC_Define>RELEASE;$(DCC_Define)</DCC_Define>
@@ -120,6 +150,9 @@
     <PropertyGroup Condition="'$(Cfg_2_Win32)'!=''">
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
         <VerInfo_Locale>1033</VerInfo_Locale>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Cfg_2_WinARM64EC)'!=''">
+        <AppDPIAwarenessMode>PerMonitorV2</AppDPIAwarenessMode>
     </PropertyGroup>
     <ItemGroup>
         <DelphiCompile Include="$(MainSource)">
@@ -1132,6 +1165,7 @@
             <Platforms>
                 <Platform value="Win32">True</Platform>
                 <Platform value="Win64">True</Platform>
+                <Platform value="WinARM64EC">False</Platform>
             </Platforms>
             <UnitTesting>
                 <TestProjectName/>

@@ -159,6 +159,11 @@
             <Form>Form1</Form>
             <FormType>dfm</FormType>
         </DCCReference>
+        <DCCReference Include="Test2GM.pas">
+            <Form>vgVulkanDataModule1</Form>
+            <FormType>dfm</FormType>
+            <DesignClass>TvgVulkanDataModule</DesignClass>
+        </DCCReference>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>
