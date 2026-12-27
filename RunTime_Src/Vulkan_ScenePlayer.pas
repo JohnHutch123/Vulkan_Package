@@ -142,6 +142,11 @@ type
     fInterval    : Integer;
     fTimer       : TvgAnimationTimer;
     fLastTick    : UInt64;
+    // 1 while a step is queued to the main thread and has not finished:
+    // the timer queues no other, so a step slower than Interval (a big
+    // model re-baked each step) cannot pile steps up in front of the
+    // mouse and keyboard.
+    fStepQueued  : Integer;
     fOnStep      : TNotifyEvent;
     fBeginUpdate : TvgPlayerUpdate;
     fEndUpdate   : TvgPlayerUpdate;
@@ -340,8 +345,10 @@ begin
   begin
     fWake.WaitFor(Cardinal(fPlayer.fInterval));
     if Terminated then Break;
-    // To the main thread; StopTimer removes any still queued.
-    TThread.Queue(Self, fPlayer.TimerStep);
+    // To the main thread, unless the last step is still waiting or
+    // running there; StopTimer removes any still queued.
+    if AtomicCmpExchange(fPlayer.fStepQueued, 1, 0) = 0 then
+      TThread.Queue(Self, fPlayer.TimerStep);
   end;
 end;
 
@@ -504,6 +511,7 @@ procedure TvgScenePlayer.StartTimer;
 begin
   if Assigned(fTimer) then Exit;
   fLastTick := TThread.GetTickCount64;
+  fStepQueued := 0;
   fTimer := TvgAnimationTimer.Create(Self);
 end;
 
@@ -515,6 +523,7 @@ begin
   fTimer.WaitFor;
   TThread.RemoveQueuedEvents(fTimer);
   FreeAndNil(fTimer);
+  fStepQueued := 0;
 end;
 
 procedure TvgScenePlayer.Advance(aSeconds: Double);
@@ -536,11 +545,17 @@ procedure TvgScenePlayer.TimerStep;
 var
   Now : UInt64;
 begin
-  if not IsPlaying then Exit;
-  Now := TThread.GetTickCount64;
-  Advance((Now - fLastTick) / 1000);
-  fLastTick := Now;
-  if Assigned(fOnStep) then fOnStep(Self);
+  try
+    if not IsPlaying then Exit;
+    // The time since the last step, however long: a slow step skips
+    // ahead rather than falling behind.
+    Now := TThread.GetTickCount64;
+    Advance((Now - fLastTick) / 1000);
+    fLastTick := Now;
+    if Assigned(fOnStep) then fOnStep(Self);
+  finally
+    AtomicExchange(fStepQueued, 0);
+  end;
 end;
 
 end.
