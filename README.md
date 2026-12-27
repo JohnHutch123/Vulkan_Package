@@ -222,6 +222,52 @@ With no system decoder, oversized BMP, PNG and baseline JPEG textures are
 still decoded by PasVulkan and averaged down (`vgDecodeTexturePascal`); a
 progressive JPEG then raises an error saying which decoder it needs.
 
+A loader's textures (`TvgSceneLoaderStorer.AddDescriptor_Texture`) are
+sampled with `TvgTextureSampling.Default`: repeat, linear filtering and
+every mip level. A loader changes that per texture with
+`TvgDescriptor_Data_Texture.ApplySampling` (a glTF sampler's wrap and
+filter modes, an OBJ map's `-clamp`).
+
+### Messages and command line (`vgMessageCenter`)
+
+`Vulkan_Messages` is an AutoCAD-style message log and command line, with no
+user interface of its own. Anything can post a message (`Info`, `Warning`,
+`Unsupported`, `Error`). The scene loaders post their warnings and what
+they don't support yet, each once a load, for example
+`[GLTF] Not supported: skins - drawn in the rest pose`. The same text stays
+in the loader's `Warnings`.
+
+Typed input goes to `Execute`. It either runs a command registered with
+`RegisterCommand`, or answers the prompt that a command left open:
+
+```pascal
+vgMessageCenter.RegisterCommand('Circle', ['C'], 'Draws a circle',
+  procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)
+  begin
+    aCenter.PromptPoint('Specify center point',
+      procedure(aC: TvgMessageCenter; aX, aY, aZ: Double)
+      begin
+        aC.PromptNumber('Specify radius', 1.0,
+          procedure(aC2: TvgMessageCenter; aRadius: Double)
+          begin
+            // draw it
+          end);
+      end);
+  end);
+```
+
+An empty line repeats the last command, or takes a prompt's default.
+`CancelPrompt` is Esc. HELP and CLEAR are built in.
+
+To show it, drop a `TvgCommandLineVCL` (VCL package, on the palette) on a
+form. It shows the log coloured by kind, with the prompt and an input line
+under it: Enter runs the line, Esc cancels, and Up and Down step through
+the history. `TvgCommandLineFMX` (FMX package) does the same for FireMonkey,
+created at run time. Both show the shared `vgMessageCenter` unless their
+`MessageCenter` names a `TvgMessageCenter` of your own. A loader's
+`MessageCenter` works the same way. Messages posted from another thread
+reach the log on the main thread.
+
 ### Sky (`vgSkyBox`)
 
 `vgSkyBox(Scene).Visible := True` (`Vulkan_SkyBox`) draws a sky behind the scene: a day panorama with

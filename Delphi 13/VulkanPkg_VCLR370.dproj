@@ -157,6 +157,7 @@
         <DCCReference Include="..\RunTime_Src\Vulkan_WindowVCL.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_DataModule.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_SceneSummaryVCL.pas"/>
+        <DCCReference Include="..\RunTime_Src\Vulkan_CommandLineVCL.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

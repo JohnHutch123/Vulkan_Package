@@ -1002,6 +1002,7 @@ begin
           raise EvgOBJError.Create('Could not load texture: ' + Map.FileName);
         if not Tex.TextureData[0].TextureFrame[0].HasTextureSource then
           raise EvgOBJError.Create('Texture data unavailable: ' + Map.FileName);
+        Tex.TextureData[0].ApplySampling(TvgTextureSampling.Default);
         if Map.Clamp then
         begin
           Tex.TextureData[0].WrapModeU := TpvVulkanTextureWrapMode.ClampToEdge;
@@ -1015,9 +1016,10 @@ end;
 
 procedure TvgSceneLoader_OBJ.DoLoadScene;
 var Reader: TOBJReader; Stores: TObjectList<TvgOBJObjectStore>; Store: TvgOBJObjectStore;
-  PreviousStore: TvgObjectStore; W: string; Warnings: TArray<string>;
+  PreviousStore: TvgObjectStore; W: string; Warnings, Skipped: TArray<string>; I: Integer;
 begin
   ClearWarnings;
+  Skipped := nil;
   if not Assigned(fScene) then raise EvgOBJError.Create('OBJ loader requires a Scene');
   if Trim(fFileName) = '' then raise EvgOBJError.Create('OBJ loader requires a FileName');
   // The reader and its parsed file are freed before the stores reach the
@@ -1030,6 +1032,11 @@ begin
     Warnings := Reader.Warnings;
   finally Reader.Free; end;
   try
+    // OBJ.frag draws the diffuse map only.
+    for Store in Stores do
+      for I := 0 to High(Store.fMaterial.Maps) do
+        if Store.fMaterial.Maps[I].Kind <> 'map_Kd' then
+          Skipped := Skipped + [Store.fMaterial.Maps[I].Kind];
     PreviousStore := fCurrentObjectStore;
     try
       for Store in Stores do LoadTextures(Store);
@@ -1047,6 +1054,8 @@ begin
       end;
     finally fScene.Load_End; end;
     for W in Warnings do AddWarning(W);
+    for W in Skipped do
+      ReportUnsupported('MTL ' + W + ' maps', 'only the diffuse map (map_Kd) is drawn');
   finally Stores.Free; end;
 end;
 

@@ -47,6 +47,45 @@ procedure vgBuildTangents(const aPositions, aNormals, aUV: TArray<TpvVector3>;
   const aIndices: TArray<Integer>; aTriangles: Boolean;
   out aTangents, aBiTangents: TArray<TpvVector3D>);
 
+{ One unit normal per corner of the triangle list aIndices (three a
+  triangle) over aPositions, smooth where faces meet at less than
+  aCreaseAngle degrees and sharp across steeper edges: vertices at the same
+  position are one (a UV seam does not crease), and each corner sums the
+  faces around its position within aCreaseAngle of its own face, each
+  weighted by its angle at that corner.  A corner of a face with no area
+  gets its neighbours' sum.  Indices out of range give (0,0,0).  For
+  decimated models whose files carry smooth normals across hard edges, and
+  for files with no normals at all. }
+function vgCreaseNormals(const aPositions: array of TpvVector3;
+  const aIndices: array of Cardinal; aCreaseAngle: Double): TArray<TpvVector3>;
+
+{ Gives each corner the normal aCornerNormals holds for it (vgCreaseNormals)
+  by splitting vertices: a vertex used with two normals becomes two.
+  aIndices is rewritten to the new vertices; aRemap gives, for each new
+  vertex, the old one it copies (gather every other attribute through it)
+  and aNormals its normal.  Normals that agree to 1/4096 share a vertex. }
+procedure vgSplitByCornerNormals(var aIndices: TArray<Cardinal>; aVertexCount: Integer;
+  const aCornerNormals: array of TpvVector3;
+  out aRemap: TArray<Cardinal>; out aNormals: TArray<TpvVector3>);
+
+type
+  { A texture's placement on its UVs, as glTF's KHR_texture_transform has
+    it: uv' = Offset + Rotate(Rotation) * (Scale * uv), Rotation in radians
+    anticlockwise.  TexCoord: the UV set to read instead of the material's
+    own, -1 to keep it.  Also what OBJ's -o / -s map options say. }
+  TvgTextureTransform = record
+    Offset   : TpvVector2;
+    Scale    : TpvVector2;
+    Rotation : Single;
+    TexCoord : Integer;
+    class function Identity: TvgTextureTransform; static;
+    function IsIdentity: Boolean;
+    function Apply(const aUV: TpvVector2): TpvVector2;
+    { The 3x3 matrix (column major, as GLSL's mat3) taking (u, v, 1) to the
+      transformed UV: columns 0 and 1 the linear part, column 2 Offset. }
+    function Matrix: TpvMatrix3x3;
+  end;
+
 implementation
 
 function vgPolygonNormal(const aPoints: array of TpvVector3D): TpvVector3D;
@@ -219,6 +258,230 @@ begin
     aTangents[K]   := TV;
     aBiTangents[K] := BV;
   end;
+end;
+
+
+type
+  // A position, exactly (vgCreaseNormals' welding).
+  TvgPosKey = record
+    X, Y, Z : Single;
+  end;
+  // A vertex and the normal it is used with (vgSplitByCornerNormals).
+  TvgSplitKey = record
+    Vertex     : Cardinal;
+    NX, NY, NZ : Integer;
+  end;
+
+function vgCreaseNormals(const aPositions: array of TpvVector3;
+  const aIndices: array of Cardinal; aCreaseAngle: Double): TArray<TpvVector3>;
+var
+  Weld       : TDictionary<TvgPosKey, Integer>;
+  Key        : TvgPosKey;
+  Group      : TArray<Integer>;
+  GroupCount : Integer;
+  FaceCount  : Integer;
+  FaceU      : TArray<TpvVector3D>;     // unit, (0,0,0) for no area
+  CornerW    : TArray<Double>;          // the face's angle at each corner
+  GStart, GList, GFill : TArray<Integer>;
+  Valid      : TArray<Boolean>;
+  CosCrease  : Double;
+  F, K, I, G, F2, K2, VCount : Integer;
+  A, B, C, N, Sum, E1, E2 : TpvVector3D;
+  L1, L2     : Double;
+
+  function P(aIndex: Cardinal): TpvVector3D;
+  begin
+    Result := TpvVector3D.Create(aPositions[aIndex].x, aPositions[aIndex].y, aPositions[aIndex].z);
+  end;
+
+begin
+  FaceCount := Length(aIndices) div 3;
+  VCount    := Length(aPositions);
+  SetLength(Result, FaceCount * 3);
+  for I := 0 to High(Result) do Result[I] := TpvVector3.Create(0, 0, 0);
+  if FaceCount = 0 then Exit;
+
+  // The same position is the same vertex, however many copies the file
+  // has (a copy per UV island, or per hard edge it already made).
+  SetLength(Group, VCount);
+  Weld := TDictionary<TvgPosKey, Integer>.Create;
+  try
+    GroupCount := 0;
+    for I := 0 to VCount - 1 do
+    begin
+      // + 0 makes -0 and 0 one key.
+      Key.X := aPositions[I].x + 0;
+      Key.Y := aPositions[I].y + 0;
+      Key.Z := aPositions[I].z + 0;
+      if not Weld.TryGetValue(Key, G) then
+      begin
+        G := GroupCount;
+        Inc(GroupCount);
+        Weld.Add(Key, G);
+      end;
+      Group[I] := G;
+    end;
+  finally
+    Weld.Free;
+  end;
+
+  SetLength(FaceU, FaceCount);
+  SetLength(CornerW, FaceCount * 3);
+  SetLength(Valid, FaceCount);
+  for F := 0 to FaceCount - 1 do
+  begin
+    Valid[F] := (aIndices[F * 3] < Cardinal(VCount)) and
+                (aIndices[F * 3 + 1] < Cardinal(VCount)) and
+                (aIndices[F * 3 + 2] < Cardinal(VCount));
+    FaceU[F] := TpvVector3D.Create(0, 0, 0);
+    if not Valid[F] then Continue;
+    A := P(aIndices[F * 3]);
+    B := P(aIndices[F * 3 + 1]);
+    C := P(aIndices[F * 3 + 2]);
+    N := (B - A).Cross(C - A);
+    if N.SquaredLength > 0 then FaceU[F] := N.Normalize;
+    for K := 0 to 2 do
+    begin
+      case K of
+        0: begin E1 := B - A; E2 := C - A; end;
+        1: begin E1 := C - B; E2 := A - B; end;
+      else
+           begin E1 := A - C; E2 := B - C; end;
+      end;
+      L1 := E1.Length;
+      L2 := E2.Length;
+      if (L1 > 0) and (L2 > 0) then
+        CornerW[F * 3 + K] := ArcCos(EnsureRange(E1.Dot(E2) / (L1 * L2), -1, 1))
+      else
+        CornerW[F * 3 + K] := 0;
+    end;
+  end;
+
+  // The corners at each welded vertex.
+  SetLength(GStart, GroupCount + 1);
+  for F := 0 to FaceCount - 1 do
+    if Valid[F] then
+      for K := 0 to 2 do
+        Inc(GStart[Group[aIndices[F * 3 + K]] + 1]);
+  for I := 1 to GroupCount do Inc(GStart[I], GStart[I - 1]);
+  SetLength(GList, GStart[GroupCount]);
+  GFill := Copy(GStart);
+  for F := 0 to FaceCount - 1 do
+    if Valid[F] then
+      for K := 0 to 2 do
+      begin
+        G := Group[aIndices[F * 3 + K]];
+        GList[GFill[G]] := F * 3 + K;
+        Inc(GFill[G]);
+      end;
+
+  CosCrease := Cos(DegToRad(EnsureRange(aCreaseAngle, 0, 180)));
+  for F := 0 to FaceCount - 1 do
+  begin
+    if not Valid[F] then Continue;
+    for K := 0 to 2 do
+    begin
+      G   := Group[aIndices[F * 3 + K]];
+      Sum := TpvVector3D.Create(0, 0, 0);
+      for I := GStart[G] to GStart[G + 1] - 1 do
+      begin
+        K2 := GList[I];
+        F2 := K2 div 3;
+        if (FaceU[F].SquaredLength = 0) or
+           (FaceU[F2].Dot(FaceU[F]) >= CosCrease - 1e-9) then
+          Sum := Sum + FaceU[F2] * CornerW[K2];
+      end;
+      if Sum.SquaredLength > 0 then
+        N := Sum.Normalize
+      else
+        N := FaceU[F];
+      Result[F * 3 + K] := TpvVector3.Create(N.x, N.y, N.z);
+    end;
+  end;
+end;
+
+procedure vgSplitByCornerNormals(var aIndices: TArray<Cardinal>; aVertexCount: Integer;
+  const aCornerNormals: array of TpvVector3;
+  out aRemap: TArray<Cardinal>; out aNormals: TArray<TpvVector3>);
+var
+  Split    : TDictionary<TvgSplitKey, Cardinal>;
+  Key      : TvgSplitKey;
+  NewIndex : Cardinal;
+  Count    : Cardinal;
+  I        : Integer;
+begin
+  SetLength(aRemap, Length(aIndices));
+  SetLength(aNormals, Length(aIndices));
+  Count := 0;
+  Split := TDictionary<TvgSplitKey, Cardinal>.Create;
+  try
+    for I := 0 to High(aIndices) do
+    begin
+      if (aIndices[I] >= Cardinal(aVertexCount)) or (I > High(aCornerNormals)) then Continue;
+      Key.Vertex := aIndices[I];
+      Key.NX := Round(aCornerNormals[I].x * 4096);
+      Key.NY := Round(aCornerNormals[I].y * 4096);
+      Key.NZ := Round(aCornerNormals[I].z * 4096);
+      if not Split.TryGetValue(Key, NewIndex) then
+      begin
+        NewIndex := Count;
+        aRemap[Count]   := aIndices[I];
+        aNormals[Count] := aCornerNormals[I];
+        Inc(Count);
+        Split.Add(Key, NewIndex);
+      end;
+      aIndices[I] := NewIndex;
+    end;
+  finally
+    Split.Free;
+  end;
+  SetLength(aRemap, Count);
+  SetLength(aNormals, Count);
+end;
+
+{ TvgTextureTransform }
+
+class function TvgTextureTransform.Identity: TvgTextureTransform;
+begin
+  Result.Offset   := TpvVector2.Create(0, 0);
+  Result.Scale    := TpvVector2.Create(1, 1);
+  Result.Rotation := 0;
+  Result.TexCoord := -1;
+end;
+
+function TvgTextureTransform.IsIdentity: Boolean;
+begin
+  Result := (Offset.x = 0) and (Offset.y = 0) and (Scale.x = 1) and (Scale.y = 1) and
+            (Rotation = 0);
+end;
+
+function TvgTextureTransform.Apply(const aUV: TpvVector2): TpvVector2;
+var
+  S, C, U, V : Single;
+begin
+  SinCos(Rotation, S, C);
+  U := aUV.x * Scale.x;
+  V := aUV.y * Scale.y;
+  // KHR_texture_transform's rotation matrix: ( c  s ; -s  c ).
+  Result.x := Offset.x + C * U + S * V;
+  Result.y := Offset.y - S * U + C * V;
+end;
+
+function TvgTextureTransform.Matrix: TpvMatrix3x3;
+var
+  S, C : Single;
+begin
+  SinCos(Rotation, S, C);
+  // Column major: RawComponents[column][row].
+  Result.RawComponents[0][0] :=  C * Scale.x;
+  Result.RawComponents[0][1] := -S * Scale.x;
+  Result.RawComponents[0][2] := 0;
+  Result.RawComponents[1][0] :=  S * Scale.y;
+  Result.RawComponents[1][1] :=  C * Scale.y;
+  Result.RawComponents[1][2] := 0;
+  Result.RawComponents[2][0] := Offset.x;
+  Result.RawComponents[2][1] := Offset.y;
+  Result.RawComponents[2][2] := 1;
 end;
 
 end.

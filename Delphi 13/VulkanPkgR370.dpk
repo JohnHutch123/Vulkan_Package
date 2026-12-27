@@ -80,6 +80,7 @@ contains
   Vulkan_LoaderStorer_STL in '..\RunTime_Src\Vulkan_LoaderStorer_STL.pas',
   Vulkan_Placement in '..\RunTime_Src\Vulkan_Placement.pas',
   Vulkan_ScenePlayer in '..\RunTime_Src\Vulkan_ScenePlayer.pas',
+  Vulkan_Messages in '..\RunTime_Src\Vulkan_Messages.pas',
   Vulkan_Instancing in '..\RunTime_Src\Vulkan_Instancing.pas',
   Vulkan_LOD in '..\RunTime_Src\Vulkan_LOD.pas',
   Vulkan_SkyBox in '..\RunTime_Src\Vulkan_SkyBox.pas',

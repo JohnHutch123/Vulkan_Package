@@ -87,6 +87,14 @@ procedure vgWriteMesh(aStore: TvgObjectStore; aObjIndex: Integer;
 // Area-weighted vertex normals of a mesh's triangles; (0,0,1) where none.
 function vgMeshNormals(const aMesh: TvgMeshData): TArray<TpvVector3>;
 
+{ A triangle list's normals worked out again with vgCreaseNormals: smooth
+  across edges under aCreaseAngle degrees, sharp across steeper ones.  The
+  vertices are split where a vertex needs two normals, colours and texture
+  coordinates going with them, and Indices is filled.  For a file with no
+  normals or poor ones (a decimated model's).  Other topologies are left
+  as they are: False. }
+function vgCreaseMeshNormals(var aMesh: TvgMeshData; aCreaseAngle: Double): Boolean;
+
 { Reads object aObj back as a TvgMeshData (store coordinates), Indices
   always filled.  False if it has no positions. }
 function vgReadMesh(aObj: TvgObject; out aMesh: TvgMeshData): Boolean;
@@ -274,6 +282,48 @@ begin
     else
       Result[I] := TpvVector3.Create(0, 0, 1);
   end;
+end;
+
+
+function vgCreaseMeshNormals(var aMesh: TvgMeshData; aCreaseAngle: Double): Boolean;
+var
+  Indices : TArray<Cardinal>;
+  Corner  : TArray<TpvVector3>;
+  Remap   : TArray<Cardinal>;
+  Normals : TArray<TpvVector3>;
+  Count, I : Integer;
+  P       : TArray<TpvVector3>;
+  C       : TArray<TpvVector4>;
+  T       : TArray<TpvVector2>;
+begin
+  Result := (aMesh.Topology = TRIANGLE_LIST) and (aMesh.VertexCount > 0);
+  if not Result then Exit;
+  Indices := aMesh.IndicesOrOrder;
+  SetLength(Indices, Length(Indices) - Length(Indices) mod 3);
+  Corner := vgCreaseNormals(aMesh.Positions, Indices, aCreaseAngle);
+  Count  := aMesh.VertexCount;
+  vgSplitByCornerNormals(Indices, Count, Corner, Remap, Normals);
+  SetLength(P, Length(Remap));
+  for I := 0 to High(Remap) do P[I] := aMesh.Positions[Remap[I]];
+  if Length(aMesh.Colors) = Count then
+  begin
+    SetLength(C, Length(Remap));
+    for I := 0 to High(Remap) do C[I] := aMesh.Colors[Remap[I]];
+    aMesh.Colors := C;
+  end
+  else
+    aMesh.Colors := nil;
+  if Length(aMesh.TexCoords) = Count then
+  begin
+    SetLength(T, Length(Remap));
+    for I := 0 to High(Remap) do T[I] := aMesh.TexCoords[Remap[I]];
+    aMesh.TexCoords := T;
+  end
+  else
+    aMesh.TexCoords := nil;
+  aMesh.Positions := P;
+  aMesh.Normals   := Normals;
+  aMesh.Indices   := Indices;
 end;
 
 procedure vgWriteMesh(aStore: TvgObjectStore; aObjIndex: Integer;
