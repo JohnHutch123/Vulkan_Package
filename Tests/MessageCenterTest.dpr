@@ -98,11 +98,13 @@ begin
       end);
     T.FreeOnTerminate := False;
     T.Start;
-    T.WaitFor;
-    T.Free;
+    // Not WaitFor: on the main thread it runs queued calls itself.
+    while not T.Finished do
+      Sleep(1);
     Check('a thread''s message waits for the main thread', C.Count = 0);
     CheckSynchronize;
     Check('delivered by CheckSynchronize', (C.Count = 1) and (LastText(C) = 'from a thread'));
+    T.Free;
     Check('listener told on the main thread', W.Last.Source = 'Worker');
 
     C.RemoveListener(W.Changed);
