@@ -56,7 +56,7 @@ type
     procedure DrawLine(Control: TWinControl; Index: Integer; Rect: TRect; State: TOwnerDrawState);
     procedure EditKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure EditKeyPress(Sender: TObject; var Key: Char);
-    function  StoreColors: Boolean;
+    function  StoreColors(Index: Integer): Boolean;
   protected
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
     procedure Loaded; override;
@@ -377,14 +377,9 @@ begin
   fLog.Invalidate;
 end;
 
-function TvgCommandLineVCL.StoreColors: Boolean;
-var
-  K : TvgMessageKind;
+function TvgCommandLineVCL.StoreColors(Index: Integer): Boolean;
 begin
-  Result := False;
-  for K := Low(K) to High(K) do
-    if fColors[K] <> DefaultColors[K] then
-      Exit(True);
+  Result := fColors[TvgMessageKind(Index)] <> DefaultColors[TvgMessageKind(Index)];
 end;
 
 end.
