@@ -40,6 +40,13 @@ type
     procedure ShowPose(aScene: TComponent; aTime: Double); override;
   end;
 
+  // Counts the player's steps (OnStep).
+  TStepCounter = class
+  public
+    Steps : Integer;
+    procedure Step(Sender: TObject);
+  end;
+
   // An OBJ loader whose files have two animations: 'Spin' (2 s) and 'Wave'.
   TAnimatedLoader = class(TvgSceneLoader_OBJ)
   protected
@@ -62,6 +69,11 @@ begin
   Inc(Shown);
   LastTime  := aTime;
   LastScene := aScene;
+end;
+
+procedure TStepCounter.Step(Sender: TObject);
+begin
+  Inc(Steps);
 end;
 
 procedure TAnimatedLoader.DoLoadScene;
@@ -98,6 +110,7 @@ var
   P     : TvgScenePlayer;
   A, B  : TvgSceneAnimation;
   S     : TFakeSource;
+  Counter : TStepCounter;
 begin
   Writeln('clock');
   Owner := TComponent.Create(nil);
@@ -151,6 +164,26 @@ begin
     Sleep(120);
     CheckSynchronize(0);
     Check('the timer moves a playing animation', B.Time > 0);
+
+    // The main thread busy for many intervals (a slow step, a long
+    // load): only one step waits for it, not one per interval, so the
+    // mouse and keyboard are not stuck behind a backlog.
+    Counter := TStepCounter.Create;
+    try
+      P.OnStep := Counter.Step;
+      P.Interval := 1;
+      CheckSynchronize(0);
+      Counter.Steps := 0;
+      Sleep(150);
+      CheckSynchronize(0);
+      Check('busy for 150 intervals: one step waiting, not a backlog', Counter.Steps = 1);
+      Sleep(20);
+      CheckSynchronize(0);
+      Check('and the next comes once it has run', Counter.Steps = 2);
+      P.OnStep := nil;
+    finally
+      Counter.Free;
+    end;
     B.Stop;
 
     P.Clear;
