@@ -70,6 +70,16 @@ type
   end;
 
   EvgSceneLoaderError = class(Exception);
+  // The load-options dialog was cancelled: nothing was loaded.  An EAbort,
+  // so a VCL or FMX application shows no message for it.
+  EvgSceneLoadCancelled = class(EAbort);
+
+  { Shown by vgLoadSceneFile (and vgAppendSceneFile) after the loader has
+    its file name and before it loads, when the loader has options
+    (vgSceneLoaderOptions).  Returns False to cancel the load.  Set by
+    Vulkan_LoadOptionsVCL's vgUseLoadOptionsDialog, or by your own. }
+  TvgSceneLoadOptionsFunc = reference to function(aLoader: TvgSceneLoaderStorer;
+                                                  const aFileName: string): Boolean;
 
 procedure RegisterSceneLoader(aClass: TvgSceneLoaderStorerClass;
                               const aName, aDescription, aExtensions: string;
@@ -84,6 +94,31 @@ function  FindSceneLoaderForFile(const aFileName: string; out aInfo: TvgSceneLoa
 { Open-dialog filter: every registered format first, then each one, then
   all files. }
 function  SceneLoaderDialogFilter: string;
+
+{ The options a pre-load dialog offers for aLoader: its class's
+  LoadOptionNames that it really publishes, less its registered file-name
+  property.  Empty: no dialog. }
+function  vgSceneLoaderOptions(aLoader: TvgSceneLoaderStorer): TArray<PPropInfo>;
+
+{ An option's value as text and back (enumerations and sets by name, numbers
+  in the current locale, as the Object Inspector shows them).
+  vgSetLoadOptionText raises EvgSceneLoaderError naming the option when the
+  text does not fit it. }
+function  vgLoadOptionText(aLoader: TvgSceneLoaderStorer; aProp: PPropInfo): string;
+procedure vgSetLoadOptionText(aLoader: TvgSceneLoaderStorer; aProp: PPropInfo; const aText: string);
+
+{ What the user last chose for this loader class in this session, so a
+  loader vgLoadSceneFile makes for each load starts from it.
+  vgRememberLoadOptions keeps aLoader's options; vgRecallLoadOptions puts
+  them back on aLoader (nothing if none were kept);
+  vgForgetLoadOptions drops them all. }
+procedure vgRememberLoadOptions(aLoader: TvgSceneLoaderStorer);
+procedure vgRecallLoadOptions(aLoader: TvgSceneLoaderStorer);
+procedure vgForgetLoadOptions;
+
+var
+  { nil (the default): no dialog.  See TvgSceneLoadOptionsFunc. }
+  vgSceneLoadOptions : TvgSceneLoadOptionsFunc = nil;
 
 { Loads aFileName into aScene.
 
@@ -139,12 +174,15 @@ resourcestring
   vgSLNoLoaderType  = 'No scene loader is registered with the name "%s".';
   vgSLNoLoaderExt   = 'No scene loader is registered for "%s" files.  Install the package that provides one.';
   vgSLNoFileProp    = '%s has no published string property "%s" to take the file name.';
+  vgSLCancelled     = 'Loading %s was cancelled.';
+  vgSLBadOption     = '"%s" is not a valid value for %s.';
 
 implementation
 
 
 var
   gLoaders : TList<TvgSceneLoaderInfo> = nil;
+  gRemembered : TObjectDictionary<string, TStringList> = nil;
 
 function Loaders: TList<TvgSceneLoaderInfo>;
 begin
@@ -287,6 +325,111 @@ begin
   Result := Result + 'All files (*.*)|*.*';
 end;
 
+function vgSceneLoaderOptions(aLoader: TvgSceneLoaderStorer): TArray<PPropInfo>;
+  Var Info     : TvgSceneLoaderInfo;
+      FileProp : string;
+      Name     : string;
+      Prop     : PPropInfo;
+begin
+  Result := nil;
+  If not assigned(aLoader) then exit;
+  FileProp := 'FileName';
+  If FindSceneLoaderClass(aLoader.ClassType, Info) and (Info.FileNameProp <> '') then
+    FileProp := Info.FileNameProp;
+  For Name in aLoader.LoadOptionNames do
+  Begin
+    If SameText(Name, FileProp) then Continue;
+    Prop := GetPropInfo(aLoader, Name);
+    If assigned(Prop) and assigned(Prop^.SetProc) then
+      Result := Result + [Prop];
+  End;
+end;
+
+function vgLoadOptionText(aLoader: TvgSceneLoaderStorer; aProp: PPropInfo): string;
+begin
+  Result := '';
+  If not assigned(aLoader) or not assigned(aProp) then exit;
+  Case aProp^.PropType^^.Kind of
+    tkInteger          : Result := IntToStr(GetOrdProp(aLoader, aProp));
+    tkInt64            : Result := IntToStr(GetInt64Prop(aLoader, aProp));
+    tkFloat            : Result := FloatToStr(GetFloatProp(aLoader, aProp));
+    tkEnumeration      : Result := GetEnumProp(aLoader, aProp);
+    tkSet              : Result := GetSetProp(aLoader, aProp, False);
+    tkString, tkLString, tkUString, tkWString
+                       : Result := GetStrProp(aLoader, aProp);
+  End;
+end;
+
+procedure vgSetLoadOptionText(aLoader: TvgSceneLoaderStorer; aProp: PPropInfo; const aText: string);
+  Var I : Int64;
+      F : Extended;
+begin
+  If not assigned(aLoader) or not assigned(aProp) then exit;
+  Try
+    Case aProp^.PropType^^.Kind of
+      tkInteger, tkInt64 :
+        Begin
+          If not TryStrToInt64(Trim(aText), I) then Abort;
+          If aProp^.PropType^^.Kind = tkInt64 then
+            SetInt64Prop(aLoader, aProp, I)
+          else
+            SetOrdProp(aLoader, aProp, Integer(I));
+        End;
+      tkFloat :
+        Begin
+          If not TryStrToFloat(Trim(aText), F) then Abort;
+          SetFloatProp(aLoader, aProp, F);
+        End;
+      tkEnumeration : SetEnumProp(aLoader, aProp, Trim(aText));
+      tkSet         : SetSetProp(aLoader, aProp, aText);
+      tkString, tkLString, tkUString, tkWString
+                    : SetStrProp(aLoader, aProp, aText);
+    End;
+  Except
+    on E: EvgSceneLoaderError do raise;
+    on Exception do
+      raise EvgSceneLoaderError.CreateFmt(vgSLBadOption, [aText, String(aProp^.Name)]);
+  End;
+end;
+
+procedure vgRememberLoadOptions(aLoader: TvgSceneLoaderStorer);
+  Var List : TStringList;
+      Prop : PPropInfo;
+begin
+  If not assigned(aLoader) then exit;
+  If not assigned(gRemembered) then
+    gRemembered := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
+  List := TStringList.Create;
+  For Prop in vgSceneLoaderOptions(aLoader) do
+    List.Add(String(Prop^.Name) + List.NameValueSeparator + vgLoadOptionText(aLoader, Prop));
+  gRemembered.AddOrSetValue(aLoader.ClassName, List);
+end;
+
+procedure vgRecallLoadOptions(aLoader: TvgSceneLoaderStorer);
+  Var List : TStringList;
+      Prop : PPropInfo;
+      Name : string;
+begin
+  If not assigned(aLoader) or not assigned(gRemembered) then exit;
+  If not gRemembered.TryGetValue(aLoader.ClassName, List) then exit;
+  For Prop in vgSceneLoaderOptions(aLoader) do
+  Begin
+    Name := String(Prop^.Name);
+    If List.IndexOfName(Name) >= 0 then
+      Try
+        vgSetLoadOptionText(aLoader, Prop, List.ValueFromIndex[List.IndexOfName(Name)]);
+      Except
+        on EvgSceneLoaderError do ;   //a value that no longer fits: keep the loader's
+      End;
+  End;
+end;
+
+procedure vgForgetLoadOptions;
+begin
+  If assigned(gRemembered) then
+    gRemembered.Clear;
+end;
+
 procedure vgLoadSceneFile(aScene: TvgScene; const aFileName: string;
                           aLoader: TvgSceneLoaderStorer = nil;
                           const aLoaderType: string = '');
@@ -355,6 +498,11 @@ begin
       raise EvgSceneLoaderError.CreateFmt(vgSLNoFileProp, [Loader.ClassName, Info.FileNameProp]);
 
     SetStrProp(Loader, PropInfo, aFileName);
+
+    //the options dialog, before the scene is touched: cancelling leaves it
+    If assigned(vgSceneLoadOptions) and (Length(vgSceneLoaderOptions(Loader)) > 0) then
+      If not vgSceneLoadOptions(Loader, aFileName) then
+        raise EvgSceneLoadCancelled.CreateFmt(vgSLCancelled, [ExtractFileName(aFileName)]);
 
     //TvgSceneLoaderStorer.SetScene clears the loader's previous scene, so
     //only point it at the scene when it changes
@@ -438,6 +586,7 @@ end;
 initialization
 
 finalization
+  FreeAndNil(gRemembered);
   FreeAndNil(gLoaders);
 
 end.

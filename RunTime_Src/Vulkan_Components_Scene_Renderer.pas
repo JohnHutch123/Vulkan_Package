@@ -1307,6 +1307,18 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
 
      Property CurrentObjectStore : TvgObjectStore Read fCurrentObjectStore;
 
+     { The published properties a load-options dialog offers before a load
+       (Vulkan_SceneLoaders vgSceneLoadOptions; Vulkan_LoadOptionsVCL), in
+       order.  The default: each writable published Boolean, number,
+       enumeration, set or string property that the loader's class adds to
+       TvgSceneLoaderStorer, other than FileName (the glTF loader's
+       RecomputeNormals and CreaseAngle, say).  Empty: no dialog for this
+       loader.  Override to choose or order them. }
+     Class Function LoadOptionNames: TArray<String>; Virtual;
+     { One line about option aName for the dialog to show under it; ''
+       (the default) none. }
+     Class Function LoadOptionHint(const aName: String): String; Virtual;
+
      // What the last LoadScene got past without failing - e.g. an OBJ's
      // material library that was not found, so its materials are grey.
      // Empty after a clean load.  vgLoadSceneFile can hand them back.
@@ -6044,6 +6056,48 @@ begin
     Text := Text + ' - ' + aDetail;
   fWarnings := fWarnings + ['Not supported: ' + Text];
   Messages.Unsupported(MessageSource, Text);
+end;
+
+Class Function TvgSceneLoaderStorer.LoadOptionNames: TArray<String>;
+  Var List, BaseList : PPropList;
+      Count, BaseCount, I, J : Integer;
+      Name  : String;
+      Taken : Boolean;
+begin
+  Result := nil;
+  Count := GetPropList(PTypeInfo(Self.ClassInfo), List);
+  Try
+    BaseCount := GetPropList(PTypeInfo(TvgSceneLoaderStorer.ClassInfo), BaseList);
+    Try
+      For I := 0 to Count - 1 do
+      Begin
+        If not (List^[I]^.PropType^^.Kind in [tkInteger, tkInt64, tkFloat,
+                tkEnumeration, tkSet, tkString, tkLString, tkUString, tkWString]) then
+          Continue;
+        If not assigned(List^[I]^.SetProc) then Continue;
+        Name := String(List^[I]^.Name);
+        If SameText(Name, 'FileName') then Continue;
+        Taken := False;
+        For J := 0 to BaseCount - 1 do
+          If SameText(String(BaseList^[J]^.Name), Name) then
+          Begin
+            Taken := True;
+            Break;
+          End;
+        If not Taken then
+          Result := Result + [Name];
+      End;
+    Finally
+      If BaseCount > 0 then FreeMem(BaseList);
+    End;
+  Finally
+    If Count > 0 then FreeMem(List);
+  End;
+end;
+
+Class Function TvgSceneLoaderStorer.LoadOptionHint(const aName: String): String;
+begin
+  Result := '';
 end;
 
 Function TvgSceneLoaderStorer.MessageSource: String;

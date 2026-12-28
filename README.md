@@ -268,6 +268,31 @@ created at run time. Both show the shared `vgMessageCenter` unless their
 `MessageCenter` works the same way. Messages posted from another thread
 reach the log on the main thread.
 
+### Load options dialog (`vgUseLoadOptionsDialog`)
+
+Each loader can offer options to set before a file loads: the glTF loader's
+`RecomputeNormals` and `CreaseAngle`, the STL loader's `WeldVertices` and
+`WeldTolerance`, the OBJ loader's `SmoothWhenNoNormals`. By default they are
+the writable published properties a loader class adds (Boolean, number,
+enumeration, set or string, not its file name); a loader overrides the
+class functions `LoadOptionNames` to choose or order them, and
+`LoadOptionHint` to describe each. A loader with none shows no dialog.
+
+```pascal
+uses Vulkan_SceneLoaders, Vulkan_LoadOptionsVCL;
+
+vgUseLoadOptionsDialog;              // once, e.g. in FormCreate
+vgLoadSceneFile(Scene, FileName);    // asks first, when the loader has options
+```
+
+The dialog (`TvgLoadOptionsForm`) is built from the loader's RTTI. Cancel
+raises `EvgSceneLoadCancelled`, an `EAbort`, so VCL shows no message, and
+the scene is left as it was. OK keeps the choice per loader type for the
+session, so the next file of that type starts from it. A loader dropped on
+a form keeps its own settings. To use your own dialog, or another framework,
+set `vgSceneLoadOptions` to a function that returns False to cancel. It
+can use `vgSceneLoaderOptions`, `vgLoadOptionText` and `vgSetLoadOptionText`.
+
 ### Sky (`vgSkyBox`)
 
 `vgSkyBox(Scene).Visible := True` (`Vulkan_SkyBox`) draws a sky behind the scene: a day panorama with
