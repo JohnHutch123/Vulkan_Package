@@ -69,6 +69,7 @@ Uses
   Vulkan_Components_Lookups,
   Vulkan_Components_Light,
   Vulkan_PixelInfo,
+  Vulkan_EnvironmentMap,
   Vulkan_Components_TextureInspector;
 
   {$A-}    //important
@@ -890,6 +891,74 @@ TvgElementSamplingDimension = (esdLinear1D, esdGrid2D);
     function AddShadowMap: TvgDescriptor_Data_ShadowMap;
 
     property ShadowMapData[Index: Integer]: TvgDescriptor_Data_ShadowMap read GetShadowMapData;
+  end;
+
+{*********************  ENVIRONMENT MAP  ****************************}
+
+  { One frame's environment cube (image-based lighting, Environment.glsl):
+    the GGX-prefiltered cube map of TvgDescriptor_Data_Environment's data,
+    RGBA 16-bit float, one mip level per roughness step, with a trilinear
+    clamp sampler.  Made, uploaded and left in SHADER_READ_ONLY_OPTIMAL
+    when enabled; with no data, a 1x1 black cube, so a shader may always
+    sample it. }
+  TvgDescriptor_PerFrame_Environment = Class(TvgDescriptorPerFrameData)
+  protected
+    fImage       : TpvVulkanImage;
+    fImageView   : TpvVulkanImageView;
+    fMemoryBlock : TpvVulkanDeviceMemoryBlock;
+    fSampler     : TpvVulkanSampler;
+    fFaceSize    : TvkUint32;
+    fMipCount    : TvkUint32;
+
+    Procedure FreeResources;
+    Procedure SetDisabled ; Override;
+    Procedure SetEnabled  ; Override;
+    function HasPayload: Boolean; override;
+    function GetWriteDescriptorPayload( out aBufInfo   : TVkDescriptorBufferInfo;
+                                        out aImgInfo   : TVkDescriptorImageInfo  ): Boolean; Override;
+  Public
+    Destructor Destroy; Override;
+
+    Procedure UpLoadDescriptorData (aFrameIndex:TvkUint32;
+                                    aGraphicPool:TvgCommandBufferPool;
+                                    aTransferPool:TvgCommandBufferPool);   Override;
+    procedure ClearDataOnGPU(aIndex:Integer;aTransferPool: TvgCommandBufferPool; aCommandBuffer: TvgCommandBuffer = nil); Override;
+
+    Property Image     : TpvVulkanImage     read fImage;
+    Property ImageView : TpvVulkanImageView read fImageView;
+    Property FaceSize  : TvkUint32          read fFaceSize;
+    Property MipCount  : TvkUint32          read fMipCount;
+  End;
+
+  TvgDescriptor_Data_Environment = Class(TvgDescriptorData)
+  private
+    procedure SetEnvironment(const Value: TvgEnvironmentData);
+  Protected
+    fEnvironment : TvgEnvironmentData;
+
+    Function GetOrAddFrameDataObject(aFrameIndex:Integer) : TvgDescriptorPerFrameData; Override;
+    function GetGLSLBaseTypeName: String; override;
+  Public
+    { Frame aFrameIndex's cube, or nil before it is made. }
+    Function EnvironmentFrame(aFrameIndex: Integer): TvgDescriptor_PerFrame_Environment;
+
+    { The cube (vgBuildEnvironment).  Setting it makes the frames' cubes
+      again when they are next enabled. }
+    Property Environment : TvgEnvironmentData read fEnvironment write SetEnvironment;
+  End;
+
+  TvgDescriptorArray_Environment = class(TvgDescriptorArray)
+  private
+    function GetEnvironmentData(Index: Integer): TvgDescriptor_Data_Environment;
+  protected
+    function GetGLSLDeclarationBody: String; override;
+  public
+    class function GetPropertyName: String; override;
+    constructor Create(AOwner: TComponent); override;
+
+    function AddEnvironment: TvgDescriptor_Data_Environment;
+
+    property EnvironmentData[Index: Integer]: TvgDescriptor_Data_Environment read GetEnvironmentData;
   end;
 
 const
@@ -4833,11 +4902,389 @@ begin
 end;
 
 
+{ TvgDescriptor_PerFrame_Environment }
+
+destructor TvgDescriptor_PerFrame_Environment.Destroy;
+begin
+  SetActiveState(False);
+  FreeResources;
+  inherited;
+end;
+
+procedure TvgDescriptor_PerFrame_Environment.FreeResources;
+  Var Device : TvgLogicalDevice;
+begin
+  FreeAndNil(fSampler);
+  FreeAndNil(fImageView);
+  FreeAndNil(fImage);
+  if assigned(fMemoryBlock) then
+  begin
+    Device := GetDevice;
+    if assigned(Device) and assigned(Device.VulkanDevice) then
+    begin
+      fMemoryBlock.AssociatedObject := nil;
+      Device.VulkanDevice.MemoryManager.FreeMemoryBlock(fMemoryBlock);
+    end;
+    fMemoryBlock := nil;
+  end;
+  fFaceSize := 0;
+  fMipCount := 0;
+end;
+
+procedure TvgDescriptor_PerFrame_Environment.ClearDataOnGPU(aIndex: Integer;
+  aTransferPool: TvgCommandBufferPool; aCommandBuffer: TvgCommandBuffer);
+begin
+  //Nothing to clear: the cube is written once, when it is made.
+end;
+
+function TvgDescriptor_PerFrame_Environment.GetWriteDescriptorPayload(
+  out aBufInfo: TVkDescriptorBufferInfo; out aImgInfo: TVkDescriptorImageInfo): Boolean;
+begin
+  Result   := False;
+  aBufInfo := Default(TVkDescriptorBufferInfo);
+  aImgInfo := Default(TVkDescriptorImageInfo);
+  If not HasPayload then exit;
+
+  aImgInfo.imageLayout := VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  aImgInfo.imageView   := fImageView.Handle;
+  aImgInfo.sampler     := fSampler.Handle;
+  Result := True;
+end;
+
+function TvgDescriptor_PerFrame_Environment.HasPayload: Boolean;
+begin
+  Result := assigned(fImageView) and assigned(fSampler);
+end;
+
+procedure TvgDescriptor_PerFrame_Environment.SetDisabled;
+begin
+  Inherited;
+  FreeResources;
+end;
+
+procedure TvgDescriptor_PerFrame_Environment.SetEnabled;
+  Const EnvFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+  Var Device    : TvgLogicalDevice;
+      VD        : TpvVulkanDevice;
+      Env       : TvgEnvironmentData;
+      Black     : TBytes;
+      Data      : TBytes;
+      MemReq    : TVkMemoryRequirements;
+      ReqDed,
+      PrefDed   : Boolean;
+      MemFlags  : TpvVulkanDeviceMemoryBlockFlags;
+      Range     : TVkImageSubresourceRange;
+      Barrier   : TVkImageMemoryBarrier;
+      Regions   : array of TVkBufferImageCopy;
+      Staging   : TpvVulkanBuffer;
+      P         : Pointer;
+      Offset    : TVkDeviceSize;
+      Face, L, S: Integer;
+      CmdPool   : TvgCommandBufferPool;
+      Cmd       : TvgCommandBuffer;
+begin
+  Inherited;
+
+  Device := GetDevice;
+  CustomAssert(assigned(Device), 'Environment map: device not assigned');
+  If not (assigned(Device) and assigned(Device.VulkanDevice)) then exit;
+  VD := Device.VulkanDevice;
+
+  FreeResources;
+
+  Env := Default(TvgEnvironmentData);
+  If DescriptorData is TvgDescriptor_Data_Environment then
+    Env := TvgDescriptor_Data_Environment(DescriptorData).Environment;
+  If Env.IsEmpty then
+  Begin
+    //1x1 black on every face: lit by nothing, but there to sample.
+    SetLength(Black, 6 * 8);
+    FillChar(Black[0], Length(Black), 0);
+    Env.FaceSize := 1;
+    Env.MipCount := 1;
+    Env.Cube     := Black;
+  End;
+  Data := Env.Cube;
+
+  fImage := TpvVulkanImage.Create(VD,
+                                  TVkImageCreateFlags(VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT),
+                                  VK_IMAGE_TYPE_2D,
+                                  EnvFormat,
+                                  Env.FaceSize,
+                                  Env.FaceSize,
+                                  1,
+                                  Env.MipCount,
+                                  6,
+                                  VK_SAMPLE_COUNT_1_BIT,
+                                  VK_IMAGE_TILING_OPTIMAL,
+                                  TVkImageUsageFlags(VK_IMAGE_USAGE_SAMPLED_BIT) or
+                                  TVkImageUsageFlags(VK_IMAGE_USAGE_TRANSFER_DST_BIT),
+                                  VK_SHARING_MODE_EXCLUSIVE,
+                                  0,
+                                  Nil,
+                                  VK_IMAGE_LAYOUT_UNDEFINED);
+
+  MemReq := VD.MemoryManager.GetImageMemoryRequirements(fImage.Handle, ReqDed, PrefDed);
+  MemFlags := [];
+  if ReqDed or PrefDed then
+    Include(MemFlags, TpvVulkanDeviceMemoryBlockFlag.DedicatedAllocation);
+  fMemoryBlock := VD.MemoryManager.AllocateMemoryBlock(MemFlags,
+                                                       MemReq.size,
+                                                       MemReq.alignment,
+                                                       MemReq.memoryTypeBits,
+                                                       TVkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+                                                       0, 0, 0, 0, 0, 0, 0,
+                                                       TpvVulkanDeviceMemoryAllocationType.ImageOptimal,
+                                                       @fImage.Handle);
+  CustomAssert(assigned(fMemoryBlock), 'Environment map: no memory');
+  fMemoryBlock.AssociatedObject := self;
+  VulkanCheckResult(VD.Commands.BindImageMemory(VD.Handle, fImage.Handle,
+                                                fMemoryBlock.MemoryChunk.Handle,
+                                                fMemoryBlock.Offset));
+
+  fImageView := TpvVulkanImageView.Create(VD,
+                                          fImage,
+                                          VK_IMAGE_VIEW_TYPE_CUBE,
+                                          EnvFormat,
+                                          VK_COMPONENT_SWIZZLE_IDENTITY,
+                                          VK_COMPONENT_SWIZZLE_IDENTITY,
+                                          VK_COMPONENT_SWIZZLE_IDENTITY,
+                                          VK_COMPONENT_SWIZZLE_IDENTITY,
+                                          TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
+                                          0, Env.MipCount, 0, 6);
+
+  //Trilinear: the shader picks a level from the roughness.  Clamped at the
+  //face edges (the cube's seams are joined by seamless cube filtering,
+  //which Vulkan always does).
+  fSampler := TpvVulkanSampler.Create(VD,
+                                      VK_FILTER_LINEAR,
+                                      VK_FILTER_LINEAR,
+                                      VK_SAMPLER_MIPMAP_MODE_LINEAR,
+                                      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                                      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                                      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                                      0.0,
+                                      False,
+                                      1.0,
+                                      False,
+                                      VK_COMPARE_OP_ALWAYS,
+                                      0.0,
+                                      Env.MipCount,
+                                      VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK,
+                                      False,
+                                      TVkSamplerReductionMode.VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE);
+
+  fFaceSize := Env.FaceSize;
+  fMipCount := Env.MipCount;
+
+  //The copy regions: face after face, each with its levels largest first -
+  //the order vgBuildEnvironment lays them out in.
+  SetLength(Regions, 6 * Env.MipCount);
+  Offset := 0;
+  For Face := 0 to 5 do
+    For L := 0 to Env.MipCount - 1 do
+    Begin
+      S := Env.FaceSize shr L;
+      If S < 1 then S := 1;
+      With Regions[Face * Env.MipCount + L] do
+      Begin
+        bufferOffset      := Offset;
+        bufferRowLength   := 0;
+        bufferImageHeight := 0;
+        imageSubresource.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
+        imageSubresource.mipLevel       := L;
+        imageSubresource.baseArrayLayer := Face;
+        imageSubresource.layerCount     := 1;
+        imageOffset.x := 0; imageOffset.y := 0; imageOffset.z := 0;
+        imageExtent.width  := S;
+        imageExtent.height := S;
+        imageExtent.depth  := 1;
+      End;
+      Inc(Offset, TVkDeviceSize(S) * TVkDeviceSize(S) * 8);
+    End;
+  CustomAssert(Offset <= TVkDeviceSize(Length(Data)), 'Environment map: cube data too short');
+  If Offset > TVkDeviceSize(Length(Data)) then exit;
+
+  Staging := TpvVulkanBuffer.Create(VD,
+                                    Offset,
+                                    TVkBufferUsageFlags(VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
+                                    TVkSharingMode(VK_SHARING_MODE_EXCLUSIVE),
+                                    [],
+                                    TVkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) or
+                                    TVkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_COHERENT_BIT),
+                                    0, 0, 0, 0, 0, 0, 0,
+                                    [TpvVulkanBufferFlag.OwnSingleMemoryChunk]);
+  CmdPool := nil;
+  Try
+    P := Staging.Memory.MapMemory(0, Offset);
+    CustomAssert(assigned(P), 'Environment map: staging buffer not mapped');
+    If not assigned(P) then exit;
+    Try
+      Move(Data[0], P^, Offset);
+      Staging.Memory.FlushMappedMemoryRange(P, Offset);
+    Finally
+      Staging.Memory.UnmapMemory;
+    End;
+
+    Range                := Default(TVkImageSubresourceRange);
+    Range.aspectMask     := TVkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
+    Range.levelCount     := Env.MipCount;
+    Range.layerCount     := 6;
+
+    CmdPool                   := TvgCommandBufferPool.Create(nil);
+    CmdPool.Device            := Device;
+    CmdPool.QueueFamilyType   := VGT_GRAPHIC;
+    CmdPool.QueueCreateFlags  := [CP_RESET_COMMAND_BUFFER];
+    CmdPool.SetUpBufferArrays(1);
+    CmdPool.Active            := True;
+
+    Cmd        := CmdPool.AcquireUploadCommand(0);
+    Cmd.Active := True;
+    Cmd.PrepareForRecording;
+    Cmd.BeginRecording;
+
+    Barrier                     := Default(TVkImageMemoryBarrier);
+    Barrier.sType               := VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    Barrier.srcAccessMask       := 0;
+    Barrier.dstAccessMask       := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
+    Barrier.oldLayout           := VK_IMAGE_LAYOUT_UNDEFINED;
+    Barrier.newLayout           := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    Barrier.srcQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
+    Barrier.dstQueueFamilyIndex := VK_QUEUE_FAMILY_IGNORED;
+    Barrier.image               := fImage.Handle;
+    Barrier.subresourceRange    := Range;
+    Cmd.CmdPipelineBarrier(TVkPipelineStageFlags(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+                           TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
+                           0, 0, nil, 0, nil, 1, @Barrier);
+
+    Cmd.CmdCopyBufferToImage(Staging.Handle, fImage.Handle,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             Length(Regions), @Regions[0]);
+
+    Barrier.srcAccessMask := TVkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT);
+    Barrier.dstAccessMask := TVkAccessFlags(VK_ACCESS_SHADER_READ_BIT);
+    Barrier.oldLayout     := VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    Barrier.newLayout     := VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    Cmd.CmdPipelineBarrier(TVkPipelineStageFlags(VK_PIPELINE_STAGE_TRANSFER_BIT),
+                           TVkPipelineStageFlags(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT),
+                           0, 0, nil, 0, nil, 1, @Barrier);
+
+    Cmd.EndRecording;
+    Cmd.ExecuteCommand(VD.GraphicsQueue,
+                       TVkPipelineStageFlags(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+                       nil, nil,
+                       True,   // wait fence
+                       True);  // submit
+  Finally
+    If assigned(CmdPool) then
+    Begin
+      CmdPool.ReleaseAllCommands(True);
+      CmdPool.Active := False;
+      FreeAndNil(CmdPool);
+    End;
+    FreeAndNil(Staging);
+  End;
+
+  fUploadNeeded := False;
+end;
+
+procedure TvgDescriptor_PerFrame_Environment.UpLoadDescriptorData(aFrameIndex: TvkUint32;
+  aGraphicPool, aTransferPool: TvgCommandBufferPool);
+begin
+  //Uploaded as it is made (SetEnabled).
+  if not Active then
+    SetActiveState(True);
+  fUploadNeeded := False;
+end;
+
+{ TvgDescriptor_Data_Environment }
+
+function TvgDescriptor_Data_Environment.GetGLSLBaseTypeName: String;
+begin
+  Result := 'samplerCube';
+end;
+
+function TvgDescriptor_Data_Environment.GetOrAddFrameDataObject(aFrameIndex: Integer): TvgDescriptorPerFrameData;
+  Var DI : TvgDescriptor_PerFrame_Environment;
+begin
+  If (aFrameIndex>=0) and (aFrameIndex<Length(fFrameData)) then
+  Begin
+    If Not assigned(fFrameData[aFrameIndex]) then
+    Begin
+       DI := TvgDescriptor_PerFrame_Environment.Create;
+       DI.fDescriptorData := Self;
+       fFrameData[aFrameIndex] := DI;
+       Result := DI;
+    End else
+      Result := fFrameData[aFrameIndex];
+  End else
+    Result := Nil;
+end;
+
+function TvgDescriptor_Data_Environment.EnvironmentFrame(aFrameIndex: Integer): TvgDescriptor_PerFrame_Environment;
+  Var DF : TvgDescriptorPerFrameData;
+begin
+  Result := nil;
+  If (aFrameIndex < 0) or (aFrameIndex >= Length(fFrameData)) then exit;
+  DF := fFrameData[aFrameIndex];
+  If DF is TvgDescriptor_PerFrame_Environment then
+    Result := TvgDescriptor_PerFrame_Environment(DF);
+end;
+
+procedure TvgDescriptor_Data_Environment.SetEnvironment(const Value: TvgEnvironmentData);
+  Var I : Integer;
+begin
+  fEnvironment := Value;
+  //Made again, from the new data, when next enabled.
+  For I := 0 to High(fFrameData) do
+    If assigned(fFrameData[I]) then
+      fFrameData[I].Active := False;
+end;
+
+{ TvgDescriptorArray_Environment }
+
+function TvgDescriptorArray_Environment.AddEnvironment: TvgDescriptor_Data_Environment;
+begin
+  Result := TvgDescriptor_Data_Environment.Create;
+  if not AddDescriptorDataToArray(Result) then
+    FreeAndNil(Result);
+end;
+
+constructor TvgDescriptorArray_Environment.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  fDescriptorType := VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  fStageFlags     := TVkShaderStageFlags(VK_SHADER_STAGE_FRAGMENT_BIT);
+  fResourceType   := RT_ENVIRONMENTMAP;
+  fDataFlow       := [DF_UP];
+end;
+
+function TvgDescriptorArray_Environment.GetGLSLDeclarationBody: String;
+begin
+  Result := 'uniform samplerCube';
+end;
+
+class function TvgDescriptorArray_Environment.GetPropertyName: String;
+begin
+  Result := 'Descriptor_Environment';
+end;
+
+function TvgDescriptorArray_Environment.GetEnvironmentData(Index: Integer): TvgDescriptor_Data_Environment;
+begin
+  if (Index >= 0) and (Index < Length(fDescriptorArray)) and
+     (fDescriptorArray[Index] is TvgDescriptor_Data_Environment) then
+    Result := TvgDescriptor_Data_Environment(fDescriptorArray[Index])
+  else
+    Result := nil;
+end;
+
+
 Initialization
 
   RegisterDescriptorType(TvgDescriptorArray_Texture);
   RegisterDescriptorType(TvgDescriptorArray_StorageImage);
   RegisterDescriptorType(TvgDescriptorArray_ShadowMap);
+  RegisterDescriptorType(TvgDescriptorArray_Environment);
 
   RegisterDescriptorType(TvgDescriptorArray_UBO_4x4MatrixD);
   RegisterDescriptorType(TvgDescriptorArray_UBO_4x4MatrixS);

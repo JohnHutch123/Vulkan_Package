@@ -110,7 +110,9 @@ a shader with no variants (`TestTriangle`).
 Bindings follow the renderer's fixed layout: set 0 binding 0 view-projection,
 binding 1 the object-ID target, binding 2 lights, binding 3 the shadow matrix
 (`ShadowMatrix.glsl`), binding 4 the shadow map (`ShadowMap.glsl`, which
-includes the lookup from `ShadowFactor.glsl`); set 1 is
+includes the lookup from `ShadowFactor.glsl`), bindings 5 and 6 the
+environment cube and its parameters (`Environment.glsl`: `vgEnvDiffuse`,
+`vgEnvSpecular`); set 1 is
 the store's own (e.g. its texture at binding 0).
 
 ## OBJ loader

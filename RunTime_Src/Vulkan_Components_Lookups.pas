@@ -75,6 +75,8 @@ Var
   GlobalLightsDescriptor      : String = 'Lights';
   GlobalShadowDescriptor      : String = 'ShadowMatrix';
   GlobalShadowMapDescriptor   : String = 'ShadowMap';
+  GlobalEnvMapDescriptor      : String = 'EnvironmentMap';
+  GlobalEnvDescriptor         : String = 'Environment';
 
 Const
 
@@ -107,7 +109,11 @@ Const
   //present, so the OBJ shaders that read them match with Shadows off too.
   GlobalBindingShadow      = 3;
   GlobalBindingShadowMap   = 4;
-  GlobalBindingFirstFree   = 5;
+  //Image-based lighting (Environment.glsl): the prefiltered cube map, and
+  //its diffuse coefficients, strength and turn (a UBO).  Always present.
+  GlobalBindingEnvMap      = 5;
+  GlobalBindingEnvironment = 6;
+  GlobalBindingFirstFree   = 7;
 
 
 Type
@@ -1453,7 +1459,9 @@ Type
       RT_UBO,
       RT_LIGHTSBUFFER,
       RT_SHADOWMATRIX,
-      RT_SHADOWMAP
+      RT_SHADOWMAP,
+      RT_ENVIRONMENTMAP,     // image-based lighting: the prefiltered cube
+      RT_ENVIRONMENT         // and its parameters (UBO)
       );
 
       TvgFilter =

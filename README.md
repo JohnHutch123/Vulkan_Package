@@ -336,6 +336,11 @@ Shadows: set `Renderer.Shadows := True` and add a directional light with
 `Scene.Lights.Add(vgDirectionalLight(Direction))`. A `Shadow` pass draws a depth map ahead of the scene,
 and the OBJ shaders darken what it hides. See [Shadows](RunTime_Src/LIGHTING.md#shadows).
 
+Image-based lighting: `Renderer.EnvironmentFile` (an HDRI `.hdr` panorama, or '' for a built-in studio),
+`EnvironmentIntensity` and `EnvironmentRotation`. The renderer builds a GGX-prefiltered cube map and diffuse
+coefficients (`Vulkan_EnvironmentMap`) and binds them for any shader that includes `Environment.glsl`. See
+[Environment](RunTime_Src/LIGHTING.md#environment-image-based-lighting).
+
 Transparency: `Store.Transparent := True` (before the store is connected) blends the store over what is
 behind it by its colour's alpha. Each subpass draws its transparent stores after the opaque ones; they test
 depth but don't write it, and cast no shadow.

@@ -360,6 +360,22 @@ editors, `Apply` (a bad value writes nothing) and Defaults are tested
 without showing it.
 Included in RunTests.bat.
 
+## EnvironmentMapTest
+
+Image-based lighting without a device. `Vulkan_EnvironmentMap`: half
+floats; a uniform panorama gives 1 on every cube face and level and a
+diffuse light of 1; sky over a black floor lights up, not down, half
+sideways, on the right faces Y up and Z up; a bright spot lands on the face
+it faces and moves with the turn; a turned build equals a plain one read
+through `vgEnvironmentWorldToMap` (as the shader does); the studio; a
+Radiance .hdr read run-length coded and flat, from a stream and a file. The
+renderer: cube and parameters at global bindings 5 and 6 (also after a DFM
+round trip), no cube built until enabled, then the studio's coefficients and
+top mip level; `EnvironmentIntensity` and `EnvironmentRotation` reach the
+parameters at once; an unreadable file falls back to the studio; the
+properties stream, defaults not stored.
+Included in RunTests.bat.
+
 ## InstancingTest
 
 `Vulkan_Instancing` without a device. The placement matrix: pivot onto the

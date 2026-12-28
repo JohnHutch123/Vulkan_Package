@@ -41,6 +41,8 @@ uses
   Vulkan_Components,
   Vulkan_ScenePlayer,
   Vulkan_Components_Descriptors,
+  Vulkan_EnvironmentMap,
+  Vulkan_Components_TextureInspector,
   Vulkan_Components_DataStore,
   Vulkan_FramePasses,
   Vulkan_Components_Camera,
@@ -67,6 +69,18 @@ const
 
 type
   TvgNavigationMode = Vulkan_FirstPerson.TvgNavigationMode;
+
+{ The panorama in aFileName for image-based lighting: a Radiance .hdr
+  (linear light, the usual HDRI download), or a BMP, PNG or JPEG (an
+  ordinary picture, sRGB, read as light up to 1).  Equirectangular: twice as
+  wide as high, the zenith along the top.  Raises EvgEnvironmentError when
+  it cannot be read. }
+function vgLoadEnvironmentPanorama(const aFileName: string): TvgEnvPanorama;
+
+{ The cube and diffuse coefficients for aFileName ('' the built-in studio),
+  built at most once per file and face size for the whole program: later
+  calls return the same data. }
+function vgEnvironmentFor(const aFileName: string; aFaceSize: Integer = 128): TvgEnvironmentData;
 
   EvgSceneEditException = class(Exception);
 
@@ -1362,6 +1376,11 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     procedure SetScene(const Value: TvgScene);
     procedure SetShadows(const Value: Boolean);
     procedure SetShadowMapSize(const Value: TvkUint32);
+    procedure SetEnvironmentFile(const Value: String);
+    procedure SetEnvironmentIntensity(const Value: Double);
+    procedure SetEnvironmentRotation(const Value: Double);
+    function  IsEnvironmentIntensityStored: Boolean;
+    function  IsEnvironmentRotationStored: Boolean;
 
  Protected
 
@@ -1377,6 +1396,15 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
    fShadowMap              : TvgDescriptorArray_ShadowMap;
    // Per frame slot: the scene asked for a shadow this frame (SetShadowData).
    fShadowThisFrame        : array of Boolean;
+
+   fEnvironmentFile        : String;
+   fEnvironmentIntensity   : Double;
+   fEnvironmentRotation    : Double;
+   fEnvMap                 : TvgDescriptorArray_Environment;
+   fEnvParams              : TvgDescriptorArray_UBO_4x4MatrixS;
+   fEnvData                : TvgEnvironmentData;
+   fEnvLoadedFile          : String;      // what fEnvData was built from
+   fEnvLoaded              : Boolean;
 
     Function SetDisabled :Boolean; Override;
     Function SetEnabled  :Boolean; Override;
@@ -1402,6 +1430,22 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
       fShadowMatrix and fShadowMap at them.  The map is ShadowMapSize across
       with Shadows on, 1 texel without. }
     Procedure ValidateShadowDescriptors;
+
+    { Creates the environment cube and its parameter UBO if missing - always,
+      like the shadow map: 1x1 black until UpdateEnvironment fills it - and
+      points fEnvMap and fEnvParams at them. }
+    Procedure ValidateEnvironmentDescriptors;
+
+    { Builds the cube for EnvironmentFile (once per file: vgEnvironmentFor)
+      and hands it to the cube descriptor, as the renderer is enabled.  A
+      file that cannot be read is reported (vgMessageCenter) and the studio
+      used instead. }
+    Procedure UpdateEnvironment;
+
+    { The parameter UBO in every frame slot: diffuse coefficients, strength,
+      the cube's top mip level and the world-to-map turn (EnvironmentRotation
+      and the axis convention). }
+    Procedure WriteEnvironmentParams;
 
     //IvgShadowDataTarget
     function  ShadowsWanted : Boolean;
@@ -1458,6 +1502,23 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
      before activating it, or activate it again. }
    Property Shadows       : Boolean   Read fShadows       write SetShadows default False;
    Property ShadowMapSize : TvkUint32 Read fShadowMapSize write SetShadowMapSize default 2048;
+
+   { Image-based lighting: the light all round the scene, which shaders
+     that include Environment.glsl reflect (vgEnvSpecular) and are lit by
+     (vgEnvDiffuse) - the glTF materials in the PRO package.  An
+     equirectangular panorama: a Radiance .hdr (an HDRI, the best: its
+     lights are many times brighter than white) or a BMP/PNG/JPEG.  Empty
+     (the default): a built-in photographic studio.  The cube is built when
+     the renderer is enabled, once per file for the program; changing the
+     file deactivates the renderer, like Shadows. }
+   Property EnvironmentFile      : String Read fEnvironmentFile write SetEnvironmentFile;
+
+   { The environment's brightness, 1 as it is.  Takes effect at once. }
+   Property EnvironmentIntensity : Double Read fEnvironmentIntensity write SetEnvironmentIntensity stored IsEnvironmentIntensityStored;
+
+   { Degrees the environment is turned about the world's up axis, to bring
+     its lights round.  Takes effect at once. }
+   Property EnvironmentRotation  : Double Read fEnvironmentRotation write SetEnvironmentRotation stored IsEnvironmentRotationStored;
  End;
 
 
@@ -8276,6 +8337,8 @@ begin
   fLightsBuffer  :=nil;
   fShadowMatrix  :=nil;
   fShadowMap     :=nil;
+  fEnvMap        :=nil;
+  fEnvParams     :=nil;
 
   //simple Model/View/Proj Matrix
   //Should to the initial Model/View/Project multiplation in Dpouble precision in CPU
@@ -8289,6 +8352,7 @@ begin
   ValidateViewProjectionDescriptor;
   ValidateLightsDescriptor;
   ValidateShadowDescriptors;
+  ValidateEnvironmentDescriptors;
 
 
   If SelectON  then     //all OK
@@ -8317,7 +8381,8 @@ begin
   End;
 
   // Fixed bindings, whatever SelectMode is: 0 view-projection, 1 object-ID
-  // target, 2 lights, 3 shadow matrix, 4 shadow map.  A binding is only
+  // target, 2 lights, 3 shadow matrix, 4 shadow map, 5 environment cube,
+  // 6 environment parameters.  A binding is only
   // stamped (from the item's Index) when an item is made, and items come
   // and go as SelectMode changes; the
   // layout, the writes and the generated shaders all read Binding, so it is
@@ -8340,6 +8405,10 @@ begin
       DI.Descriptor.Binding := GlobalBindingShadow
     else If SameText(DI.Name, GlobalShadowMapDescriptor) then
       DI.Descriptor.Binding := GlobalBindingShadowMap
+    else If SameText(DI.Name, GlobalEnvMapDescriptor) then
+      DI.Descriptor.Binding := GlobalBindingEnvMap
+    else If SameText(DI.Name, GlobalEnvDescriptor) then
+      DI.Descriptor.Binding := GlobalBindingEnvironment
     else
     Begin
       DI.Descriptor.Binding := NextFree;
@@ -8584,6 +8653,8 @@ begin
   // crashes building the pipeline).  fLightsBuffer is re-pointed too: it
   // still named Create's descriptor, freed when the DFM was read.
   VaildateGlobalResources;
+  // The device is there: the environment's cube can be built and made.
+  UpdateEnvironment;
 
   Result := Inherited;
 end;
@@ -8624,6 +8695,7 @@ begin
   // Before inherited: its Create validates the global resources, which
   // size the shadow map.
   fShadowMapSize := 2048;
+  fEnvironmentIntensity := 1.0;
   inherited;
 end;
 
@@ -8740,6 +8812,256 @@ begin
       DD.MapSize := fShadowMapSize
     else
       DD.MapSize := 1;
+end;
+
+{ image-based lighting }
+
+var
+  gEnvCache : TArray<TvgEnvironmentData>;
+  gEnvKeys  : TArray<String>;
+  gEnvLock  : TCriticalSection;
+
+function vgLoadEnvironmentPanorama(const aFileName: string): TvgEnvPanorama;
+var
+  S      : TFileStream;
+  W, H   : Integer;
+  Pixels : TBytes;
+  RGB    : TBytes;
+  I      : Integer;
+begin
+  if not FileExists(aFileName) then
+    raise EvgEnvironmentError.CreateFmt('Environment: file not found: %s', [aFileName]);
+  if SameText(ExtractFileExt(aFileName), '.hdr') then
+    Exit(vgReadRadianceHDR(aFileName));
+  S := TFileStream.Create(aFileName, fmOpenRead or fmShareDenyWrite);
+  try
+    if not vgDecodeTextureScaled(S, 8192, W, H, Pixels, True) then
+      raise EvgEnvironmentError.CreateFmt('Environment: cannot read the image %s ' +
+        '(.hdr, BMP, PNG or JPEG).', [aFileName]);
+  finally
+    S.Free;
+  end;
+  SetLength(RGB, W * H * 3);
+  for I := 0 to W * H - 1 do
+  begin
+    RGB[I * 3]     := Pixels[I * 4];
+    RGB[I * 3 + 1] := Pixels[I * 4 + 1];
+    RGB[I * 3 + 2] := Pixels[I * 4 + 2];
+  end;
+  Result := vgPanoramaFromRGB8(W, H, RGB, 1.0);
+end;
+
+function vgEnvironmentFor(const aFileName: string; aFaceSize: Integer): TvgEnvironmentData;
+var
+  Key  : String;
+  I    : Integer;
+  Pano : TvgEnvPanorama;
+begin
+  Key := IntToStr(aFaceSize) + '|';
+  if aFileName <> '' then
+    Key := Key + AnsiUpperCase(ExpandFileName(aFileName));
+  gEnvLock.Enter;
+  try
+    for I := 0 to High(gEnvKeys) do
+      if gEnvKeys[I] = Key then
+        Exit(gEnvCache[I]);
+  finally
+    gEnvLock.Leave;
+  end;
+  if aFileName = '' then
+    Pano := vgStudioPanorama(512)
+  else
+    Pano := vgLoadEnvironmentPanorama(aFileName);
+  // A cube in the panorama's own axes: the shader turns world directions
+  // into it (WriteEnvironmentParams), so a turn needs no rebuild.
+  Result := vgBuildEnvironment(Pano, aFaceSize, 6, False, 0, 1, 64);
+  gEnvLock.Enter;
+  try
+    gEnvKeys  := gEnvKeys + [Key];
+    gEnvCache := gEnvCache + [Result];
+  finally
+    gEnvLock.Leave;
+  end;
+end;
+
+procedure TvgRenderEngine.SetEnvironmentFile(const Value: String);
+begin
+  If fEnvironmentFile = Value then exit;
+  SetActiveState(False);
+  fEnvironmentFile := Value;
+  FlagRebuildALLFrames;
+end;
+
+procedure TvgRenderEngine.SetEnvironmentIntensity(const Value: Double);
+begin
+  If SameValue(fEnvironmentIntensity, Value) then exit;
+  fEnvironmentIntensity := Max(0.0, Value);
+  WriteEnvironmentParams;
+  FlagRebuildALLFrames;
+end;
+
+procedure TvgRenderEngine.SetEnvironmentRotation(const Value: Double);
+begin
+  If SameValue(fEnvironmentRotation, Value) then exit;
+  fEnvironmentRotation := Value;
+  WriteEnvironmentParams;
+  FlagRebuildALLFrames;
+end;
+
+function TvgRenderEngine.IsEnvironmentIntensityStored: Boolean;
+begin
+  Result := not SameValue(fEnvironmentIntensity, 1.0);
+end;
+
+function TvgRenderEngine.IsEnvironmentRotationStored: Boolean;
+begin
+  Result := not SameValue(fEnvironmentRotation, 0.0);
+end;
+
+procedure TvgRenderEngine.ValidateEnvironmentDescriptors;
+var
+  DI  : TvgDescriptorItem;
+  DA  : TvgDescriptorArray;
+  FC  : TvkUint32;
+  DD  : TvgDescriptor_Data_Environment;
+begin
+  if not Assigned(fGlobalRes) then
+    Exit;
+
+  If assigned(fLinker) then
+    FC := fLinker.FrameCount
+  else
+    FC := MaxFramesInFlight;
+
+  // The parameters: four mat4s, read as vec4 data[16] (Environment.glsl).
+  // An item read from a DFM has no data yet, as for the shadow matrix.
+  DI := fGlobalRes.GetDescriptorItem(GlobalEnvDescriptor);
+  if not (Assigned(DI) and Assigned(DI.Descriptor) and
+          (DI.Descriptor is TvgDescriptorArray_UBO_4x4MatrixS) and
+          Assigned(DI.Descriptor.DescriptorData[0])) then
+  begin
+    if not Assigned(DI) then
+    begin
+      DI := fGlobalRes.Descriptors.Add;
+      if not Assigned(DI) then
+        Exit;
+      DI.Name := GlobalEnvDescriptor;
+    end;
+    DI.DescriptorName := TvgDescriptorArray_UBO_4x4MatrixS.GetPropertyName;
+    If assigned(fLinker) then
+      DI.Device := fLinker.ScreenDevice;
+    DA := DI.Descriptor;
+    if not Assigned(DA) then
+      Exit;
+    DA.DescriptorItem := DI;
+    DA.ResourceType   := RT_ENVIRONMENT;
+    DA.SetStageFlags(TVkShaderStageFlags(VK_SHADER_STAGE_FRAGMENT_BIT));
+    DA.FrameCount     := FC;
+    TvgDescriptorArray_UBO_4x4MatrixS(DA).AddMatrix(4);
+    fEnvParams := TvgDescriptorArray_UBO_4x4MatrixS(DA);
+    WriteEnvironmentParams;
+    DA.SetUploadFlags;
+  end;
+  fEnvParams := TvgDescriptorArray_UBO_4x4MatrixS(DI.Descriptor);
+
+  // The cube.
+  DI := fGlobalRes.GetDescriptorItem(GlobalEnvMapDescriptor);
+  if not (Assigned(DI) and Assigned(DI.Descriptor) and
+          (DI.Descriptor is TvgDescriptorArray_Environment) and
+          Assigned(DI.Descriptor.DescriptorData[0])) then
+  begin
+    if not Assigned(DI) then
+    begin
+      DI := fGlobalRes.Descriptors.Add;
+      if not Assigned(DI) then
+        Exit;
+      DI.Name := GlobalEnvMapDescriptor;
+    end;
+    DI.DescriptorName := TvgDescriptorArray_Environment.GetPropertyName;
+    If assigned(fLinker) then
+      DI.Device := fLinker.ScreenDevice;
+    DA := DI.Descriptor;
+    if not Assigned(DA) then
+      Exit;
+    DA.DescriptorItem := DI;
+    DA.BindingMode    := vgdbmSingle;
+    DA.FrameCount     := FC;
+    DD := TvgDescriptorArray_Environment(DA).AddEnvironment;
+    // A new item (or one from a DFM): give it what is built already.
+    if Assigned(DD) and fEnvLoaded then
+      DD.Environment := fEnvData;
+    DA.SetUploadFlags;
+  end;
+  fEnvMap := TvgDescriptorArray_Environment(DI.Descriptor);
+end;
+
+procedure TvgRenderEngine.UpdateEnvironment;
+var
+  DD : TvgDescriptor_Data_Environment;
+begin
+  If not (fEnvLoaded and (fEnvLoadedFile = fEnvironmentFile)) then
+  Begin
+    try
+      fEnvData := vgEnvironmentFor(fEnvironmentFile);
+    except
+      on E: Exception do
+      begin
+        vgMessageCenter.Warning(Name, E.Message + ' The studio environment is used instead.');
+        fEnvData := vgEnvironmentFor('');
+      end;
+    end;
+    fEnvLoadedFile := fEnvironmentFile;
+    fEnvLoaded     := True;
+    If assigned(fEnvMap) then
+    Begin
+      DD := fEnvMap.EnvironmentData[0];
+      If assigned(DD) then
+        DD.Environment := fEnvData;
+    End;
+  End;
+  WriteEnvironmentParams;
+end;
+
+procedure TvgRenderEngine.WriteEnvironmentParams;
+var
+  M      : array[0..3] of TpvMatrix4x4D;
+  Rows   : TvgEnvMatrix3;
+  F, K, I: Integer;
+  Count  : Integer;
+
+  procedure Put(aIndex: Integer; aX, aY, aZ, aW: Double);
+  begin
+    M[aIndex div 4].RawComponents[aIndex mod 4, 0] := aX;
+    M[aIndex div 4].RawComponents[aIndex mod 4, 1] := aY;
+    M[aIndex div 4].RawComponents[aIndex mod 4, 2] := aZ;
+    M[aIndex div 4].RawComponents[aIndex mod 4, 3] := aW;
+  end;
+
+begin
+  if not Assigned(fEnvParams) then exit;
+  for I := 0 to 3 do
+    M[I] := TpvMatrix4x4D.Create(0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0);
+  // data[0..8]: the diffuse polynomial's coefficients (rgb).
+  if fEnvLoaded then
+    for K := 0 to 8 do
+      Put(K, fEnvData.SH[K].X, fEnvData.SH[K].Y, fEnvData.SH[K].Z, 0);
+  // data[9]: strength, the cube's top mip level, 1 once there is a cube.
+  if fEnvLoaded then
+    Put(9, fEnvironmentIntensity, Max(0, fEnvData.MipCount - 1), 1, 0)
+  else
+    Put(9, fEnvironmentIntensity, 0, 0, 0);
+  // data[10..12]: world direction -> map direction, row by row.
+  Rows := vgEnvironmentWorldToMap(vgAxisConvention = acZUp, fEnvironmentRotation);
+  for K := 0 to 2 do
+    Put(10 + K, Rows[K].X, Rows[K].Y, Rows[K].Z, 0);
+
+  Count := Integer(fEnvParams.FrameCount);
+  for F := 0 to Count - 1 do
+  begin
+    for I := 0 to 3 do
+      fEnvParams.UpdateMatrixValues(0, F, I, M[I]);
+    fEnvParams.SetUploadFlag(F, 0, True);
+  end;
 end;
 
 function TvgRenderEngine.ShadowsWanted: Boolean;
@@ -9101,8 +9423,11 @@ end;
 
 initialization
 
+  gEnvLock := TCriticalSection.Create;
+
 finalization
   FreeAndNil(gRenderEngines);
+  FreeAndNil(gEnvLock);
 
 end.
 

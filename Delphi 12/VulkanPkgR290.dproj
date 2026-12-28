@@ -246,6 +246,7 @@
         <DCCReference Include="..\RunTime_Src\Vulkan_Components_Compute.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_Loader_OBJ.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_STL.pas"/>
+        <DCCReference Include="..\RunTime_Src\Vulkan_EnvironmentMap.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_LoaderStorer_STL.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_Placement.pas"/>
         <DCCReference Include="..\RunTime_Src\Vulkan_ScenePlayer.pas"/>
