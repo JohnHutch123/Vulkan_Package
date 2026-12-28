@@ -116,6 +116,9 @@ begin
   Check('material outlives temporary loader', Near(S.Material.Specular.x, 0.7));
   T := TvgDescriptorArray_Texture(S.ObjectStoreRes.Descriptors[0].Descriptor);
   Check('texture outlives temporary loader', T.TextureData[0].TextureFrame[0].HasTextureSource);
+  Check('loader texture: anisotropic filtering, vgTextureAnisotropy',
+    T.TextureData[0].Sampler.AnisotropyEnable and Near(T.TextureData[0].Sampler.MaxAnisotropy, vgTextureAnisotropy));
+  Check('loader texture: every mip level', T.TextureData[0].Sampler.MaxLod > 100);
   // The loader's own loads go into its object set and leave the data loaded
   // without it: back to the loader's data alone.
   Scene.ClearScene;
