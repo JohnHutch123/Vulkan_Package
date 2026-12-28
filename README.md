@@ -223,8 +223,12 @@ still decoded by PasVulkan and averaged down (`vgDecodeTexturePascal`); a
 progressive JPEG then raises an error saying which decoder it needs.
 
 A loader's textures (`TvgSceneLoaderStorer.AddDescriptor_Texture`) are
-sampled with `TvgTextureSampling.Default`: repeat, linear filtering and
-every mip level. A loader changes that per texture with
+sampled with `TvgTextureSampling.Default`: repeat, linear filtering,
+every mip level and 16x anisotropic filtering (`vgTextureAnisotropy`; 1
+turns it off). Anisotropic filtering keeps a texture seen edge-on from
+shimmering, which MSAA can't do because it only smooths triangle edges.
+The sampler uses no more than the GPU allows, and none where the device
+lacks the `samplerAnisotropy` feature. A loader changes that per texture with
 `TvgDescriptor_Data_Texture.ApplySampling` (a glTF sampler's wrap and
 filter modes, an OBJ map's `-clamp`).
 

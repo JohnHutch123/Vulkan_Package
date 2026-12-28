@@ -83,6 +83,11 @@ var
 
    LocationVKFormat : TvgFormat = R32G32B32_SFLOAT;//R64G64B64_SFLOAT;   send data as float
 
+   { The anisotropic filtering TvgTextureSampling.Default asks for, so every
+     loader texture (OBJ, glTF, VRML...) gets it: 16 (most GPUs' limit); 1
+     turns it off for textures loaded after. }
+   vgTextureAnisotropy : Single = 16.0;
+
 Type
 
   PvgScalarS = ^TvgScalarS;
@@ -377,6 +382,11 @@ Type
     MinFilter    : TvgFilter;
     MipmapMode   : TvgSamplerMipmapMode;
     UseMipmaps   : Boolean;    // False: the full-size image only
+    { Anisotropic filtering: the most texels a pixel may blend along the
+      direction a surface slopes away (a woven band seen edge-on).  1 off;
+      Default vgTextureAnisotropy.  The sampler takes no more than the GPU
+      allows, and none where the device lacks the feature. }
+    Anisotropy   : Single;
     class function Default: TvgTextureSampling; static;
   end;
 
@@ -1602,6 +1612,7 @@ begin
   Result.MinFilter  := FT_LINEAR;
   Result.MipmapMode := MM_LINEAR;
   Result.UseMipmaps := True;
+  Result.Anisotropy := vgTextureAnisotropy;
 end;
 
 Procedure TvgDescriptor_Data_Texture.ApplySampling(const aSampling: TvgTextureSampling);
@@ -1615,6 +1626,11 @@ begin
     fSampler.MaxLod := 1000.0     // VK_LOD_CLAMP_NONE
   else
     fSampler.MaxLod := 0.0;
+  fSampler.AnisotropyEnable := aSampling.Anisotropy > 1.0;
+  If aSampling.Anisotropy > 1.0 then
+    fSampler.MaxAnisotropy := aSampling.Anisotropy
+  else
+    fSampler.MaxAnisotropy := 1.0;
 end;
 
 procedure TvgDescriptor_Data_Texture.SetBorderColor(const Value: TvgBorderColor);

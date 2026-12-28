@@ -33436,6 +33436,8 @@ end;
 
 Function TvgSampler.SetEnabled:Boolean;
   Var I:Integer;
+      AnisoOn  : Boolean;
+      AnisoMax : TvkFloat;
 begin
   Result := Inherited;
   CustomAssert(Result,Format('%s : inherited state change failed',[self.ClassName]),self);
@@ -33444,6 +33446,24 @@ begin
   CustomAssert(assigned(fDevice.VulkanDevice ),'Vulkan Device NOT assigned',Self);
   If fFrameCount=0 then
      fFrameCount := 1;
+
+  //Anisotropic filtering only where the device has the feature turned on
+  //(else the sampler would be invalid), and no more than the GPU allows.
+  AnisoOn  := fAnisotropyEnable and (fMaxAnisotropy > 1.0);
+  AnisoMax := 1.0;
+  If AnisoOn then
+  Begin
+    If assigned(fDevice.Features) then
+      AnisoOn := fDevice.Features.fRequestedFeatures.features.samplerAnisotropy <> VK_FALSE
+    else
+      AnisoOn := assigned(fDevice.VulkanDevice.EnabledFeatures) and
+                 (fDevice.VulkanDevice.EnabledFeatures^.samplerAnisotropy <> VK_FALSE);
+    If AnisoOn then
+      AnisoMax := Min(fMaxAnisotropy,
+                      fDevice.VulkanDevice.PhysicalDevice.Properties.limits.maxSamplerAnisotropy);
+    AnisoOn := AnisoOn and (AnisoMax > 1.0);
+    If not AnisoOn then AnisoMax := 1.0;
+  End;
 
   SetLength(fVulkanSampler,fFrameCount);
   For I:=0 to fFrameCount-1 do
@@ -33456,8 +33476,8 @@ begin
                                                   fAddressModeV,
                                                   fAddressModeW,
                                                   fMipLodBias,
-                                                  fAnisotropyEnable,
-                                                  fMaxAnisotropy,
+                                                  AnisoOn,
+                                                  AnisoMax,
                                                   fCompareEnable,
                                                   fCompareOp,
                                                   fMinLod,
