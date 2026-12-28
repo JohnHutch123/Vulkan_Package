@@ -38,6 +38,7 @@ contains
   Vulkan_WindowVCL in '..\RunTime_Src\Vulkan_WindowVCL.pas',
   Vulkan_DataModule in '..\RunTime_Src\Vulkan_DataModule.pas',
   Vulkan_SceneSummaryVCL in '..\RunTime_Src\Vulkan_SceneSummaryVCL.pas',
-  Vulkan_CommandLineVCL in '..\RunTime_Src\Vulkan_CommandLineVCL.pas';
+  Vulkan_CommandLineVCL in '..\RunTime_Src\Vulkan_CommandLineVCL.pas',
+  Vulkan_LoadOptionsVCL in '..\RunTime_Src\Vulkan_LoadOptionsVCL.pas';
 
 end.

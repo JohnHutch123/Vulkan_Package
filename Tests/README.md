@@ -348,6 +348,18 @@ or the shared `vgMessageCenter`, and a freed centre is let go.
 `Vulkan_CommandLineVCL` is compiled here too.
 Included in RunTests.bat.
 
+## LoadOptionsTest
+
+Load options before a scene file loads. The OBJ loader's options come from
+its published properties (not `FileName` or the base class's), the STL
+loader chooses its own. Values go to text and back, and a bad one is refused
+naming the option. `vgLoadSceneFile` calls `vgSceneLoadOptions` once with the
+file and uses its change; Cancel raises `EvgSceneLoadCancelled` and leaves
+the scene. The last choice is remembered per loader type. The VCL dialog's
+editors, `Apply` (a bad value writes nothing) and Defaults are tested
+without showing it.
+Included in RunTests.bat.
+
 ## InstancingTest
 
 `Vulkan_Instancing` without a device. The placement matrix: pivot onto the

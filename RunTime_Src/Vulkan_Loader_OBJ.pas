@@ -104,6 +104,7 @@ type
     procedure DoLoadScene; override;
   public
     procedure StoreScene; override;
+    class function LoadOptionHint(const aName: string): string; override;
   published
     property FileName: string read fFileName write fFileName;
     { Faces with no normals and smoothing off are flat in the OBJ format, so
@@ -1057,6 +1058,14 @@ begin
     for W in Skipped do
       ReportUnsupported('MTL ' + W + ' maps', 'only the diffuse map (map_Kd) is drawn');
   finally Stores.Free; end;
+end;
+
+class function TvgSceneLoader_OBJ.LoadOptionHint(const aName: string): string;
+begin
+  if SameText(aName, 'SmoothWhenNoNormals') then
+    Result := 'Smooth shade faces that have no normals (scans), not flat.'
+  else
+    Result := '';
 end;
 
 procedure TvgSceneLoader_OBJ.StoreScene;

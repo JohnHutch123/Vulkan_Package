@@ -72,6 +72,10 @@ type
     class function BuildStore(const aMesh: TvgSTLMesh; aWeld: Boolean;
       const aColor: TpvVector4; aTolerance: Single; out aDropped: Integer): TvgSTLObjectStore; overload;
 
+    // The load options: WeldVertices and WeldTolerance (Ascii is for storing).
+    class function LoadOptionNames: TArray<string>; override;
+    class function LoadOptionHint(const aName: string): string; override;
+
     // Vertex colour of loaded meshes, RGBA 0..1.  Light grey by default.
     property Color: TpvVector4 read fColor write fColor;
   published
@@ -238,6 +242,21 @@ begin
   for I := 0 to Result.TriangleCount - 1 do
     Result.FaceNormals[I] := vgSTLTriangleNormal(Result.Positions[3 * I],
       Result.Positions[3 * I + 1], Result.Positions[3 * I + 2]);
+end;
+
+class function TvgSceneLoaderStorer_STL.LoadOptionNames: TArray<string>;
+begin
+  Result := ['WeldVertices', 'WeldTolerance'];
+end;
+
+class function TvgSceneLoaderStorer_STL.LoadOptionHint(const aName: string): string;
+begin
+  if SameText(aName, 'WeldVertices') then
+    Result := 'Merge shared corners, so the mesh is smooth shaded.'
+  else if SameText(aName, 'WeldTolerance') then
+    Result := 'Weld distance in file units; 0 merges only equal corners.'
+  else
+    Result := '';
 end;
 
 procedure TvgSceneLoaderStorer_STL.StoreScene;
