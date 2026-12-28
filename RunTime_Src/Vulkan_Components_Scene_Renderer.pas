@@ -82,6 +82,7 @@ function vgLoadEnvironmentPanorama(const aFileName: string): TvgEnvPanorama;
   calls return the same data. }
 function vgEnvironmentFor(const aFileName: string; aFaceSize: Integer = 128): TvgEnvironmentData;
 
+type
   EvgSceneEditException = class(Exception);
 
   // What an edit layer holds - see TvgScene.GetEditStore.
