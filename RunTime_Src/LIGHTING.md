@@ -69,6 +69,45 @@ for the prebuilt shaders. A shader generator embeds it with
 `vgShadowFactorGLSL(DataExpression, MapName)`, defines `VG_SHADOWS`, and puts
 both ahead of `vgLightingGLSL`.
 
+## Environment (image-based lighting)
+
+The light all round the scene, which physically based shaders reflect and are
+lit by: the way a polished metal gets its look. The renderer always has one:
+
+```pascal
+Renderer.EnvironmentFile      := 'C:\HDRI\studio_small_09_2k.hdr'; // '' = built-in studio
+Renderer.EnvironmentIntensity := 1.0;   // at once
+Renderer.EnvironmentRotation  := 45;    // degrees about up, at once
+```
+
+`EnvironmentFile` is an equirectangular panorama (twice as wide as high, the
+zenith along the top): a Radiance `.hdr`, the usual HDRI download and the best
+choice since its lights are many times brighter than white, or a BMP, PNG or
+JPEG read as light up to 1. Empty (the default) is a built-in photographic
+studio: a soft backdrop over a darker floor, a key softbox front left, a fill
+on the right, a rim behind and a strip overhead. Changing the file deactivates
+the renderer, like `Shadows`; intensity and rotation take effect at once. A
+file that can't be read is reported through `vgMessageCenter` and the studio
+used instead.
+
+When the renderer is enabled `Vulkan_EnvironmentMap` (pure Pascal, no Vulkan)
+builds, once per file for the program (`vgEnvironmentFor`):
+
+- a cube map, RGBA 16-bit float, 128 texels a face, 6 mip levels: level 0 the
+  environment, each smaller level importance-sampled with the GGX lobe of a
+  rougher surface, so level `roughness * 5` is what a surface that rough
+  reflects;
+- nine spherical-harmonic coefficients for the diffuse light.
+
+The cube is set 0 binding 5 (`samplerCube`), its parameters binding 6 (a UBO,
+`vec4 data[16]`: the coefficients, the strength, the top mip level and the
+world-to-map turn that applies `EnvironmentRotation` and the axis
+convention). Both always exist, a 1x1 black cube until the renderer is
+enabled. Shaders include `Environment.glsl` and call `vgEnvDiffuse(N)` and
+`vgEnvSpecular(R, roughness)` (multiply the latter by the split-sum BRDF,
+`F0 * A + B`). The PRO package's glTF materials use them; the OBJ shaders
+don't.
+
 ## Transforms and ownership
 
 Instanced normals use a shared cofactor transform, equivalent in direction to
