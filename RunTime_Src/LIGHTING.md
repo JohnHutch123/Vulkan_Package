@@ -121,6 +121,29 @@ reloading use these identities, so lights with identical names and transforms
 remain independently owned. Do not edit `TvgLight.Identity`; it is CPU ownership
 metadata and is absent from `TvgLightGPUData`.
 
+## Showing where the lights and cameras are
+
+`TvgScene.LightsON` and `CamerasON` (published, default False) draw a small
+wire shape at every light in `Lights` and every camera in `Cameras` except
+the one the scene is drawn with. They show position and direction only:
+LightsON does not change the lighting.
+
+| Marker | Shape |
+|---|---|
+| Point light | small box with a ray out of each face |
+| Spot light | small box with its cone out to the outer angle, inner angle as a circle |
+| Directional light | flat panel with parallel arrows the way the light goes; with no position it stands off the data on the side the light comes from |
+| Other (`ltNone`) | plain box |
+| Camera | box behind the eye, lens opening the way it looks (straight when orthographic), fin on top for up |
+
+Lights are drawn in their own colour, cameras in `CameraMarkerColor`. Size is
+`MarkerSize` (default 0.03) times the diagonal of the data. The markers live
+in `MarkerStore` (LINE_LIST, EditPreview shaders, depth tested), which is out
+of `GetDataBounds` / `ZoomAll`, casts no shadow and cannot be picked. They
+are rebuilt when a load ends, the scene is cleared, an object set moves, or a
+camera is added, edited or made the default; call `UpdateMarkers` after
+editing `Lights` yourself.
+
 ## Shader sources and deployment
 
 `VulkanShaders/Lighting.glsl`, `LightingVertex.glsl` and `ShadowFactor.glsl` are the canonical sources

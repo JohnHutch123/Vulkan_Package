@@ -851,8 +851,22 @@ type
     fPreviewObj       : TvgObject;
     fEditPreviewColor : TpvVector4;
 
+    // LightsON / CamerasON: the shapes that show where the scene's lights
+    // and cameras are, in a store of their own (see UpdateMarkers).
+    fMarkerStore      : TvgObjectStore;
+    fLightsON         : Boolean;
+    fCamerasON        : Boolean;
+    fMarkerSize       : Single;
+    fCameraMarkerColor: TpvVector4;
+    fUpdatingMarkers  : Boolean;
+
     // Tool managers whose Scene is this one (see GetToolManagers).
     fToolManagers     : TList<TvgToolManager>;
+    procedure SetLightsON(const Value: Boolean);
+    procedure SetCamerasON(const Value: Boolean);
+    procedure SetMarkerSize(const Value: Single);
+    function  MarkerSizeStored: Boolean;
+    procedure SetCameraMarkerColor(const Value: TpvVector4);
     Procedure AttachToolManager(aManager: TvgToolManager);
     Procedure DetachToolManager(aManager: TvgToolManager);
 
@@ -894,6 +908,8 @@ type
     Function RunPendingZoom: Boolean;
 
     procedure DefineProperties(Filer: TFiler); override;
+    // LightsON / CamerasON read from the DFM: their markers.
+    procedure Loaded; override;
 
     Function SetDisabled :Boolean; Override;
     Function SetEnabled  :Boolean; Override;
@@ -1156,6 +1172,41 @@ type
    // nil until the first ShowPreview.
    Property PreviewStore     : TvgObjectStore read fPreviewStore;
 
+   // --- Light and camera markers -------------------------------------------
+   //
+   // With LightsON or CamerasON, every light in Lights and every camera in
+   // Cameras but the one the scene draws with is shown by a small wire
+   // shape at its place, turned the way it points:
+   //
+   //   camera       a box with a lens opening the way it looks (a straight
+   //                one for an orthographic camera) and a fin on top for up
+   //   point light  a small box with rays out of each face, all ways
+   //   spot light   a small box with its cone, out to the outer angle, and
+   //                the inner angle's circle inside it
+   //   directional  a flat panel with parallel rays the way the light goes;
+   //                one with no position (0,0,0) stands off the data on the
+   //                side the light comes from
+   //   other        a plain box
+   //
+   // A light is drawn in its own colour, a camera in CameraMarkerColor.
+   // Their size is MarkerSize times the diagonal of the data (and markers),
+   // so they suit a scene of any extent.  They are in a store of their own -
+   // LINE_LIST, the EditPreview shaders, depth tested, casting no shadow -
+   // that is out of GetDataBounds and ZoomAll and cannot be picked.  Only
+   // the shapes: LightsON does not switch the lighting on or off.
+
+   { Draws the markers again from Lights and Cameras.  The scene calls it
+     when a load ends, the scene is cleared, an object set moves, or a
+     camera is added, edited or made the default; call it after changing
+     Lights yourself.  Main thread. }
+   Procedure UpdateMarkers;
+
+   // nil while neither LightsON nor CamerasON is on, or before the scene is ready.
+   Property MarkerStore : TvgObjectStore read fMarkerStore;
+
+   // Light blue by default.
+   Property CameraMarkerColor : TpvVector4 read fCameraMarkerColor write SetCameraMarkerColor;
+
    { The active camera, after adding one named 'Default' when the scene has
      none.  A scene with no camera draws through an identity view, which
      shows almost nothing, so an enabled scene always has one. }
@@ -1197,6 +1248,14 @@ type
    Property WorldOriginX : Double read GetWorldOriginX write SetWorldOriginX;
    Property WorldOriginY : Double read GetWorldOriginY write SetWorldOriginY;
    Property WorldOriginZ : Double read GetWorldOriginZ write SetWorldOriginZ;
+
+   { Show where the lights and the cameras are (see UpdateMarkers): the
+     shapes only, the lighting is not changed.  Default False. }
+   Property LightsON   : Boolean read fLightsON write SetLightsON default False;
+   Property CamerasON  : Boolean read fCamerasON write SetCamerasON default False;
+   { The markers' size, as a fraction of the diagonal of the data.
+     Default 0.03. }
+   Property MarkerSize : Single read fMarkerSize write SetMarkerSize stored MarkerSizeStored;
 
   End;
 
@@ -2026,6 +2085,10 @@ implementation
 
 uses
   Vulkan_MeshGround;
+
+const
+  // TvgScene.MarkerSize's default, a Single like the property.
+  VG_MARKER_SIZE_DEFAULT : Single = 0.03;
 
 // Object sets: a placed light found again in TvgScene.Lights (see below).
 function LightSame(const A, B: TvgLight): Boolean; forward;
@@ -4794,6 +4857,9 @@ begin
     fPlaced       := NewM;
     fPlacedValues := Transform.Placement;
     PlaceLights;
+    // Their markers follow, step by step through a drag.
+    If fScene.LightsON then
+      fScene.UpdateMarkers;
 
     // The model bounds stay as loaded, edits or not: the pivot is a point
     // of them, and moving it would make the whole set jump the next time
@@ -4891,6 +4957,9 @@ begin
     fPreviewStore := nil;
     fPreviewObj   := nil;
   End;
+
+  If fMarkerStore = aDataStore then
+    fMarkerStore := nil;
 end;
 
 Function TvgScene.EnsurePreview: Boolean;
@@ -4962,6 +5031,430 @@ begin
 
   fPreviewObj.Reset;
   NotifyDataChanged(fPreviewStore);
+end;
+
+{ --- Light and camera markers --------------------------------------------- }
+
+type
+  TvgMarkerFrame = record
+    O, F, R, U : TpvVector3D;   // origin; forward, right, up (unit)
+  end;
+
+  // One marker: its segments (pairs of points) and colour.
+  TvgMarkerShape = record
+    Segs  : TArray<TpvVector3D>;
+    Color : TpvVector4;
+  end;
+
+const
+  VG_MARKER_MAX_CONE : Double = 1.3962634015954636;   // 80 degrees: wider draws no cone
+
+// aValue held to aLo..aHi, in Double whatever the arguments' types.
+function vgMarkerClamp(aValue, aLo, aHi: Double): Double;
+begin
+  If aValue < aLo then
+    Result := aLo
+  else if aValue > aHi then
+    Result := aHi
+  else
+    Result := aValue;
+end;
+
+function vgMarkerFrame(const aOrigin, aForward, aUpHint: TpvVector3D): TvgMarkerFrame;
+  Var Ref : TpvVector3D;
+begin
+  Result.O := aOrigin;
+  If aForward.Length > 1e-12 then
+    Result.F := aForward.Normalize
+  else
+    Result.F := vgWorldForward;
+
+  // Any up that is not along the forward direction will do.
+  Ref := aUpHint;
+  If (Ref.Length <= 1e-12) or (Abs(Result.F.Dot(Ref.Normalize)) > 0.99) then
+    Ref := vgWorldUp;
+  If Abs(Result.F.Dot(Ref)) > 0.99 then
+    Ref := vgWorldForward;
+  If Abs(Result.F.Dot(Ref)) > 0.99 then
+    Ref := vgWorldRight;
+
+  Result.R := Result.F.Cross(Ref).Normalize;
+  Result.U := Result.R.Cross(Result.F).Normalize;
+end;
+
+// The point aX right, aY up and aZ forward of the frame's origin.
+function vgMarkerAt(const aFrame: TvgMarkerFrame; aX, aY, aZ: Double): TpvVector3D;
+begin
+  Result := aFrame.O + aFrame.R * aX + aFrame.U * aY + aFrame.F * aZ;
+end;
+
+procedure vgMarkerSeg(aList: TList<TpvVector3D>; const A, B: TpvVector3D);
+begin
+  aList.Add(A);
+  aList.Add(B);
+end;
+
+// The twelve edges of a box about aZ forward of the frame's origin, aHX
+// right, aHY up and aHZ forward each way.
+procedure vgMarkerBox(aList: TList<TpvVector3D>; const aFrame: TvgMarkerFrame;
+                      aZ, aHX, aHY, aHZ: Double);
+  Var C   : array[0..7] of TpvVector3D;
+      I   : Integer;
+begin
+  For I := 0 to 7 do
+    C[I] := vgMarkerAt(aFrame,
+                       IfThen(I and 1 <> 0, aHX, -aHX),
+                       IfThen(I and 2 <> 0, aHY, -aHY),
+                       aZ + IfThen(I and 4 <> 0, aHZ, -aHZ));
+  // Along X, along Y, along Z.
+  For I := 0 to 7 do
+  Begin
+    If I and 1 = 0 then vgMarkerSeg(aList, C[I], C[I or 1]);
+    If I and 2 = 0 then vgMarkerSeg(aList, C[I], C[I or 2]);
+    If I and 4 = 0 then vgMarkerSeg(aList, C[I], C[I or 4]);
+  End;
+end;
+
+// A circle of aRadius about aZ forward of the frame's origin, facing it.
+procedure vgMarkerCircle(aList: TList<TpvVector3D>; const aFrame: TvgMarkerFrame;
+                         aZ, aRadius: Double; aSides: Integer);
+  Var I    : Integer;
+      A, B : Double;
+begin
+  For I := 0 to aSides - 1 do
+  Begin
+    A := 2 * Pi * I / aSides;
+    B := 2 * Pi * (I + 1) / aSides;
+    vgMarkerSeg(aList, vgMarkerAt(aFrame, aRadius * Cos(A), aRadius * Sin(A), aZ),
+                       vgMarkerAt(aFrame, aRadius * Cos(B), aRadius * Sin(B), aZ));
+  End;
+end;
+
+// An arrow from the frame's origin aLength forward.
+procedure vgMarkerArrow(aList: TList<TpvVector3D>; const aFrame: TvgMarkerFrame;
+                        aX, aY, aLength, aHead: Double);
+  Var Tip : TpvVector3D;
+begin
+  Tip := vgMarkerAt(aFrame, aX, aY, aLength);
+  vgMarkerSeg(aList, vgMarkerAt(aFrame, aX, aY, 0), Tip);
+  vgMarkerSeg(aList, Tip, vgMarkerAt(aFrame, aX + aHead, aY, aLength - aHead));
+  vgMarkerSeg(aList, Tip, vgMarkerAt(aFrame, aX - aHead, aY, aLength - aHead));
+  vgMarkerSeg(aList, Tip, vgMarkerAt(aFrame, aX, aY + aHead, aLength - aHead));
+  vgMarkerSeg(aList, Tip, vgMarkerAt(aFrame, aX, aY - aHead, aLength - aHead));
+end;
+
+{ A light's shape, aSize across or so, at aWhere. }
+procedure vgLightMarker(aList: TList<TpvVector3D>; const aLight: TvgLight;
+                        const aWhere: TpvVector3D; aSize: Double);
+  Var Fr    : TvgMarkerFrame;
+      L, A  : Double;
+      I     : Integer;
+begin
+  Fr := vgMarkerFrame(aWhere, aLight.Direction, vgWorldUp);
+  Case aLight.LightType of
+    ltPoint:
+      Begin
+        // A small box shining every way: a ray out of each face.
+        vgMarkerBox(aList, Fr, 0, 0.2 * aSize, 0.2 * aSize, 0.2 * aSize);
+        vgMarkerSeg(aList, vgMarkerAt(Fr,  0.2 * aSize, 0, 0), vgMarkerAt(Fr,  0.6 * aSize, 0, 0));
+        vgMarkerSeg(aList, vgMarkerAt(Fr, -0.2 * aSize, 0, 0), vgMarkerAt(Fr, -0.6 * aSize, 0, 0));
+        vgMarkerSeg(aList, vgMarkerAt(Fr, 0,  0.2 * aSize, 0), vgMarkerAt(Fr, 0,  0.6 * aSize, 0));
+        vgMarkerSeg(aList, vgMarkerAt(Fr, 0, -0.2 * aSize, 0), vgMarkerAt(Fr, 0, -0.6 * aSize, 0));
+        vgMarkerSeg(aList, vgMarkerAt(Fr, 0, 0,  0.2 * aSize), vgMarkerAt(Fr, 0, 0,  0.6 * aSize));
+        vgMarkerSeg(aList, vgMarkerAt(Fr, 0, 0, -0.2 * aSize), vgMarkerAt(Fr, 0, 0, -0.6 * aSize));
+      End;
+
+    ltSpot:
+      Begin
+        // A small box with its cone, out to the outer angle, and the inner
+        // angle's circle inside it.
+        vgMarkerBox(aList, Fr, -0.15 * aSize, 0.15 * aSize, 0.15 * aSize, 0.15 * aSize);
+        L := 1.2 * aSize;
+        A := L * Tan(vgMarkerClamp(aLight.OuterConeAngle, 0.02, VG_MARKER_MAX_CONE));
+        For I := 0 to 3 do
+          vgMarkerSeg(aList, Fr.O, vgMarkerAt(Fr, A * Cos(I * Pi / 2), A * Sin(I * Pi / 2), L));
+        vgMarkerCircle(aList, Fr, L, A, 24);
+        If (aLight.InnerConeAngle > 0) and (aLight.InnerConeAngle < aLight.OuterConeAngle) then
+          vgMarkerCircle(aList, Fr, L, L * Tan(vgMarkerClamp(aLight.InnerConeAngle, 0, VG_MARKER_MAX_CONE)), 16);
+      End;
+
+    ltDirectional:
+      Begin
+        // A flat panel with parallel rays the way the light goes.
+        vgMarkerBox(aList, Fr, 0, 0.4 * aSize, 0.4 * aSize, 0.03 * aSize);
+        vgMarkerArrow(aList, Fr, 0, 0, 1.2 * aSize, 0.15 * aSize);
+        vgMarkerArrow(aList, Fr,  0.25 * aSize,  0.25 * aSize, 0.8 * aSize, 0.1 * aSize);
+        vgMarkerArrow(aList, Fr, -0.25 * aSize,  0.25 * aSize, 0.8 * aSize, 0.1 * aSize);
+        vgMarkerArrow(aList, Fr,  0.25 * aSize, -0.25 * aSize, 0.8 * aSize, 0.1 * aSize);
+        vgMarkerArrow(aList, Fr, -0.25 * aSize, -0.25 * aSize, 0.8 * aSize, 0.1 * aSize);
+      End;
+  else
+    vgMarkerBox(aList, Fr, 0, 0.25 * aSize, 0.25 * aSize, 0.25 * aSize);
+  End;
+end;
+
+{ A camera's shape: a box behind its eye, a lens opening the way it looks
+  (straight for an orthographic camera), and a fin on top for up. }
+procedure vgCameraMarker(aList: TList<TpvVector3D>; aCamera: TvgCamera; aSize: Double);
+  Var Fr        : TvgMarkerFrame;
+      L, H0, H, W, Asp : Double;
+      I         : Integer;
+      Near, Far : array[0..3] of TpvVector3D;
+begin
+  Fr := vgMarkerFrame(aCamera.Position, aCamera.Target - aCamera.Position, aCamera.UpVector);
+
+  // The body, behind the eye.
+  vgMarkerBox(aList, Fr, -0.35 * aSize, 0.2 * aSize, 0.25 * aSize, 0.35 * aSize);
+
+  // The lens: from a small square at the eye out by L.
+  Asp := aCamera.AspectRatio;
+  If not (Asp > 0) then Asp := 4 / 3;     // NaN too
+  Asp := vgMarkerClamp(Asp, 0.25, 4);
+  L  := 0.6 * aSize;
+  H0 := 0.12 * aSize;
+  If aCamera.ProjectionType = ptOrthographic then
+    H := H0
+  else
+    H := H0 + L * Tan(vgMarkerClamp(aCamera.FieldOfView, 1, 150) * (Pi / 360));   // half the angle, in radians
+  W := H * Asp;
+  For I := 0 to 3 do
+  Begin
+    Near[I] := vgMarkerAt(Fr, IfThen(I in [0, 3], -H0 * Asp, H0 * Asp), IfThen(I < 2, -H0, H0), 0);
+    Far[I]  := vgMarkerAt(Fr, IfThen(I in [0, 3], -W, W),             IfThen(I < 2, -H, H),   L);
+  End;
+  For I := 0 to 3 do
+  Begin
+    vgMarkerSeg(aList, Near[I], Near[(I + 1) mod 4]);
+    vgMarkerSeg(aList, Far[I],  Far[(I + 1) mod 4]);
+    vgMarkerSeg(aList, Near[I], Far[I]);
+  End;
+
+  // The fin on top: up.
+  vgMarkerSeg(aList, vgMarkerAt(Fr, -0.12 * aSize, 0.25 * aSize, -0.35 * aSize),
+                     vgMarkerAt(Fr,  0,            0.45 * aSize, -0.35 * aSize));
+  vgMarkerSeg(aList, vgMarkerAt(Fr,  0,            0.45 * aSize, -0.35 * aSize),
+                     vgMarkerAt(Fr,  0.12 * aSize, 0.25 * aSize, -0.35 * aSize));
+end;
+
+// A light's colour at full strength, so a dim light still shows.
+function vgLightMarkerColor(const aLight: TvgLight): TpvVector4;
+  Var M : Double;
+begin
+  M := aLight.Color.x;
+  If aLight.Color.y > M then M := aLight.Color.y;
+  If aLight.Color.z > M then M := aLight.Color.z;
+  If (aLight.LightType = ltNone) or not (M > 1e-6) then
+    Exit(TpvVector4.Create(0.8, 0.8, 0.8, 1));
+  Result := TpvVector4.Create(vgMarkerClamp(aLight.Color.x / M, 0, 1),
+                              vgMarkerClamp(aLight.Color.y / M, 0, 1),
+                              vgMarkerClamp(aLight.Color.z / M, 0, 1), 1);
+end;
+
+procedure TvgScene.Loaded;
+begin
+  inherited;
+  UpdateMarkers;
+end;
+
+procedure TvgScene.SetLightsON(const Value: Boolean);
+begin
+  If fLightsON = Value then exit;
+  fLightsON := Value;
+  UpdateMarkers;
+end;
+
+procedure TvgScene.SetCamerasON(const Value: Boolean);
+begin
+  If fCamerasON = Value then exit;
+  fCamerasON := Value;
+  UpdateMarkers;
+end;
+
+procedure TvgScene.SetMarkerSize(const Value: Single);
+begin
+  If (Value <= 0) or (fMarkerSize = Value) then exit;
+  fMarkerSize := Value;
+  UpdateMarkers;
+end;
+
+function TvgScene.MarkerSizeStored: Boolean;
+begin
+  // Against a Single: 0.03 as a literal is Extended, and never equal.
+  Result := fMarkerSize <> VG_MARKER_SIZE_DEFAULT;
+end;
+
+procedure TvgScene.SetCameraMarkerColor(const Value: TpvVector4);
+begin
+  fCameraMarkerColor := Value;
+  UpdateMarkers;
+end;
+
+Procedure TvgScene.UpdateMarkers;
+  Var Markers  : TList<TvgMarkerShape>;
+      Segs     : TList<TpvVector3D>;
+      M        : TvgMarkerShape;
+      I        : Integer;
+      Lt       : TvgLight;
+      Cam      : TvgCamera;
+      Active   : TvgCamera;
+      Lo, Hi   : TpvVector3D;
+      HaveData : Boolean;
+      Box      : TvgAABB;
+      Centre   : TpvVector3D;
+      Diag     : Double;
+      Size     : Double;
+      Where    : TpvVector3D;
+      Obj      : TvgObject;
+      None     : TArray<TpvVector3D>;
+
+  procedure Grow(const P: TpvVector3D);
+  begin
+    Box.GrowPoint(P.x, P.y, P.z);
+  end;
+
+begin
+  If fUpdatingMarkers then exit;
+  If (csDestroying in ComponentState) or (csLoading in ComponentState) then exit;
+  If TThread.CurrentThread.ThreadID <> MainThreadID then exit;
+
+  If not (fLightsON or fCamerasON) then
+  Begin
+    // Off: nothing left in the scene.
+    If assigned(fMarkerStore) and assigned(fSceneData) and
+       (fSceneData.IndexOf(fMarkerStore) >= 0) then
+    Begin
+      fUpdatingMarkers := True;
+      try
+        RemoveDataStore(fMarkerStore);    // ForgetEditStore clears the field
+      finally
+        fUpdatingMarkers := False;
+      end;
+    End;
+    fMarkerStore := nil;
+    exit;
+  End;
+
+  // A load puts them back when it ends (NotifySceneReady).
+  If fSceneState <> SS_READY then exit;
+
+  fUpdatingMarkers := True;
+  Markers := TList<TvgMarkerShape>.Create;
+  Segs    := TList<TpvVector3D>.Create;
+  BeginUpdate;
+  try
+    // How big to draw them: from the data, with the markers themselves for
+    // a scene that has none, or whose lights stand well away from it.
+    Box.Reset;
+    HaveData := GetDataBounds(Lo, Hi);
+    If HaveData then
+    Begin
+      Grow(Lo);
+      Grow(Hi);
+    End;
+    Active := nil;
+    If assigned(fCameras) then
+      Active := fCameras.GetActiveCamera;
+    If fLightsON and assigned(fLights) then
+      For I := 0 to fLights.Count - 1 do
+        If fLights[I].LightType <> ltDirectional then
+          Grow(fLights[I].Position);
+    If fCamerasON and assigned(fCameras) then
+      For I := 0 to fCameras.Count - 1 do
+      Begin
+        Cam := fCameras[I].Camera;
+        If assigned(Cam) and (Cam <> Active) then
+          Grow(Cam.Position);
+      End;
+    Diag := 0;
+    If Box.Valid then
+      Diag := 2 * Box.Radius;
+    If not (Diag > 1e-9) then
+      Diag := 1;
+    Size := fMarkerSize * Diag;
+    If HaveData then
+      Centre := (Lo + Hi) * 0.5
+    else if Box.Valid then
+      Centre := TpvVector3D.Create(Box.Centre.x, Box.Centre.y, Box.Centre.z)
+    else
+      Centre := TpvVector3D.Create(0, 0, 0);
+
+    If fLightsON and assigned(fLights) then
+      For I := 0 to fLights.Count - 1 do
+      Begin
+        Lt    := fLights[I];
+        Where := Lt.Position;
+        // A directional light has a direction and no place.  One with no
+        // position stands off the data on the side the light comes from.
+        If (Lt.LightType = ltDirectional) and (Where.Length = 0) then
+        Begin
+          If Lt.Direction.Length > 1e-12 then
+            Where := Centre - Lt.Direction.Normalize * (0.5 * Diag + 2 * Size)
+          else
+            Where := Centre;
+        End;
+        Segs.Clear;
+        vgLightMarker(Segs, Lt, Where, Size);
+        M.Segs  := Segs.ToArray;
+        M.Color := vgLightMarkerColor(Lt);
+        Markers.Add(M);
+      End;
+
+    If fCamerasON and assigned(fCameras) then
+      For I := 0 to fCameras.Count - 1 do
+      Begin
+        Cam := fCameras[I].Camera;
+        // Not the one the scene is seen through: it would sit on the eye.
+        If not assigned(Cam) or (Cam = Active) then Continue;
+        Segs.Clear;
+        vgCameraMarker(Segs, Cam, Size);
+        M.Segs  := Segs.ToArray;
+        M.Color := fCameraMarkerColor;
+        Markers.Add(M);
+      End;
+
+    If not assigned(fMarkerStore) then
+    Begin
+      If Markers.Count = 0 then exit;
+
+      fMarkerStore := TvgObjectStore.Create(nil);   // the scene owns it once added
+      fMarkerStore.SetupVertexAttributes([vdtPosition, vdtColor]);
+      fMarkerStore.SetIndexType(itUInt32);
+      fMarkerStore.Topology     := LINE_LIST;
+      fMarkerStore.BaseVertName := fEditShaderPrefix + 'Preview';
+      fMarkerStore.BaseFragName := fEditShaderPrefix + 'Preview';
+      fMarkerStore.LineWidth    := fEditLineWidth;
+      fMarkerStore.InDataBounds := False;     // not data: out of ZoomAll
+      fMarkerStore.CastShadows  := False;
+      If not AddDataStoreLive(fMarkerStore) then
+      Begin
+        FreeAndNil(fMarkerStore);
+        exit;
+      End;
+    End;
+
+    // One object per marker, refilled in place; any left over emptied.
+    For I := 0 to Markers.Count - 1 do
+    Begin
+      If I < fMarkerStore.GetObjectCount then
+        Obj := fMarkerStore.GetObjectItem(I)
+      else
+        Obj := fMarkerStore.AddObject(False);
+      Obj.Selectable := False;
+      fMarkerStore.RefillSegments(Obj, Markers[I].Segs, Markers[I].Color);
+    End;
+    None := nil;
+    For I := Markers.Count to fMarkerStore.GetObjectCount - 1 do
+    Begin
+      Obj := fMarkerStore.GetObjectItem(I);
+      If Obj.VertexCount > 0 then
+        fMarkerStore.RefillSegments(Obj, None);
+    End;
+  finally
+    EndUpdate;
+    Segs.Free;
+    Markers.Free;
+    fUpdatingMarkers := False;
+  end;
 end;
 
 Function TvgScene.GetEditStore(aKind: TvgEditLayerKind): TvgObjectStore;
@@ -5173,6 +5666,9 @@ begin
   // A loader may add cameras off the main thread; the window repaints on
   // its next frame then.
   If TThread.CurrentThread.ThreadID <> MainThreadID then exit;
+  // A camera added, edited or made the default (the one drawn with is
+  // the one not marked).
+  UpdateMarkers;
   If not assigned(fRendererList) then exit;
   For I := 0 to fRendererList.Count - 1 do
   Begin
@@ -5279,6 +5775,8 @@ end;
 
 Procedure TvgScene.NotifyObjectSetChanged(aSet: TvgObjectSet);
 begin
+  // Loaded, cleared or moved: its lights with it.
+  UpdateMarkers;
   If assigned(fOnObjectSetChanged) then
     fOnObjectSetChanged(Self, aSet);
 end;
@@ -5364,6 +5862,7 @@ end;
 Procedure TvgScene.NotifySceneReady;
   Var I : Integer;
 begin
+  UpdateMarkers;
   If not assigned(fExtensions) then exit;
   For I := 0 to fExtensions.Count - 1 do
     fExtensions[I].SceneReady;
@@ -5434,6 +5933,7 @@ begin
   FillChar(fEditStores, SizeOf(fEditStores), 0);
   fPreviewStore := nil;
   fPreviewObj   := nil;
+  fMarkerStore  := nil;
 
   // STEP 4: Request rebuild of ALL frames
   if Assigned(fRendererList) then
@@ -5517,6 +6017,9 @@ begin
   fEditShaderPrefix := 'Edit';
   fEditPreviewColor := TpvVector4.Create(1, 1, 1, 1);    // white
 
+  fMarkerSize        := VG_MARKER_SIZE_DEFAULT;
+  fCameraMarkerColor := TpvVector4.Create(0.3, 0.8, 1, 1);   // light blue
+
   fZoomAllOnLoad    := True;
 
   fPlayer := TvgScenePlayer.Create(Self);
@@ -5565,6 +6068,7 @@ begin
   FillChar(fEditStores, SizeOf(fEditStores), 0);
   fPreviewStore := nil;
   fPreviewObj   := nil;
+  fMarkerStore  := nil;
 
   If assigned(fCameras) then
      FreeAndNil(fCameras);
