@@ -91,7 +91,7 @@ Renderer.EnvironmentRotation  := 45;    // degrees about up, at once
 zenith along the top): a Radiance `.hdr`, the usual HDRI download and the best
 choice since its lights are many times brighter than white, or a BMP, PNG or
 JPEG read as light up to 1. Empty (the default) is a built-in photographic
-studio: a soft backdrop over a darker floor, a key softbox front left, a fill
+studio (light averaging about 1.4, so a gold looks as in the Khronos viewer at intensity 1): a soft backdrop over a darker floor, a key softbox front left, a fill
 on the right, a rim behind and a strip overhead. Changing the file deactivates
 the renderer, like `Shadows`; intensity and rotation take effect at once. A
 file that can't be read is reported through `vgMessageCenter` and the studio
