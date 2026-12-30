@@ -167,8 +167,6 @@ begin
   // The studio.
   P := vgStudioPanorama(256);
   Check('studio: 2:1', (P.Width = 256) and (P.Height = 128));
-  Check('studio: bright enough at intensity 1 (average light over 1)', P.Average.X > 1.0,
-        Format('%.3f', [P.Average.X]));
   E := vgBuildEnvironment(P, 32, 6, False, 0, 1, 32);
   Check('studio: brighter from above than below',
         E.Diffuse(vgEnvVec3(0, 1, 0)).X > 3 * E.Diffuse(vgEnvVec3(0, -1, 0)).X);

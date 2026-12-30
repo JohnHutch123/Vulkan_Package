@@ -605,14 +605,14 @@ begin
       D := PanoDirection((X + 0.5) / aWidth, (Y + 0.5) / H);
       Up := D.Y;
       // The backdrop: lighter overhead, a soft sweep into a darker floor.
-      Back := 0.60 + 0.45 * SmoothStep(-0.05, 0.9, Up);
-      Back := Back * (0.30 + 0.70 * SmoothStep(-0.35, 0.05, Up));
+      Back := 0.30 + 0.25 * SmoothStep(-0.05, 0.9, Up);
+      Back := Back * (0.25 + 0.75 * SmoothStep(-0.35, 0.05, Up));
       R := Back * 1.00; G := Back * 0.98; B := Back * 0.95;
       // Softboxes (neutral white): key, fill, rim, overhead strip.
-      Box := 7.0 * Softbox(D, -40, 25, 35, 25) +
-             3.0 * Softbox(D,  60, 15, 28, 22) +
-             4.0 * Softbox(D, 170, 20, 10, 28) +
-             3.0 * Softbox(D,   0, 75, 60,  8);
+      Box := 7.0 * Softbox(D, -40, 25, 28, 20) +
+             2.5 * Softbox(D,  60, 15, 22, 18) +
+             4.0 * Softbox(D, 170, 20,  8, 25) +
+             3.0 * Softbox(D,   0, 75, 60,  6);
       I := (Y * aWidth + X) * 3;
       Result.Pixels[I]     := R + Box;
       Result.Pixels[I + 1] := G + Box;
