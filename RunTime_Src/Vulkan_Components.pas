@@ -6660,6 +6660,19 @@ TvgBaseComponent = class(TComponent)
     For code that only holds the TpvVulkanDevice, e.g. TvgComputeEngine. }
   function vgPipelineCacheFor(aDevice: TpvVulkanDevice): TVkPipelineCache;
 
+  { True for the 8-bit sRGB colour formats (R8G8B8A8_SRGB, B8G8R8A8_SRGB...):
+    the GPU encodes what a shader writes, and blits from a UNORM image are
+    encoded too. }
+  function vgIsSRGBFormat(aFormat: TVkFormat): Boolean;
+
+  { Which of a surface's formats a swap chain with SRGB set takes when no
+    ImagesColorSpaces are listed: the first 8-bit sRGB format with the
+    sRGB non-linear colour space, so the shaders' linear light is shown
+    with the display's gamma (B8G8R8A8_UNORM, often listed first on Windows,
+    shows it uncorrected: too dark and too saturated).  Without aSRGB, or
+    when none is offered, the first format (-1 for none). }
+  function vgChooseSurfaceFormat(const aFormats: array of TVkSurfaceFormatKHR; aSRGB: Boolean): Integer;
+
 var
   { Overrides the folder vgUserDataFolder returns, when not ''. }
   vgUserDataRoot : string = '';
@@ -12830,9 +12843,13 @@ Function TvgSwapChain.SetEnabled: Boolean;
                 End;
               End;
 
-            //last fall back to the first provided by the device
-            fImageFormat:= fSurface.fVkSurfaceFormatKHRs[0].format ;
-            fColorSpace := fSurface.fVkSurfaceFormatKHRs[0].colorSpace;
+            //otherwise an sRGB format when SRGB is set (the device's first
+            //is often B8G8R8A8_UNORM, which shows linear light uncorrected),
+            //else the first provided by the device
+            J := vgChooseSurfaceFormat(fSurface.fVkSurfaceFormatKHRs, fSRGB);
+            If J < 0 then J := 0;
+            fImageFormat:= fSurface.fVkSurfaceFormatKHRs[J].format ;
+            fColorSpace := fSurface.fVkSurfaceFormatKHRs[J].colorSpace;
 
           End;
 
@@ -13892,6 +13909,27 @@ begin
   fRenderingMode := Value;
 
   FlagRebuildALLFrames;
+end;
+
+function vgIsSRGBFormat(aFormat: TVkFormat): Boolean;
+begin
+  Result := (aFormat = VK_FORMAT_R8G8B8A8_SRGB) or (aFormat = VK_FORMAT_B8G8R8A8_SRGB) or
+            (aFormat = VK_FORMAT_A8B8G8R8_SRGB_PACK32) or (aFormat = VK_FORMAT_R8G8B8_SRGB) or
+            (aFormat = VK_FORMAT_B8G8R8_SRGB);
+end;
+
+function vgChooseSurfaceFormat(const aFormats: array of TVkSurfaceFormatKHR; aSRGB: Boolean): Integer;
+var
+  I : Integer;
+begin
+  if Length(aFormats) = 0 then
+    Exit(-1);
+  if aSRGB then
+    for I := 0 to High(aFormats) do
+      if vgIsSRGBFormat(aFormats[I].format) and
+         (aFormats[I].colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) then
+        Exit(I);
+  Result := 0;
 end;
 
 function vgFormatHasStencil(aFormat: TVkFormat): Boolean;
@@ -28141,7 +28179,14 @@ begin
     fUIImageBuffer.Name := Format('HUD_Atlas_%d', [fFrameIndex]);
     fUIImageBuffer.Linker := fLinker;
     fUIImageBuffer.FrameBufferAttachmentON := False;
-    fUIImageBuffer.Format := R8G8B8A8_UNORM;
+    // The atlas holds sRGB-coded pixels.  Blitted to an sRGB window from a
+    // UNORM image they would be encoded a second time (washed out), so the
+    // atlas is sRGB too when the window is: the blit then copies them as
+    // they are.
+    if Assigned(fLinker.SwapChain) and vgIsSRGBFormat(fLinker.SwapChain.ImageFormat) then
+      fUIImageBuffer.Format := R8G8B8A8_SRGB
+    else
+      fUIImageBuffer.Format := R8G8B8A8_UNORM;
     fUIImageBuffer.ImageWidth := HUD_ATLAS_WIDTH;
     fUIImageBuffer.ImageHeight := HUD_ATLAS_HEIGHT;
     fUIImageBuffer.Samples := COUNT_01_BIT;

@@ -376,6 +376,14 @@ parameters at once; an unreadable file falls back to the studio; the
 properties stream, defaults not stored.
 Included in RunTests.bat.
 
+## SurfaceFormatTest
+
+The window format a swap chain picks, without a device. With `SRGB` set and
+no `ImagesColorSpaces`, the first 8-bit sRGB format in the sRGB non-linear
+colour space, also when the GPU lists `B8G8R8A8_UNORM` first; otherwise the
+first format, and -1 for none. `vgIsSRGBFormat`.
+Included in RunTests.bat.
+
 ## InstancingTest
 
 `Vulkan_Instancing` without a device. The placement matrix: pivot onto the

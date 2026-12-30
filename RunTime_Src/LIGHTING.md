@@ -71,6 +71,13 @@ both ahead of `vgLightingGLSL`.
 
 ## Environment (image-based lighting)
 
+Light is worked out in linear units and the window shows it through an sRGB
+format, which applies the display's gamma: a `TvgSwapChain` with `SRGB` set
+(the default) and no `ImagesColorSpaces` listed takes the first 8-bit sRGB
+format the GPU offers (`vgChooseSurfaceFormat`), even when, as on Windows,
+`B8G8R8A8_UNORM` is listed first. In a UNORM window lit scenes look too dark
+and too saturated.
+
 The light all round the scene, which physically based shaders reflect and are
 lit by: the way a polished metal gets its look. The renderer always has one:
 
