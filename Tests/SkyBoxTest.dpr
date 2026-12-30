@@ -424,7 +424,7 @@ var
 
   function FaceSize: Integer;
   begin
-    if Assigned(Cube) then Result := Cube.Environment.FaceSize else Result := -1;
+    if (Cube <> nil) then Result := Cube.Environment.FaceSize else Result := -1;
   end;
 
 begin
@@ -457,11 +457,11 @@ begin
     Sky.Mode    := skmEnvironment;
     Sky.Visible := True;
     Check('environment: in the scene', Assigned(Sky.Store) and (Scene.SceneData.IndexOf(Sky.Store) >= 0), True);
-    Check('environment: one cube, no panoramas', Assigned(Cube), True);
+    Check('environment: one cube, no panoramas', (Cube <> nil), True);
     Check('environment: the scene''s renderer', Sky.EnvironmentRenderer = Eng, True);
     Check('environment: the studio, at the resolution', FaceSize = 128, True);
-    Check('environment: every mip level', Assigned(Cube) and (Cube.Environment.MipCount = 8), True);
-    Check('environment: one cube for every frame', Assigned(Cube) and Cube.SharedFrameData, True);
+    Check('environment: every mip level', (Cube <> nil) and (Cube.Environment.MipCount = 8), True);
+    Check('environment: one cube for every frame', (Cube <> nil) and Cube.SharedFrameData, True);
     Check('environment: still three vertices', Sky.Store.GetObjectItem(0).VertexCount = 3, True);
     Check('environment: never culled', Sky.Store.GetObjectCullMode(0) = cmNever, True);
     Sky.EnvironmentBlur := 2;
