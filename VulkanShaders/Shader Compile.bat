@@ -49,6 +49,8 @@ call :Build "OBJShadow.vert" "OBJShadowInst_vert.spv" -DVG_INSTANCED
 :: the sky is never picked: one fragment shader
 call :Vert  SkyBox                 SkyBox.vert
 call :Build "SkyBox.frag" "SkyBox_frag.spv"
+:: environment mode: the renderer's environment behind the scene
+call :Build "SkyBoxEnv.frag" "SkyBoxEnv_frag.spv"
 :: puts a stereo pair together in the window (Vulkan_StereoComposite)
 call :Build "StereoComposite.vert" "StereoComposite_vert.spv"
 call :Build "StereoDistort.frag"   "StereoDistort_frag.spv"

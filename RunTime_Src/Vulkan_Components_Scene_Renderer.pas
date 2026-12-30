@@ -755,6 +755,11 @@ type
       outside one.  For an undo history. }
     procedure ObjectSetTransformChanged(aSet: TvgObjectSet; const aOld: TvgSetPlacement); virtual;
 
+    { aRenderer, which draws this scene, has a different environment: its
+      EnvironmentFile changed, or it was linked to the scene.  The sky's
+      environment mode (Vulkan_SkyBox) shows it. }
+    procedure EnvironmentChanged(aRenderer: TvgBaseRenderEngine); virtual;
+
     property Scene : TvgScene read fScene;
   end;
 
@@ -1139,6 +1144,9 @@ type
    { Every extension's MoveTo(aTarget) - vgAppendSceneFile calls it before
      moving this scene's stores into aTarget. }
    Procedure MoveExtensionsTo(aTarget: TvgScene);
+   { Every extension's EnvironmentChanged(aRenderer) - the renderer calls it
+     when its EnvironmentFile changes or it is linked to this scene. }
+   Procedure NotifyEnvironmentChanged(aRenderer: TvgBaseRenderEngine);
 
    Property OnMouseOver  : TvgSceneMouseOverObject read fOnMouseOver write SetOnMouseOver;
 
@@ -4128,6 +4136,10 @@ procedure TvgSceneExtension.ObjectSetTransformChanged(aSet: TvgObjectSet; const 
 begin
 end;
 
+procedure TvgSceneExtension.EnvironmentChanged(aRenderer: TvgBaseRenderEngine);
+begin
+end;
+
 { TvgSetPlacement }
 
 class function TvgSetPlacement.Default: TvgSetPlacement;
@@ -4855,6 +4867,14 @@ begin
     fExtensions[I].MoveTo(aTarget);
   If assigned(fPlayer) then
      fPlayer.MoveTo(aTarget.Player);
+end;
+
+Procedure TvgScene.NotifyEnvironmentChanged(aRenderer: TvgBaseRenderEngine);
+  Var I : Integer;
+begin
+  If not assigned(fExtensions) or (csDestroying in ComponentState) then exit;
+  For I := 0 to fExtensions.Count - 1 do
+    fExtensions[I].EnvironmentChanged(aRenderer);
 end;
 
 Procedure TvgScene.RegisterStoreObjects(aDataStore: TvgObjectStore);
@@ -8891,6 +8911,9 @@ begin
   SetActiveState(False);
   fEnvironmentFile := Value;
   FlagRebuildALLFrames;
+  // A sky showing the environment follows it.
+  If assigned(fScene) and not (csLoading in ComponentState) then
+    fScene.NotifyEnvironmentChanged(Self);
 end;
 
 procedure TvgRenderEngine.SetEnvironmentIntensity(const Value: Double);
@@ -9343,6 +9366,8 @@ begin
   Begin
      fScene.FreeNotification(self) ;
      fScene.ConnectRenderEngine(Self);
+     If not (csLoading in ComponentState) then
+       fScene.NotifyEnvironmentChanged(Self);
   End;
 end;
 

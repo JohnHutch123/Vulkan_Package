@@ -945,6 +945,7 @@ begin
     1 : Sky.Mode := skmAuto;
     2 : Sky.Mode := skmDay;
     3 : Sky.Mode := skmNight;
+    4 : Sky.Mode := skmEnvironment;    // the renderer's EnvironmentFile
   End;
   // For a model whose up axis is not the package's: Z up turns the sky's
   // ground to the XY plane.  The camera is turned with it, or the turned sky

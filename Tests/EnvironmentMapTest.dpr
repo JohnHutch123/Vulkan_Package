@@ -175,6 +175,44 @@ begin
   Writeln;
 end;
 
+// The sky's background cube: the panorama at every level, in the same
+// axes and with the same level 0 as the lighting cube.
+procedure TestBackground;
+var
+  P       : TvgEnvPanorama;
+  B, E    : TvgEnvironmentData;
+  F, X, Y : Integer;
+  A, C    : TvgEnvVec3;
+  Diff    : Double;
+begin
+  Writeln('--- background cube ---');
+  Check('face: a quarter of the width', vgBackgroundFaceSize(4096, 1024) = 1024);
+  Check('face: rounded up to a power of two', vgBackgroundFaceSize(1000, 1024) = 256);
+  Check('face: no more than asked', vgBackgroundFaceSize(8192, 1024) = 1024);
+  Check('face: at least 16', vgBackgroundFaceSize(8, 1024) = 16);
+
+  P := vgStudioPanorama(256);
+  B := vgBuildBackgroundCube(P, 32);
+  E := vgBuildEnvironment(P, 32, 6, False, 0, 1, 16);
+  Check('every level down to 1 x 1', (B.FaceSize = 32) and (B.MipCount = 6));
+  Check('the size of the cube data', Length(B.Cube) = 6 * 8 * (32*32 + 16*16 + 8*8 + 4*4 + 2*2 + 1));
+  Diff := 0;
+  for F := 0 to 5 do
+    for Y := 0 to 31 do
+      for X := 0 to 31 do
+      begin
+        A := B.Texel(F, 0, X, Y);
+        C := E.Texel(F, 0, X, Y);
+        Diff := Max(Diff, Abs(A.X - C.X) + Abs(A.Y - C.Y) + Abs(A.Z - C.Z));
+      end;
+  Check('level 0 is the lighting cube''s level 0', Diff < 1e-3, Format('%.5f', [Diff]));
+  A := B.Texel(2, 5, 0, 0);
+  C := B.Texel(3, 5, 0, 0);
+  Check('the smallest level: the studio brighter above', A.Y > C.Y);
+  Check('nothing from an empty panorama', vgBuildBackgroundCube(Default(TvgEnvPanorama), 32).IsEmpty);
+  Writeln;
+end;
+
 procedure TestHDR;
 var
   M    : TMemoryStream;
@@ -337,6 +375,7 @@ begin
   try
     TestHalf;
     TestBuild;
+    TestBackground;
     TestHDR;
     TestRenderer;
   except

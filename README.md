@@ -314,6 +314,14 @@ The sky's up is the package's axis convention; `UpAxis` (`skuWorld`, `skuYUp`, `
 for a model whose own up axis is the other one. Follow it with `AlignCamera`, which turns the camera to
 the sky's up; on its own a turned sky is seen side-on.
 
+`Mode := skmEnvironment` shows the renderer's environment instead (`EnvironmentFile`, or the built-in
+studio): the HDRI the models are lit by and reflect, with no sun or moon, turned by
+`EnvironmentRotation` and as bright as `EnvironmentIntensity`, so the background lines up with the
+reflections. It is drawn from a cube of its own at about the panorama's detail (up to
+`EnvironmentResolution`, 1024 a face); `EnvironmentBlur` (0..1) softens it as the Khronos viewer's
+background blur does, and `EnvironmentToneMapping` (on) matches the glTF materials' tone mapping.
+Changing the renderer's `EnvironmentFile` brings the sky round to the new file.
+
 ### High-resolution capture (`vgCaptureScene`)
 
 `vgCaptureScene(Linker, Width, Height, BandProc, Error)` (`Vulkan_Capture`) draws the scene again at any
