@@ -302,15 +302,18 @@ object TestVulkan: TTestVulkan
       Left = 160
       Top = 423
       Width = 129
-      Height = 99
-      Hint = 'The scene'#39's sky (Vulkan_SkyBox).  Auto follows the clock.'
+      Height = 116
+      Hint = 
+        'The scene'#39's sky (Vulkan_SkyBox).  Auto follows the clock.  Env' +
+        'ironment shows the renderer'#39's EnvironmentFile.'
       Caption = 'Sky'
       ItemIndex = 0
       Items.Strings = (
         'Off'
         'Auto (clock)'
         'Day'
-        'Night')
+        'Night'
+        'Environment')
       ParentShowHint = False
       ShowHint = True
       TabOrder = 26
@@ -318,7 +321,7 @@ object TestVulkan: TTestVulkan
     end
     object SkyUpRB: TRadioGroup
       Left = 160
-      Top = 528
+      Top = 543
       Width = 129
       Height = 81
       Hint = 

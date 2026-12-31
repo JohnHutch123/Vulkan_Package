@@ -108,6 +108,20 @@ enabled. Shaders include `Environment.glsl` and call `vgEnvDiffuse(N)` and
 `F0 * A + B`). The PRO package's glTF materials use them; the OBJ shaders
 don't.
 
+To see the environment behind the scene, set the sky to environment mode:
+
+```pascal
+vgSkyBox(Scene).Mode            := skmEnvironment;   // Vulkan_SkyBox
+vgSkyBox(Scene).EnvironmentBlur := 0;                // 0 sharp .. 1 fully rough
+vgSkyBox(Scene).Visible         := True;
+```
+
+It shows the scene's first renderer's environment, turned and scaled the same
+way (it reads the parameters at binding 6), from a cube of its own at about
+the panorama's detail (`vgBuildBackgroundCube`, at most
+`EnvironmentResolution` a face) since the lighting cube's 128 texels are too
+soft for a background. The blur reads the lighting cube's rough levels.
+
 ## Transforms and ownership
 
 Instanced normals use a shared cofactor transform, equivalent in direction to

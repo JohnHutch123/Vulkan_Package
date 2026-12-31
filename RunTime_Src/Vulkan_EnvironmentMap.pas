@@ -99,6 +99,32 @@ function vgBuildEnvironment(const aPano: TvgEnvPanorama; aFaceSize: Integer = 12
   aMipCount: Integer = 6; aZUp: Boolean = False; aRotation: Double = 0;
   aIntensity: Double = 1; aSamples: Integer = 96): TvgEnvironmentData;
 
+{ The panorama itself as a cube, for showing it behind a scene (the sky's
+  skmEnvironment, Vulkan_SkyBox): level 0 aFaceSize across, each texel the
+  panorama averaged over what it covers, and every smaller level down to
+  1 x 1 the same at its own size, for a view that takes in more of the
+  sky than the screen has pixels for.  No diffuse coefficients.  In the
+  axes vgBuildEnvironment uses with aZUp False and aRotation 0, so the
+  shader turns world directions into it the same way
+  (vgEnvironmentWorldToMap).  aFaceSize is rounded up to a power of two;
+  the light is as it is in the panorama (no intensity). }
+function vgBuildBackgroundCube(const aPano: TvgEnvPanorama; aFaceSize: Integer): TvgEnvironmentData;
+
+type
+  TvgEnvForBody     = procedure(aIndex: Integer; aData: Pointer);
+  TvgEnvParallelFor = procedure(aCount: Integer; aBody: TvgEnvForBody; aData: Pointer);
+
+var
+  { Runs aBody(I, aData) for I = 0 .. aCount - 1, in any order and on
+    several threads if it can - vgBuildBackgroundCube's rows.  nil (as
+    here): one after another.  Vulkan_SkyBox sets it to TParallel.For. }
+  vgEnvParallelFor : TvgEnvParallelFor = nil;
+
+{ The face size that shows a panorama aPanoWidth wide at about its own
+  detail - a quarter of its width, rounded up to a power of two - no
+  larger than aMaxFaceSize and no smaller than 16. }
+function vgBackgroundFaceSize(aPanoWidth, aMaxFaceSize: Integer): Integer;
+
 type
   TvgEnvMatrix3 = array[0..2] of TvgEnvVec3;   // rows
 
@@ -818,6 +844,117 @@ begin
     D := cA[K] * cY[K] * aIntensity;
     Result.SH[K] := vgEnvVec3(Result.SH[K].X * D, Result.SH[K].Y * D, Result.SH[K].Z * D);
   end;
+end;
+
+function PowerOfTwoAtLeast(aValue: Integer): Integer;
+begin
+  Result := 1;
+  while Result < aValue do Result := Result * 2;
+end;
+
+function vgBackgroundFaceSize(aPanoWidth, aMaxFaceSize: Integer): Integer;
+begin
+  Result := PowerOfTwoAtLeast(Max(1, (aPanoWidth + 3) div 4));
+  aMaxFaceSize := Max(16, aMaxFaceSize);
+  while Result > aMaxFaceSize do Result := Result div 2;
+  if Result < 16 then Result := 16;
+end;
+
+type
+  // One row of one level of one face of a background cube.
+  TBackgroundRow = record
+    Face, Size, Y, Offset: Integer;
+    Lod: Double;
+  end;
+  TBackgroundJob = record
+    Pyr: TPyramid;
+    Rows: array of TBackgroundRow;
+    Cube: PByte;
+  end;
+  PBackgroundJob = ^TBackgroundJob;
+
+// Rows are made on several threads at once (vgEnvParallelFor): each writes
+// its own texels and only reads the pyramid.
+procedure BackgroundRow(aIndex: Integer; aData: Pointer);
+var
+  Job: PBackgroundJob;
+  R: TBackgroundRow;
+  X: Integer;
+  C: TvgEnvVec3;
+  P: PWord;
+begin
+  Job := aData;
+  R := Job^.Rows[aIndex];
+  P := PWord(Job^.Cube + R.Offset + R.Y * R.Size * 8);
+  for X := 0 to R.Size - 1 do
+  begin
+    C := Job^.Pyr.Sample(vgCubeFaceDirection(R.Face, (X + 0.5) / R.Size, (R.Y + 0.5) / R.Size), R.Lod);
+    P^ := vgSingleToHalf(C.X); Inc(P);
+    P^ := vgSingleToHalf(C.Y); Inc(P);
+    P^ := vgSingleToHalf(C.Z); Inc(P);
+    P^ := vgSingleToHalf(1.0); Inc(P);
+  end;
+end;
+
+function vgBuildBackgroundCube(const aPano: TvgEnvPanorama; aFaceSize: Integer): TvgEnvironmentData;
+var
+  Job: TBackgroundJob;
+  Face, Level, S, Y, Offset, Total, MipCount, N, I: Integer;
+  CubeTexelSA, Lod: Double;
+begin
+  Result := Default(TvgEnvironmentData);
+  if aPano.IsEmpty then Exit;
+  aFaceSize := PowerOfTwoAtLeast(Max(1, aFaceSize));
+  MipCount := 1;
+  S := aFaceSize;
+  while S > 1 do begin S := S div 2; Inc(MipCount); end;
+
+  // Twice the detail level 0 can show is plenty to average from.
+  Job.Pyr := BuildPyramid(vgShrinkPanorama(aPano, Max(64, aFaceSize * 8)));
+
+  Result.FaceSize := aFaceSize;
+  Result.MipCount := MipCount;
+  Total := 0;
+  N := 0;
+  for Level := 0 to MipCount - 1 do
+  begin
+    S := Max(1, aFaceSize shr Level);
+    Inc(Total, S * S * 8);
+    Inc(N, S);
+  end;
+  SetLength(Result.Cube, Total * 6);
+  Job.Cube := @Result.Cube[0];
+
+  // Every row of every level of every face, laid out face after face, each
+  // with its levels largest first.  Each level is the panorama averaged
+  // over a texel of its own size: read from the pyramid level whose
+  // texels match.
+  SetLength(Job.Rows, N * 6);
+  I := 0;
+  Offset := 0;
+  for Face := 0 to 5 do
+    for Level := 0 to MipCount - 1 do
+    begin
+      S := Max(1, aFaceSize shr Level);
+      CubeTexelSA := 4 * cPi / (6.0 * S * S);
+      Lod := Max(0.0, 0.5 * Log2(CubeTexelSA / Job.Pyr.TexelSolidAngle));
+      for Y := 0 to S - 1 do
+      begin
+        Job.Rows[I].Face := Face;
+        Job.Rows[I].Size := S;
+        Job.Rows[I].Y := Y;
+        Job.Rows[I].Offset := Offset;
+        Job.Rows[I].Lod := Lod;
+        Inc(I);
+      end;
+      Inc(Offset, S * S * 8);
+    end;
+
+  if Assigned(vgEnvParallelFor) then
+    vgEnvParallelFor(Length(Job.Rows), BackgroundRow, @Job)
+  else
+    for I := 0 to High(Job.Rows) do
+      BackgroundRow(I, @Job);
 end;
 
 end.

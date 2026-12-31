@@ -3,7 +3,8 @@ program SkyBoxTest;
 {$APPTYPE CONSOLE}
 
 { Vulkan_SkyBox with no Vulkan device: where the sun and moon are, the
-  generated panoramas, and the sky's store coming and going with its scene.
+  generated panoramas, the sky's store coming and going with its scene,
+  and environment mode following the renderer's EnvironmentFile.
 
   SkyBoxTest <folder> also writes the two panoramas there, as SkyDay.bmp and
   SkyNight.bmp, to look at. }
@@ -14,6 +15,7 @@ uses
   System.Math,
   System.DateUtils,
   System.Diagnostics,
+  System.IOUtils,
   Vulkan,
   PasVulkan.Math,
   PasVulkan.Math.Double,
@@ -24,6 +26,7 @@ uses
   Vulkan_Components_Scene_Renderer,
   Vulkan_WorldAxes,
   Vulkan_Components_Camera,
+  Vulkan_EnvironmentMap,
   Vulkan_SkyBox;
 
 var
@@ -394,6 +397,111 @@ begin
   Check('scene freed with the sky in it', True, True);
 end;
 
+// Environment mode: the renderer's environment as the sky, its own cube in
+// place of the two panoramas.
+procedure TestEnvironment;
+var
+  Scene : TvgScene;
+  Eng   : TvgRenderEngine;
+  Sky   : TvgSkyBox;
+  Hdr   : String;
+  M     : TMemoryStream;
+  Head  : AnsiString;
+  Texel : TBytes;
+  I     : Integer;
+
+  // The store's one cube, nil if it has anything else.
+  function Cube: TvgDescriptor_Data_Environment;
+  var
+    DI : TvgDescriptorItem;
+  begin
+    Result := nil;
+    if not Assigned(Sky.Store) or (Sky.Store.ObjectStoreRes.Descriptors.Count <> 1) then Exit;
+    DI := Sky.Store.ObjectStoreRes.Descriptors.Items[0];
+    if Assigned(DI) and Assigned(DI.Descriptor) and (DI.Descriptor is TvgDescriptorArray_Environment) then
+      Result := TvgDescriptorArray_Environment(DI.Descriptor).EnvironmentData[0];
+  end;
+
+  function FaceSize: Integer;
+  begin
+    if (Cube <> nil) then Result := Cube.Environment.FaceSize else Result := -1;
+  end;
+
+begin
+  Writeln('--- environment mode ---');
+  // A panorama file 256 wide, flat grey: a 64 face.
+  Hdr := TPath.Combine(TPath.GetTempPath, 'SkyBoxTest_Environment.hdr');
+  M := TMemoryStream.Create;
+  try
+    Head := '#?RADIANCE'#10'FORMAT=32-bit_rle_rgbe'#10#10'-Y 128 +X 256'#10;
+    M.Write(Head[1], Length(Head));
+    Texel := TBytes.Create(128, 128, 128, 128);
+    for I := 1 to 256 * 128 do
+      M.Write(Texel[0], 4);
+    M.SaveToFile(Hdr);
+  finally
+    M.Free;
+  end;
+
+  Scene := TvgScene.Create(nil);
+  Eng   := TvgRenderEngine.Create(nil);
+  try
+    Eng.Scene := Scene;
+    Sky := vgSkyBox(Scene);
+    Check('resolution: 1024 to start', Sky.EnvironmentResolution = VG_SKY_ENV_RESOLUTION, True);
+    Sky.EnvironmentResolution := 100;
+    Check('resolution: down to a power of two', Sky.EnvironmentResolution = 64, True);
+    Sky.EnvironmentResolution := 128;          // quick to make
+    Check('tone mapping on to start', Sky.EnvironmentToneMapping, True);
+
+    Sky.Mode    := skmEnvironment;
+    Sky.Visible := True;
+    Check('environment: in the scene', Assigned(Sky.Store) and (Scene.SceneData.IndexOf(Sky.Store) >= 0), True);
+    Check('environment: one cube, no panoramas', (Cube <> nil), True);
+    Check('environment: the scene''s renderer', Sky.EnvironmentRenderer = Eng, True);
+    Check('environment: the studio, at the resolution', FaceSize = 128, True);
+    Check('environment: every mip level', (Cube <> nil) and (Cube.Environment.MipCount = 8), True);
+    Check('environment: one cube for every frame', (Cube <> nil) and Cube.SharedFrameData, True);
+    Check('environment: still three vertices', Sky.Store.GetObjectItem(0).VertexCount = 3, True);
+    Check('environment: never culled', Sky.Store.GetObjectCullMode(0) = cmNever, True);
+    Sky.EnvironmentBlur := 2;
+    CheckNum('blur: no more than 1', Sky.EnvironmentBlur, 1, 0);
+    Sky.EnvironmentBlur := 0.25;
+    CheckNum('blur: as set', Sky.EnvironmentBlur, 0.25, 1e-6);
+    Check('blur: the same cube', FaceSize = 128, True);
+
+    // The renderer's file: the sky follows it.
+    Eng.EnvironmentFile := Hdr;
+    Check('file: the sky follows the renderer', FaceSize = 64, True);
+
+    // Out of environment mode and back.
+    Sky.Mode := skmDay;
+    Check('day: the two panoramas again', Assigned(Sky.Store) and
+          (Sky.Store.ObjectStoreRes.Descriptors.Count = 2), True);
+    Sky.Mode := skmEnvironment;
+    Check('environment again: the file''s cube', FaceSize = 64, True);
+
+    Eng.EnvironmentFile := '';
+    Check('no file: the studio again', FaceSize = 128, True);
+
+    // A renderer linked later, or none.
+    Eng.Scene := nil;
+    Sky.Refresh;
+    Check('no renderer: the studio', (Sky.EnvironmentRenderer = nil) and (FaceSize = 128), True);
+    Eng.EnvironmentFile := Hdr;
+    Eng.Scene := Scene;
+    Check('linked: its file', FaceSize = 64, True);
+
+    Sky.Visible := False;
+    Check('off: gone', Sky.Store = nil, True);
+  finally
+    Eng.Scene := nil;
+    Eng.Free;
+    Scene.Free;
+    System.SysUtils.DeleteFile(Hdr);
+  end;
+end;
+
 var
   Folder : String;
 begin
@@ -407,6 +515,7 @@ begin
     TestDirections;
     TestPanoramas(Folder);
     TestScene;
+    TestEnvironment;
   except
     on E: Exception do
     begin
