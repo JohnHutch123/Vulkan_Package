@@ -6665,8 +6665,9 @@ TvgBaseComponent = class(TComponent)
     encoded too. }
   function vgIsSRGBFormat(aFormat: TVkFormat): Boolean;
 
-  { Which of a surface's formats a swap chain with SRGB set takes when no
-    ImagesColorSpaces are listed: the first 8-bit sRGB format with the
+  { Which of a swap chain's formats (ImagesColorSpaces the surface offers,
+    in order, or else the surface's own list) it takes with SRGB set: the
+    first 8-bit sRGB format with the
     sRGB non-linear colour space, so the shaders' linear light is shown
     with the display's gamma (B8G8R8A8_UNORM, often listed first on Windows,
     shows it uncorrected: too dark and too saturated).  Without aSRGB, or
@@ -12801,6 +12802,7 @@ Function TvgSwapChain.SetEnabled: Boolean;
           Procedure SetUpImageColorSpace;
             Var I,J,L:Integer;
                  CS  :TvgImageFormatColorSpace;
+                 Offered : array of TVkSurfaceFormatKHR;
           Begin
             fImageFormat := VK_FORMAT_B8G8R8A8_SRGB;          //good choice for default 96% cards support  Vulkan Caps database
             fColorSpace  := VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
@@ -12826,22 +12828,32 @@ Function TvgSwapChain.SetEnabled: Boolean;
               End;
             end;
 
-            //will select the from the list of user options
+            //will select from the list of options, in its order - but with
+            //SRGB set an sRGB format in it first.  The linker fills the list
+            //with every surface format in the device's order before the swap
+            //chain is made (BuildALLImagesColorSpaces), and Windows drivers
+            //list B8G8R8A8_UNORM first, which shows linear light uncorrected.
+            SetLength(Offered, 0);
             If fImagesColorSpaces.Count>0 then
               For I:=0 to fImagesColorSpaces.Count-1 do
               Begin
+                CS:=  fImagesColorSpaces.Items[I];
                 For J:=0 to L-1 do
-                Begin
-                  CS:=  fImagesColorSpaces.Items[I];
                   If (CS.fImageFormat     = fSurface.fVkSurfaceFormatKHRs[J].format) and
                      (CS.fImageColorSpace = fSurface.fVkSurfaceFormatKHRs[J].colorSpace) then
                   Begin
-                    fImageFormat:= CS.fImageFormat ;
-                    fColorSpace := CS.fImageColorSpace;
-                    exit;
+                    SetLength(Offered, Length(Offered) + 1);
+                    Offered[High(Offered)] := fSurface.fVkSurfaceFormatKHRs[J];
+                    Break;
                   End;
-                End;
               End;
+            J := vgChooseSurfaceFormat(Offered, fSRGB);
+            If J >= 0 then
+            Begin
+              fImageFormat:= Offered[J].format ;
+              fColorSpace := Offered[J].colorSpace;
+              exit;
+            End;
 
             //otherwise an sRGB format when SRGB is set (the device's first
             //is often B8G8R8A8_UNORM, which shows linear light uncorrected),
