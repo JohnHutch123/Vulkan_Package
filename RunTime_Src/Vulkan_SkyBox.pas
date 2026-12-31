@@ -19,10 +19,37 @@ unit Vulkan_SkyBox;
   every pixel, so there the sky is the one colour it has in that direction.
 
   Mode
-    skmAuto   day, twilight and night follow the sun
-    skmDay    always day:   the sun where the time puts it, or at a fixed
-                            mid-morning position while the real one is down
-    skmNight  always night: the moon likewise
+    skmAuto         day, twilight and night follow the sun
+    skmDay          always day:   the sun where the time puts it, or at a
+                                  fixed mid-morning position while the real
+                                  one is down
+    skmNight        always night: the moon likewise
+    skmEnvironment  the renderer's environment - see below
+
+  Environment mode
+
+    Renderer.EnvironmentFile := 'C:\HDRI\studio.hdr';     // '' = built-in studio
+    vgSkyBox(Scene).Mode     := skmEnvironment;
+    vgSkyBox(Scene).Visible  := True;
+
+  shows the panorama the models are lit by and reflect
+  (TvgRenderEngine.EnvironmentFile, the built-in studio when that is
+  empty) behind the scene, with no sun, moon or twilight.  It turns with
+  EnvironmentRotation and is as bright as EnvironmentIntensity, both at
+  once, so the background lines up with the reflections.  The renderer is
+  the scene's first TvgRenderEngine; changing its EnvironmentFile, or
+  linking one, brings the sky round to the new file.
+
+  The background is drawn from a cube of its own with about the
+  panorama's detail (vgBuildBackgroundCube: a quarter of the panorama's
+  width a face, at most EnvironmentResolution), made when the sky is put
+  in the scene and kept for the next load of the same file.  A 4K .hdr
+  takes a moment, and 64 MB, at 1024.  EnvironmentBlur softens it, as
+  the Khronos viewer's background blur does: 0 sharp, 1 as a fully rough
+  surface reflects it (the renderer's prefiltered cube).
+  EnvironmentToneMapping (on) rolls highlights off to white as the glTF
+  materials' ToneMapping does - leave the two alike.  UpAxis, the clock,
+  the place and the sun and moon settings do not apply; Brightness does.
 
   UpAxis - which way is up in the sky
     skuWorld  the package's axis convention (Vulkan_WorldAxes); the default
@@ -86,16 +113,21 @@ uses
   Vulkan_Components_DataStore,
   Vulkan_Components_Scene_Renderer,
   Vulkan_Components_Camera,
-  Vulkan_WorldAxes;
+  Vulkan_WorldAxes,
+  Vulkan_EnvironmentMap;
 
 const
   VG_SKY_SHADER          = 'SkyBox';      // SkyBox_vert.spv, SkyBoxDouble_vert.spv, SkyBox_frag.spv
   VG_SKY_TEXTURE_WIDTH   = 4096;          // default TextureWidth
   VG_SKY_MIN_WIDTH       = 256;
   VG_SKY_MAX_WIDTH       = 8192;
+  VG_SKY_ENV_SHADER      = 'SkyBoxEnv';   // SkyBoxEnv_frag.spv, with SkyBox.vert
+  VG_SKY_ENV_RESOLUTION  = 1024;          // default EnvironmentResolution
+  VG_SKY_ENV_MAX_RESOLUTION = 4096;
+  VG_SKY_ENV_STUDIO_WIDTH   = 2048;       // the built-in studio, drawn this wide
 
 type
-  TvgSkyMode = (skmAuto, skmDay, skmNight);
+  TvgSkyMode = (skmAuto, skmDay, skmNight, skmEnvironment);
 
   // Which world axis is up in the sky - see the note at the top.
   TvgSkyUpAxis = (skuWorld, skuYUp, skuZUp);
@@ -137,6 +169,18 @@ type
     fTextureWidth     : Integer;
     fDayTextureFile   : String;
     fNightTextureFile : String;
+    fEnvBlur          : Single;
+    fEnvToneMapping   : Boolean;
+    fEnvResolution    : Integer;
+
+    // The background cube of environment mode, and what it was made from
+    // (file and face size): kept for the next load.
+    fEnvCube          : TvgEnvironmentData;
+    fEnvCubeKey       : String;
+    // What the store in the scene now shows ('' when not environment mode).
+    fEnvShownKey      : String;
+    // The store's cube is the panorama (not a stand-in).
+    fEnvSharp         : Boolean;
 
     // The generated panoramas, as BMP files in memory: a load frees the
     // store and its textures, and making them again takes a moment.
@@ -165,6 +209,9 @@ type
     procedure SetTextureWidth(const Value: Integer);
     procedure SetDayTextureFile(const Value: String);
     procedure SetNightTextureFile(const Value: String);
+    procedure SetEnvironmentBlur(const Value: Single);
+    procedure SetEnvironmentToneMapping(const Value: Boolean);
+    procedure SetEnvironmentResolution(const Value: Integer);
     function  GetSunAzimuth: Double;
     function  GetSunElevation: Double;
     function  GetMoonAzimuth: Double;
@@ -183,12 +230,22 @@ type
     function  AddTexture(const aName: String; aBinding: Integer; const aFileName: String;
                          aNight: Boolean): Boolean;
     procedure StoreGone;
+    // Environment mode: the cube for the renderer's file into binding 0.
+    function  AddEnvironmentCube: Boolean;
+    // What the background cube for the renderer's file is kept under: the
+    // file and EnvironmentResolution.
+    function  EnvironmentKey: String;
   public
     constructor Create;
     destructor  Destroy; override;
 
     procedure SceneCleared; override;
     procedure SceneReady; override;
+    procedure EnvironmentChanged(aRenderer: TvgBaseRenderEngine); override;
+
+    { The renderer whose environment skmEnvironment shows: the scene's first
+      TvgRenderEngine, nil for none (the built-in studio is shown then). }
+    function  EnvironmentRenderer: TvgRenderEngine;
 
     { Reads the clock again and redraws.  The property setters do this
       themselves; call it as time passes. }
@@ -268,6 +325,19 @@ type
       (the default), or a file that cannot be loaded, for the generated. }
     property DayTextureFile   : String read fDayTextureFile write SetDayTextureFile;
     property NightTextureFile : String read fNightTextureFile write SetNightTextureFile;
+
+    { skmEnvironment: 0 (the default) the environment as sharp as the
+      panorama, up to 1 as a fully rough surface reflects it. }
+    property EnvironmentBlur : Single read fEnvBlur write SetEnvironmentBlur;
+
+    { skmEnvironment: Khronos PBR Neutral tone mapping, as the glTF
+      materials' ToneMapping.  True. }
+    property EnvironmentToneMapping : Boolean read fEnvToneMapping write SetEnvironmentToneMapping;
+
+    { skmEnvironment: the largest face of the background cube, a power of
+      two from 16 to VG_SKY_ENV_MAX_RESOLUTION; a face is a quarter of the
+      panorama's width when that is smaller.  VG_SKY_ENV_RESOLUTION. }
+    property EnvironmentResolution : Integer read fEnvResolution write SetEnvironmentResolution;
 
     { nil while the sky is not in the scene. }
     property Store : TvgSkyStore read fStore;
@@ -1005,7 +1075,10 @@ begin
     fShaderBaseVertName := VG_SKY_SHADER + 'Double'
   else
     fShaderBaseVertName := VG_SKY_SHADER;
-  fShaderBaseFragName := VG_SKY_SHADER;
+  if Assigned(fSky) and (fSky.Mode = skmEnvironment) then
+    fShaderBaseFragName := VG_SKY_ENV_SHADER
+  else
+    fShaderBaseFragName := VG_SKY_SHADER;
 
   inherited;
 end;
@@ -1047,6 +1120,8 @@ begin
   fSunSize       := 2.4;
   fMoonSize      := 3.0;
   fTextureWidth  := VG_SKY_TEXTURE_WIDTH;
+  fEnvToneMapping := True;
+  fEnvResolution  := VG_SKY_ENV_RESOLUTION;
 
   fManualAzimuth   := DAY_SUN_AZIMUTH;
   fManualElevation := DAY_SUN_ELEVATION;
@@ -1081,8 +1156,10 @@ end;
 
 procedure TvgSkyBox.StoreGone;
 begin
-  fStore := nil;
-  fObj   := nil;
+  fStore       := nil;
+  fObj         := nil;
+  fEnvShownKey := '';
+  fEnvSharp    := False;
 end;
 
 procedure TvgSkyBox.SceneCleared;
@@ -1093,6 +1170,35 @@ end;
 procedure TvgSkyBox.SceneReady;
 begin
   EnsureStore;
+end;
+
+function TvgSkyBox.EnvironmentRenderer: TvgRenderEngine;
+var
+  I : Integer;
+begin
+  Result := nil;
+  if not (Assigned(Scene) and Assigned(Scene.RendererList)) then Exit;
+  for I := 0 to Scene.RendererList.Count - 1 do
+    if Scene.RendererList.Items[I] is TvgRenderEngine then
+      Exit(TvgRenderEngine(Scene.RendererList.Items[I]));
+end;
+
+function TvgSkyBox.EnvironmentKey: String;
+var
+  RE : TvgRenderEngine;
+begin
+  Result := IntToStr(fEnvResolution) + '|';
+  RE := EnvironmentRenderer;
+  if Assigned(RE) and (RE.EnvironmentFile <> '') then
+    Result := Result + AnsiUpperCase(ExpandFileName(RE.EnvironmentFile));
+end;
+
+procedure TvgSkyBox.EnvironmentChanged(aRenderer: TvgBaseRenderEngine);
+begin
+  // Shown already, or not shown at all: nothing to make again.
+  if (fMode <> skmEnvironment) or not Assigned(fStore) then Exit;
+  if EnvironmentKey = fEnvShownKey then Exit;
+  RebuildStore;
 end;
 
 function TvgSkyBox.CurrentUTC: TDateTime;
@@ -1146,6 +1252,14 @@ begin
         fSunVisible := False;
         fDayFactor  := 0;
       end;
+
+    skmEnvironment:
+      begin
+        // The panorama is the whole sky.
+        fSunVisible  := False;
+        fMoonVisible := False;
+        fDayFactor   := 1;
+      end;
   else
     fDayFactor := SmoothStep(NIGHT_SIN, DAY_SIN, Sun.y);
   end;
@@ -1174,10 +1288,22 @@ begin
   begin
     fObj.AddVertex;
     fObj.SetVertexPosition(PX[I], PY[I], 1.0);
-    fObj.SetVertexColor(fDayFactor, ZUp, Ord(fSunVisible), Ord(fMoonVisible));
-    fObj.SetVertexNormal(fSunDir.x, fSunDir.y, fSunDir.z);
-    fObj.SetVertexTangent(fMoonDir.x, fMoonDir.y, fMoonDir.z);
-    fObj.SetVertexBiTangent(fBrightness, fSunSize, fMoonSize);
+    if fMode = skmEnvironment then
+    begin
+      // SkyBoxEnv.frag: blur, -, tone mapping, the cube holds the panorama;
+      // brightness.
+      fObj.SetVertexColor(fEnvBlur, ZUp, Ord(fEnvToneMapping), Ord(fEnvSharp));
+      fObj.SetVertexNormal(0, 1, 0);
+      fObj.SetVertexTangent(0, 1, 0);
+      fObj.SetVertexBiTangent(fBrightness, 0, 0);
+    end
+    else
+    begin
+      fObj.SetVertexColor(fDayFactor, ZUp, Ord(fSunVisible), Ord(fMoonVisible));
+      fObj.SetVertexNormal(fSunDir.x, fSunDir.y, fSunDir.z);
+      fObj.SetVertexTangent(fMoonDir.x, fMoonDir.y, fMoonDir.z);
+      fObj.SetVertexBiTangent(fBrightness, fSunSize, fMoonSize);
+    end;
   end;
 
   // Its positions are clip coordinates, not a place in the world: never
@@ -1261,6 +1387,72 @@ begin
   Result := True;
 end;
 
+function TvgSkyBox.AddEnvironmentCube: Boolean;
+var
+  Use  : TvgResourceUse;
+  DI   : TvgDescriptorItem;
+  Arr  : TvgDescriptorArray_Environment;
+  DD   : TvgDescriptor_Data_Environment;
+  RE   : TvgRenderEngine;
+  Key  : String;
+  Pano : TvgEnvPanorama;
+begin
+  Result := False;
+  if not Assigned(fStore.ObjectStoreRes) then Exit;
+
+  // Made once for a file and size, and kept: a load frees the store.
+  Key := EnvironmentKey;
+  if (Key <> fEnvCubeKey) or fEnvCube.IsEmpty then
+  begin
+    fEnvCube    := Default(TvgEnvironmentData);
+    fEnvCubeKey := Key;
+    RE := EnvironmentRenderer;
+    try
+      if Assigned(RE) and (RE.EnvironmentFile <> '') then
+        Pano := vgLoadEnvironmentPanorama(RE.EnvironmentFile)
+      else
+        Pano := vgStudioPanorama(VG_SKY_ENV_STUDIO_WIDTH);
+    except
+      // The renderer reports a file it cannot read and lights the scene
+      // with the studio instead: show the studio too.
+      on Exception do
+        Pano := vgStudioPanorama(VG_SKY_ENV_STUDIO_WIDTH);
+    end;
+    fEnvCube := vgBuildBackgroundCube(Pano, vgBackgroundFaceSize(Pano.Width, fEnvResolution));
+  end;
+  fEnvShownKey := Key;
+  // Without one, the descriptor's stand-in is a black 1 x 1 cube and the
+  // shader shows the renderer's prefiltered cube alone.
+  fEnvSharp    := not fEnvCube.IsEmpty;
+
+  // As AddTexture.
+  if not (RU_OBJECTSTORE in fStore.ResourceUse) then
+  begin
+    Use := fStore.ResourceUse;
+    Include(Use, RU_OBJECTSTORE);
+    fStore.ResourceUse := Use;
+  end;
+
+  DI := fStore.ObjectStoreRes.Descriptors.Add;
+  if not Assigned(DI) then Exit;
+  DI.DescriptorName := TvgDescriptorArray_Environment.GetPropertyName;
+  if not (Assigned(DI.Descriptor) and (DI.Descriptor is TvgDescriptorArray_Environment)) then Exit;
+  DI.Name := 'EnvSky';
+
+  Arr              := TvgDescriptorArray_Environment(DI.Descriptor);
+  Arr.Name         := 'EnvSky';
+  Arr.FrameCount   := 1;
+  Arr.BindingCount := 1;
+  Arr.Binding      := 0;
+  DD := Arr.AddEnvironment;
+  if not Assigned(DD) then Exit;
+  // One cube for every frame in flight: it never changes while shown.
+  DD.SharedFrameData := True;
+  DD.Environment     := fEnvCube;
+
+  Result := True;
+end;
+
 procedure TvgSkyBox.EnsureStore;
 var
   S : TvgSkyStore;
@@ -1285,8 +1477,14 @@ begin
     S.InDataBounds    := False;
     S.ColorOverrideON := False;
 
-    if not (AddTexture('DaySky',   0, fDayTextureFile,   False) and
-            AddTexture('NightSky', 1, fNightTextureFile, True)) then
+    if fMode = skmEnvironment then
+    begin
+      S.BaseFragName := VG_SKY_ENV_SHADER;
+      if not AddEnvironmentCube then
+        raise EvgSceneEditException.Create('TvgSkyBox: the environment cube could not be made');
+    end
+    else if not (AddTexture('DaySky',   0, fDayTextureFile,   False) and
+                 AddTexture('NightSky', 1, fNightTextureFile, True)) then
       raise EvgSceneEditException.Create('TvgSkyBox: the sky textures could not be made');
 
     fObj := S.AddObject(False);
@@ -1331,6 +1529,12 @@ end;
 
 procedure TvgSkyBox.Refresh;
 begin
+  // Environment mode showing another file (or size) than the renderer's.
+  if (fMode = skmEnvironment) and Assigned(fStore) and (EnvironmentKey <> fEnvShownKey) then
+  begin
+    RebuildStore;
+    Exit;
+  end;
   UpdateState;
   if Assigned(fStore) then
     WriteParams(True)
@@ -1474,10 +1678,17 @@ begin
 end;
 
 procedure TvgSkyBox.SetMode(const Value: TvgSkyMode);
+var
+  Remake : Boolean;
 begin
   if fMode = Value then Exit;
-  fMode := Value;
-  Refresh;
+  // Into or out of environment mode: another shader and other textures.
+  Remake := (fMode = skmEnvironment) <> (Value = skmEnvironment);
+  fMode  := Value;
+  if Remake and Assigned(fStore) then
+    RebuildStore
+  else
+    Refresh;
 end;
 
 procedure TvgSkyBox.SetUseSystemTime(const Value: Boolean);
@@ -1562,6 +1773,31 @@ begin
   RebuildStore;
 end;
 
+procedure TvgSkyBox.SetEnvironmentBlur(const Value: Single);
+begin
+  fEnvBlur := EnsureRange(Value, 0.0, 1.0);
+  Refresh;
+end;
+
+procedure TvgSkyBox.SetEnvironmentToneMapping(const Value: Boolean);
+begin
+  if fEnvToneMapping = Value then Exit;
+  fEnvToneMapping := Value;
+  Refresh;
+end;
+
+procedure TvgSkyBox.SetEnvironmentResolution(const Value: Integer);
+var
+  R : Integer;
+begin
+  R := 16;
+  while (R * 2 <= Value) and (R * 2 <= VG_SKY_ENV_MAX_RESOLUTION) do
+    R := R * 2;
+  if R = fEnvResolution then Exit;
+  fEnvResolution := R;
+  Refresh;               // environment mode: made again at the new size
+end;
+
 { globals }
 
 function vgSkyBox(aScene: TvgScene; aCreate: Boolean): TvgSkyBox;
@@ -1575,5 +1811,19 @@ begin
     aScene.AddExtension(Result);
   end;
 end;
+
+// vgBuildBackgroundCube's rows on every core, as the panoramas are made.
+procedure SkyParallelFor(aCount: Integer; aBody: TvgEnvForBody; aData: Pointer);
+begin
+  TParallel.For(0, aCount - 1,
+    procedure(I: Integer)
+    begin
+      aBody(I, aData);
+    end);
+end;
+
+initialization
+  if not Assigned(vgEnvParallelFor) then
+    vgEnvParallelFor := SkyParallelFor;
 
 end.
