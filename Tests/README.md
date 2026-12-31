@@ -378,17 +378,12 @@ parameters at once; an unreadable file falls back to the studio; the
 properties stream, defaults not stored.
 Included in RunTests.bat.
 
-## SceneMarkersTest
+## SurfaceFormatTest
 
-`TvgScene.LightsON` / `CamerasON` without a device. Nothing is made while
-both are off. LightsON gives one marker per light, each light type its own
-shape (point: box and six rays, other: plain box, spot and directional
-different again), in a LINE_LIST store that casts no shadow, is out of
-`GetDataBounds` and whose objects cannot be picked; `UpdateMarkers` follows
-`Lights`. CamerasON adds every camera but the one in use, also after another
-is made the default, and a removed camera goes. The markers come back after
-`Load_End` and `ClearScene`; both off takes the store out of the scene. The
-properties are stored in a DFM only when set.
+The window format a swap chain picks, without a device. With `SRGB` set and
+no `ImagesColorSpaces`, the first 8-bit sRGB format in the sRGB non-linear
+colour space, also when the GPU lists `B8G8R8A8_UNORM` first; otherwise the
+first format, and -1 for none. `vgIsSRGBFormat`.
 Included in RunTests.bat.
 
 ## InstancingTest
