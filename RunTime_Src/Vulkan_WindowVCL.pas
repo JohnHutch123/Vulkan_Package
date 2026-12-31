@@ -53,6 +53,9 @@ Type
     *)
     procedure WMSize(var Message: TWMSize); message WM_SIZE;
     procedure WMMove(var Message: TWMMove); message WM_MOVE;
+    // Resize settling: WM_SIZE (re)starts it, it fires ResizeDelay ms after
+    // the last size change and asks the linker to rebuild.
+    procedure WMTimer(var Message: TWMTimer); message WM_TIMER;
     (*
     procedure WMSetCursor(var Message: TWMSetCursor); message WM_SETCURSOR;
     procedure WMKeyDown(var Message: TWMKeyDown); message WM_KEYDOWN;
@@ -246,6 +249,9 @@ Type
 
 implementation
 
+Const
+  vgResizeTimerID = $5647;   //'VG' - WM_TIMER id for resize settling
+
 
 { TvgSurfaceVCL }
 
@@ -368,6 +374,8 @@ end;
 
 procedure TvgWindowVCL.DestroyHandle;
 begin
+  If HandleAllocated then
+    KillTimer(Handle, vgResizeTimerID);
 
   If assigned(fLinker) then
   Begin
@@ -844,8 +852,28 @@ begin
 {$ENDIF}
   end else
   If assigned(fLinker) and fLinker.Active then
-    fLinker.FlagSwapChainRebuild;
+  Begin
+    fLinker.WindowResized;
+    //one rebuild when the size settles, not one per step of a drag;
+    //SetTimer with the same id restarts the count
+    If fLinker.ResizePending then
+      SetTimer(Handle, vgResizeTimerID, Cardinal(fLinker.ResizeDelay), nil);
+  End;
 
+end;
+
+procedure TvgWindowVCL.WMTimer(var Message: TWMTimer);
+begin
+  If Message.TimerID <> vgResizeTimerID then
+  Begin
+    inherited;
+    exit;
+  End;
+
+  //False: the frame is still being dragged - keep the timer and ask again
+  If not assigned(fLinker) or fLinker.WindowResizeSettled then
+    KillTimer(Handle, vgResizeTimerID);
+  Message.Result := 0;
 end;
 
 {$if defined(Android)}

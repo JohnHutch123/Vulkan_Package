@@ -63,6 +63,10 @@ uses
   {$IFDEF FASTMM5}
   FastMM5,
   {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Winapi.Windows,                // first, so every later unit wins a name clash;
+                                 // GetAsyncKeyState - TvgLinker.WindowResizeSettled
+  {$ENDIF}
   System.SysUtils,
   System.IOUtils,
   System.Generics.Collections,   //MUST STAY HERE
@@ -5063,6 +5067,10 @@ TvgBaseComponent = class(TComponent)
     fLinkRenderLock,
     fRenderRequested     : Boolean;  //flagged by swap chain rebuild request
 
+    //Window resize settling (see ResizeDelay)
+    fResizeDelay         : Integer;  //ms; 0 = rebuild on every size message
+    fResizePending       : Boolean;  //window size changed, rebuild waits for it to settle
+
     //Counts TriggerWindowRepaint calls that got as far as a frame (or a
     //request for one).  MouseMove compares it across the tool manager's call
     //to skip a second repaint when the event already made one.
@@ -5161,6 +5169,21 @@ TvgBaseComponent = class(TComponent)
 
     Procedure FlagSwapChainRebuild;
     Procedure FlagALLFrameRebuild ;
+
+    { --- Window resize ------------------------------------------------------
+      A window calls WindowResized for each size change it sees.  With
+      ResizeDelay 0 that flags the swap chain rebuild at once, as before.
+      Otherwise rendering pauses (ResizePending True) and the window calls
+      WindowResizeSettled once the size has stopped changing for ResizeDelay
+      ms, and the swap chain, frames and pipelines are rebuilt once for the
+      final size instead of for every step of the drag.
+      WindowResizeSettled returns False, and does nothing, while the primary
+      mouse button is still down (Windows: the frame or a splitter is still
+      being dragged); the window asks again later.  True: settled, or
+      nothing was pending - the window can stop asking. }
+    Procedure WindowResized;
+    Function  WindowResizeSettled : Boolean;
+    Property  ResizePending : Boolean read fResizePending;
     Procedure TriggerWindowRepaint;  Virtual;
     Procedure TriggerDraw;           Virtual;
     //Public frame entry: present a frame.  An unchanged offscreen scene is
@@ -5322,6 +5345,14 @@ TvgBaseComponent = class(TComponent)
     //RT_FRAME while in stereo, whatever was set: the eyes are drawn offscreen
     //and then put side by side.
     Property RenderTarget   : TvgRenderPassTarget Read GetRenderTarget Write SetRenderTarget;
+
+    { Milliseconds a window's size must stay unchanged before the swap chain
+      is rebuilt for it.  Rendering (and animation drawing) pauses meanwhile.
+      A rebuild re-creates the swap chain, frames and every pipeline, which
+      with a large scene, MSAA and validation can take a long time, so doing
+      it once per drag instead of once per mouse step keeps resizing smooth.
+      0 rebuilds on every size message.  Default 250. }
+    Property ResizeDelay    : Integer read fResizeDelay write fResizeDelay default 250;
 
     { Draw a stereo pair, one image per eye, placed in the window by
       StereoLayout.  Eye separation and convergence are the active camera's
@@ -24327,6 +24358,7 @@ begin
   inherited;    //must stay here
 
   fRenderTarget    := RT_SCREEN; //default     RT_FRAME;
+  fResizeDelay     := 250;
   fViewerProfile   := TvgViewerProfile.Create;
   fViewerProfile.OnChange := ViewerProfileChanged;
   fActiveProfile   := TvgViewerProfile.Create;
@@ -24706,6 +24738,7 @@ end;
 Function TvgLinker.SetDisabled:Boolean;
   Var I:Integer;
 begin
+  fResizePending := False;   //the next start builds for the size it finds
 
   If (fState <> vgcsInactive) then
      VulkanWaitIdle;
@@ -25335,6 +25368,7 @@ procedure TvgLinker.SwapChainRebuild;
 
 begin
   fSwapChainRebuildNeeded := False;
+  fResizePending          := False;   //rebuilt for the size the window has now
 
   fLinkRenderLock := False;
 
@@ -25863,7 +25897,10 @@ begin
 
   If fSwapChainRebuildNeeded then
   Begin
-    SwapChainRebuild;
+    //While a resize settles the old swap chain is out of date: nothing to
+    //present, and the rebuild waits for WindowResizeSettled.
+    If not fResizePending then
+      SwapChainRebuild;
     exit;
   End;
 
@@ -25925,6 +25962,13 @@ begin
     exit;
   End;
 
+  If fResizePending then
+  Begin
+    //paused while the window is being resized; WindowResizeSettled repaints
+    fRenderRequested := True;
+    exit;
+  End;
+
   If fSwapChainRebuildNeeded then
   Begin
     SwapChainRebuild;
@@ -25974,6 +26018,46 @@ begin
   fSwapChainRebuildNeeded := True;
 
   FlagALLFrameRebuild;
+end;
+
+procedure TvgLinker.WindowResized;
+begin
+  If fResizeDelay <= 0 then
+  Begin
+    fResizePending := False;
+    FlagSwapChainRebuild;
+    exit;
+  End;
+
+  fResizePending := True;
+  FlagSwapChainRebuild;   //held back by fResizePending until settled
+end;
+
+function TvgLinker.WindowResizeSettled: Boolean;
+{$IFDEF MSWINDOWS}
+  Var Button : Integer;
+{$ENDIF}
+begin
+  Result := True;
+  If not fResizePending then exit;
+
+{$IFDEF MSWINDOWS}
+  //the drag is not over while its button is held (left, or right if swapped)
+  If Winapi.Windows.GetSystemMetrics(Winapi.Windows.SM_SWAPBUTTON) <> 0 then
+    Button := Winapi.Windows.VK_RBUTTON
+  else
+    Button := Winapi.Windows.VK_LBUTTON;
+  If (Winapi.Windows.GetAsyncKeyState(Button) and $8000) <> 0 then
+    Exit(False);
+{$ENDIF}
+
+  fResizePending := False;
+
+  If (csDestroying in ComponentState) then exit;
+  If fState = vgcsInactive then exit;
+
+  FlagSwapChainRebuild;
+  TriggerWindowRepaint;
 end;
 
 { TvgStencilOp }
