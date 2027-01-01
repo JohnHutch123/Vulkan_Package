@@ -426,6 +426,11 @@ type
     Procedure RefillSegments(aObject: TvgObject; const aSegments: array of TpvVector3D); overload;
     Procedure RefillSegments(aObject: TvgObject; const aSegments: array of TpvVector3D;
                              const aColor: TpvVector4); overload;
+    { The same with a colour per point: aColors as long as aSegments (both
+      ends of a segment the same colour for a plain line) - an overlay that
+      tells things apart by colour in one object. }
+    Procedure RefillColoredSegments(aObject: TvgObject; const aSegments: array of TpvVector3D;
+                                    const aColors: array of TpvVector4);
 
     { Deletes aObject: its geometry stops drawing (TvgVulkanDataStore.
       DeleteDataObject), the scene forgets it - so a click on the last frame
@@ -625,8 +630,11 @@ type
     fChangeStart    : TvgSetPlacement;
     fApplying       : Boolean;
     fHandled        : TDictionary<TvgObject, Boolean>;   // placed by an extension, this ApplyTransform
+    fOwnPickWhole   : Boolean;            // PickWhole with no loader
 
     function  GetTransform: TvgSetTransform;
+    function  GetPickWhole: Boolean;
+    procedure SetPickWhole(const Value: Boolean);
     function  GetName: String;
     function  GetStore(Index: Integer): TvgObjectStore;
     function  GetStoreCount: Integer;
@@ -701,6 +709,13 @@ type
     property Name       : String read GetName write fName;
     // The loader's Transform; the set's own when it has no loader.
     property Transform  : TvgSetTransform read GetTransform;
+    { True: a click on any of its objects picks the whole set - a model
+      loaded from one file is one thing to select, move and delete - until
+      the set is entered (TvgToolManager.EnterSet: a double-click) or the
+      click holds Alt.  False: its objects are picked one by one.  The
+      loader's PickWhole; the set's own (default True) when it has no
+      loader. }
+    property PickWhole  : Boolean read GetPickWhole write SetPickWhole;
     property StoreCount : Integer read GetStoreCount;
     property Stores[Index: Integer]: TvgObjectStore read GetStore;
     property LightCount : Integer read GetLightCount;
@@ -1039,7 +1054,11 @@ type
 
    // The same, as separate segments: pairs of points (see TvgObjectStore.
    // RefillSegments).  None clears it.
-   Procedure ShowPreviewSegments(const aSegments: array of TpvVector3D);
+   Procedure ShowPreviewSegments(const aSegments: array of TpvVector3D); overload;
+   // With a colour per point (TvgObjectStore.RefillColoredSegments), in
+   // place of EditPreviewColor.
+   Procedure ShowPreviewSegments(const aSegments: array of TpvVector3D;
+                                 const aColors: array of TpvVector4); overload;
    Procedure ClearPreview;
 
    Procedure PrepareFrameGlobalData(aTarget  : IvgGlobalDataTarget; aFrameIndex : TvkUint32); Override;
@@ -1286,6 +1305,7 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
      fAutoLoad          : Boolean;
      fReplacesScene     : Boolean;
      fBusyCursor        : Boolean;
+     fPickWhole         : Boolean;
      fLoadDepth         : Integer;
      fSavedCursor       : THandle;
      fCursorShown       : Boolean;
@@ -1398,7 +1418,9 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
        loader.  Override to choose or order them. }
      Class Function LoadOptionNames: TArray<String>; Virtual;
      { One line about option aName for the dialog to show under it; ''
-       (the default) none. }
+       (the default) none - but for PickWhole, the option every loader has
+       (vgSceneLoaderOptions).  An override passes the names it does not
+       know to inherited. }
      Class Function LoadOptionHint(const aName: String): String; Virtual;
 
      // What the last LoadScene got past without failing - e.g. an OBJ's
@@ -1425,6 +1447,13 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
        user32 directly, so no VCL/FMX unit is needed; does nothing off
        Windows.  Default True. }
      Property BusyCursor : Boolean Read fBusyCursor write fBusyCursor default True;
+
+     { True: what this loader loads is picked as one - a click on any part
+       of it selects the whole model (TvgObjectSet.PickWhole), and a
+       double-click enters it so its parts can be picked.  False: the parts
+       are picked one by one.  Offered in the load-options dialog for every
+       loader (vgSceneLoaderOptions).  Default True. }
+     Property PickWhole : Boolean Read fPickWhole write fPickWhole default True;
 
      { Fired as a load starts and once it has ended (failed or not), on the
        thread that loads.  For a progress bar, status text or disabling
@@ -1747,6 +1776,18 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     // Every selected object; SelectedObject is the last one selected.
     fSelection          : TList<TvgObject>;
 
+    // Object sets selected whole (their objects are all in fSelection too),
+    // and the set entered so its parts can be picked (nil: none).
+    fSelectedSets       : TList<TvgObjectSet>;
+    fEnteredSet         : TvgObjectSet;
+    fOnObjectDblClick   : TvgObjectPickedEvent;
+    fOnEnteredChanged   : TNotifyEvent;
+    // A drag of whole sets (ActionMode TAM_OBJECT_MOVE): each set's
+    // Position as the drag found it.
+    fSetDragging        : Boolean;
+    fSetDragSets        : TArray<TvgObjectSet>;
+    fSetDragStart       : TArray<TpvVector3D>;
+
     fProjections        : TObjectDictionary<TvgObject, TvgObjectProjection>;
     fProjectedVertices  : Int64;     // in fProjections, to bound its memory
 
@@ -1781,6 +1822,36 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
 
     // Fires OnSelectionChanged.  A descendant tells its active tool first.
     procedure DoSelectionChanged; virtual;
+
+    // --- Whole models and their parts -------------------------------------
+
+    { EnteredSet changed (or a descendant's own level inside it): fires
+      OnEnteredChanged.  A descendant drops what it keeps below the set
+      first. }
+    procedure DoEnteredChanged; virtual;
+    { A pick of aObject is about to be made: leaves whatever was entered
+      that aObject is not in (nil: everything).  The base leaves EnteredSet
+      when aObject is not in it. }
+    procedure LeaveLevelsFor(aObject: TvgObject); virtual;
+    { A left double-click at X, Y, before the press is handled as usual
+      (it then picks, inside what was just entered).  The base enters the
+      set of the object under the cursor when it picks whole; otherwise
+      fires OnObjectDblClick for that object - the place for a property
+      dialog.  On empty space it leaves EnteredSet.  True if it did
+      something. }
+    function  DoDoubleClick(Shift: TShiftState; X, Y: Integer): Boolean; virtual;
+    // Escape: LeaveLevel.
+    function  DoKeyDown(var Key: Word; Shift: TShiftState): Boolean; Override;
+    // Ends a drag of whole sets: one undoable change per set.
+    procedure EndSetDrag;
+    // Adds aObjects to the selection, skipping those already in it, those
+    // not live and those not Selectable; True if any was added.
+    function  AddToSelection(const aObjects: array of TvgObject): Boolean;
+    // Takes aObjects out of the selection; True if any was in it.
+    function  RemoveFromSelection(const aObjects: array of TvgObject): Boolean;
+    // After objects left the selection: SelectedObject still in it, and no
+    // set counted whole that has lost an object.
+    procedure SelectionShrunk;
 
     // Picking: whether aObject takes part, and its vertices on screen.
     function  CanPick(aStore: TvgObjectStore; aObject: TvgObject): Boolean;
@@ -1884,6 +1955,57 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     function  IsSelected(aObject: TvgObject): Boolean;
     { Replaces the selection with aObjects, or adds them. }
     procedure SelectObjects(const aObjects: array of TvgObject; aAdd: Boolean = False);
+
+    // --- Whole models -------------------------------------------------------
+    //
+    // A model loaded from one file is one thing to pick: a click on any of
+    // its parts selects every object of its object set (TvgObjectSet.
+    // PickWhole, the loader's PickWhole, default True), dragging moves the
+    // set's Transform, deleting takes the lot.  A double-click enters the
+    // set: its parts are then picked one by one, until Escape or a click
+    // outside it leaves again.  Alt+click picks the part itself, entered or
+    // not.  A descendant with a hierarchy (PRO's scene model) goes a level
+    // down it per double-click (PickUnit, DoDoubleClick).
+
+    { aObject's set; nil for an object in none (made in code, drawn by a
+      tool). }
+    function  ObjectSetOf(aObject: TvgObject): TvgObjectSet;
+    { True if a click on an object of aSet picks the whole set now:
+      PickWhole, and not the entered set. }
+    function  PicksWhole(aSet: TvgObjectSet): Boolean;
+    { Every live, Selectable object of aSet. }
+    function  SetObjectsOf(aSet: TvgObjectSet): TArray<TvgObject>;
+    { What a click on aObject selects, with Shift the click's keys: every
+      live, Selectable object of its set when PicksWhole (aSet that set),
+      else aObject alone (aSet nil).  Alt: aObject alone.  A descendant
+      narrows it to a part of a hierarchy.  Empty for nil. }
+    function  PickUnit(aObject: TvgObject; Shift: TShiftState; out aSet: TvgObjectSet): TArray<TvgObject>; virtual;
+    { Selects what a click on aObject picks (PickUnit): replaces the
+      selection, adds to it (aAdd) or toggles it in or out (aToggle).
+      First leaves what is entered that aObject is not in.  nil (empty
+      space): clears the selection unless aAdd or aToggle, and leaves
+      EnteredSet.  SelectedObject is aObject, the part clicked.  False if
+      nothing was selected. }
+    function  SelectPicked(aObject: TvgObject; Shift: TShiftState;
+                           aAdd: Boolean = False; aToggle: Boolean = False): Boolean;
+    { SelectPicked for each of aObjects (a box selection): each set picked
+      whole once. }
+    procedure SelectPickedObjects(const aObjects: array of TvgObject; Shift: TShiftState;
+                                  aAdd: Boolean = False);
+    { Selects every live, Selectable object of aSet and counts the set as
+      selected whole; replaces the selection, or adds with aAdd.  False if
+      it has none. }
+    function  SelectSet(aSet: TvgObjectSet; aAdd: Boolean = False): Boolean;
+    procedure DeselectSet(aSet: TvgObjectSet);
+    function  IsSetSelected(aSet: TvgObjectSet): Boolean;
+    { Lets aSet's parts be picked (it must be in the scene and PickWhole);
+      nil leaves.  The selection is kept.  OnEnteredChanged. }
+    function  EnterSet(aSet: TvgObjectSet): Boolean;
+    procedure LeaveSet;
+    { One level back out (Escape): from a set entered, to the set,
+      selected whole.  A descendant steps up its hierarchy first.  False
+      when nothing is entered. }
+    function  LeaveLevel: Boolean; virtual;
 
     // --- Picking on the CPU -----------------------------------------------
     //
@@ -2005,6 +2127,14 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     property SelectionCount : Integer read GetSelectionCount;
     property Selection[Index: Integer] : TvgObject read GetSelection;
 
+    { The sets selected whole; SelectedSet is the last one, nil for none.
+      Their objects are in Selection as well. }
+    function  SelectedSetCount: Integer;
+    function  SelectedSets(Index: Integer): TvgObjectSet;
+    function  SelectedSet: TvgObjectSet;
+    // The set whose parts are picked (EnterSet); nil for none.
+    property EnteredSet : TvgObjectSet read fEnteredSet;
+
   published
     property Scene         : TvgScene          read fScene         write SetScene;
     Property Renderer      : TvgRenderEngine    Read fRenderer     write SetRenderer;
@@ -2045,6 +2175,14 @@ TvgSceneLoaderStorer = Class(TvgBaseComponent)
     property OnObjectAddReq : TvgObjectAddRequestEvent read fOnObjectAddReq  write fOnObjectAddReq;
 
     property OnSelectionChanged : TNotifyEvent read fOnSelectionChanged write fOnSelectionChanged;
+
+    { A double-click on an object that has nothing further to enter - a
+      part of a model already entered, or an object in no set: for a
+      property dialog (colour, line width...).  Sender is the tool
+      manager. }
+    property OnObjectDblClick : TvgObjectPickedEvent read fOnObjectDblClick write fOnObjectDblClick;
+    // EnteredSet (or a descendant's level inside it) changed.
+    property OnEnteredChanged : TNotifyEvent read fOnEnteredChanged write fOnEnteredChanged;
 
     // How near, in pixels, the cursor must be to pick a point or a line, or
     // grab a vertex.  Default 6.
@@ -3605,6 +3743,44 @@ begin
   RefillSegments(aObject, aSegments, fDefaultColor);
 end;
 
+procedure TvgObjectStore.RefillColoredSegments(aObject: TvgObject; const aSegments: array of TpvVector3D;
+                                               const aColors: array of TpvVector4);
+var
+  I      : Integer;
+  Colour : Boolean;
+begin
+  if not Assigned(aObject) or (fObjects.IndexOf(aObject) < 0) then
+    raise EvgSceneEditException.Create('RefillColoredSegments: the object is not in this store');
+  if (Topology <> LINE_LIST) or (GetIndexType = itNONE) then
+    raise EvgSceneEditException.Create('RefillColoredSegments needs an indexed LINE_LIST store');
+  if Odd(Length(aSegments)) then
+    raise EvgSceneEditException.Create('RefillColoredSegments needs pairs of points');
+  if Length(aColors) <> Length(aSegments) then
+    raise EvgSceneEditException.Create('RefillColoredSegments needs a colour for each point');
+
+  Colour := IsVertexTypeSet(vdtColor);
+
+  aObject.Reset;
+  if Length(aSegments) > 0 then
+  begin
+    if IsInstanceTypeSet(idtObjID) then
+      aObject.AddObjectID;
+
+    for I := 0 to High(aSegments) do
+    begin
+      aObject.AddVertex;
+      aObject.SetVertexWorldPosition(aSegments[I]);
+      if Colour then
+        aObject.SetVertexColor(aColors[I].x, aColors[I].y, aColors[I].z, aColors[I].w);
+    end;
+    for I := 0 to (Length(aSegments) div 2) - 1 do
+      aObject.AddIndices([2 * I, 2 * I + 1]);
+  end;
+
+  if Assigned(fScene) then
+    fScene.NotifyDataChanged(Self);
+end;
+
 procedure TvgObjectStore.RefillSegments(aObject: TvgObject; const aSegments: array of TpvVector3D;
                                         const aColor: TpvVector4);
 var
@@ -4447,6 +4623,7 @@ begin
   fOwnTransform.OnChange := OwnTransformChanged;
   fPlaced       := vgIdentityD;
   fPlacedValues := TvgSetPlacement.Default;
+  fOwnPickWhole := True;
 end;
 
 destructor TvgObjectSet.Destroy;
@@ -4469,6 +4646,22 @@ begin
     Result := fLoader.fTransform
   else
     Result := fOwnTransform;
+end;
+
+function TvgObjectSet.GetPickWhole: Boolean;
+begin
+  If assigned(fLoader) then
+    Result := fLoader.fPickWhole
+  else
+    Result := fOwnPickWhole;
+end;
+
+procedure TvgObjectSet.SetPickWhole(const Value: Boolean);
+begin
+  If assigned(fLoader) then
+    fLoader.fPickWhole := Value
+  else
+    fOwnPickWhole := Value;
 end;
 
 function TvgObjectSet.GetName: String;
@@ -4594,6 +4787,7 @@ begin
   fOwnTransform.OnChange := nil;
   fOwnTransform.Assign(fLoader.fTransform);
   fOwnTransform.OnChange := OwnTransformChanged;
+  fOwnPickWhole := fLoader.fPickWhole;
   fLoader := nil;
 end;
 
@@ -5041,6 +5235,19 @@ begin
 
   If not EnsurePreview then exit;
   fPreviewStore.RefillSegments(fPreviewObj, aSegments);
+end;
+
+Procedure TvgScene.ShowPreviewSegments(const aSegments: array of TpvVector3D;
+                                       const aColors: array of TpvVector4);
+begin
+  If Length(aSegments) < 2 then
+  Begin
+    ClearPreview;
+    exit;
+  End;
+
+  If not EnsurePreview then exit;
+  fPreviewStore.RefillColoredSegments(fPreviewObj, aSegments, aColors);
 end;
 
 Procedure TvgScene.ClearPreview;
@@ -6683,7 +6890,10 @@ end;
 
 Class Function TvgSceneLoaderStorer.LoadOptionHint(const aName: String): String;
 begin
-  Result := '';
+  If SameText(aName, 'PickWhole') then
+    Result := 'Select the model as one; double-click it to pick its parts.'
+  else
+    Result := '';
 end;
 
 Function TvgSceneLoaderStorer.MessageSource: String;
@@ -6817,6 +7027,7 @@ constructor TvgSceneLoaderStorer.Create(AOwner: TComponent);
 begin
   inherited;
   fBusyCursor := True;
+  fPickWhole  := True;
   fTransform := TvgSetTransform.Create(Self);
   fTransform.OnChange := TransformChanged;
 end;
@@ -7021,6 +7232,7 @@ begin
   fDragStartHitPt := TpvVector3.Create(0, 0, 0);
   fDragPlaneValid := False;
   fSelection      := TList<TvgObject>.Create;
+  fSelectedSets   := TList<TvgObjectSet>.Create;
   fPickRadius     := 6;
   fProjections    := TObjectDictionary<TvgObject, TvgObjectProjection>.Create([doOwnsValues]);
   fNavigationMode := nmOrbit;
@@ -7035,7 +7247,9 @@ begin
   fGround      := nil;
   fSceneGround := nil;
   fSelectedObject := nil;   // not owned
+  fEnteredSet     := nil;   // not owned
   FreeAndNil(fSelection);
+  FreeAndNil(fSelectedSets);
   FreeAndNil(fProjections);
   if Assigned(fScene) then
     fScene.DetachToolManager(Self);
@@ -7425,6 +7639,8 @@ begin
   fSelectedObject := nil;
   if Assigned(fSelection) then
     fSelection.Clear;
+  if Assigned(fSelectedSets) then
+    fSelectedSets.Clear;
   fDragPlaneValid := False;
   if Had then
     DoSelectionChanged;
@@ -7445,6 +7661,10 @@ begin
     fDragPlaneValid := False;
     Was := True;
   end;
+
+  // A set selected whole stays so while any of its objects is selected.
+  if Was then
+    SelectionShrunk;
 
   if fMouseOverPtr = aObject then fMouseOverPtr := nil;
   if fMouseDownPtr = aObject then fMouseDownPtr := nil;
@@ -7467,7 +7687,14 @@ end;
 
 procedure TvgToolManager.SceneCleared;
 begin
+  fSetDragging := False;
+  fSetDragSets := nil;
   ClearSelection;
+  if Assigned(fEnteredSet) then
+  begin
+    fEnteredSet := nil;
+    DoEnteredChanged;
+  end;
 end;
 
 procedure TvgToolManager.ObjectSetTransformChanged(aSet: TvgObjectSet; const aOld: TvgSetPlacement);
@@ -7476,8 +7703,22 @@ begin
 end;
 
 procedure TvgToolManager.ObjectSetGone(aSet: TvgObjectSet);
+var
+  I : Integer;
 begin
-  // Nothing held per set here; a descendant may override.
+  for I := High(fSetDragSets) downto 0 do
+    if fSetDragSets[I] = aSet then
+    begin
+      Delete(fSetDragSets, I, 1);
+      Delete(fSetDragStart, I, 1);
+    end;
+  if Assigned(fSelectedSets) and (fSelectedSets.Remove(aSet) >= 0) then
+    DoSelectionChanged;
+  if fEnteredSet = aSet then
+  begin
+    fEnteredSet := nil;
+    DoEnteredChanged;
+  end;
 end;
 
 procedure TvgToolManager.ViewChanged(aPlane: Boolean);
@@ -7521,7 +7762,10 @@ begin
   if not aObject.Selectable then Exit;
 
   if not aAdd then
+  begin
     fSelection.Clear;
+    fSelectedSets.Clear;
+  end;
   if fSelection.IndexOf(aObject) < 0 then
     fSelection.Add(aObject);
   fSelectedObject := aObject;
@@ -7539,17 +7783,19 @@ begin
   if not aAdd then
   begin
     fSelection.Clear;
+    fSelectedSets.Clear;
     fSelectedObject := nil;
   end;
 
-  for I := 0 to High(aObjects) do
+  AddToSelection(aObjects);
+  // The last of aObjects that made it in.
+  for I := High(aObjects) downto 0 do
   begin
     O := aObjects[I];
-    if Assigned(O) and fScene.IsLiveObject(O) and O.Selectable and
-       (fSelection.IndexOf(O) < 0) then
+    if Assigned(O) and IsSelected(O) then
     begin
-      fSelection.Add(O);
       fSelectedObject := O;
+      Break;
     end;
   end;
   DoSelectionChanged;
@@ -7559,12 +7805,9 @@ procedure TvgToolManager.DeselectObject(aObject: TvgObject);
 begin
   if not IsSelected(aObject) then Exit;
   fSelection.Remove(aObject);
-  if fSelectedObject = aObject then
-  begin
-    fSelectedObject := nil;
-    if fSelection.Count > 0 then
-      fSelectedObject := fSelection.Last;
-  end;
+  // Its set is no longer selected whole.
+  fSelectedSets.Remove(ObjectSetOf(aObject));
+  SelectionShrunk;
   DoSelectionChanged;
 end;
 
@@ -7574,6 +7817,405 @@ begin
     DeselectObject(aObject)
   else
     SelectObject(aObject, True);
+end;
+
+function TvgToolManager.AddToSelection(const aObjects: array of TvgObject): Boolean;
+var
+  Have : TDictionary<TvgObject, Boolean>;
+  O    : TvgObject;
+  I    : Integer;
+begin
+  Result := False;
+  if not Assigned(fScene) or not Assigned(fSelection) then Exit;
+  // A whole model can be thousands of objects: look them up in a hash, not
+  // the list.
+  Have := TDictionary<TvgObject, Boolean>.Create;
+  try
+    for O in fSelection do
+      Have.AddOrSetValue(O, True);
+    for I := 0 to High(aObjects) do
+    begin
+      O := aObjects[I];
+      if Assigned(O) and not Have.ContainsKey(O) and fScene.IsLiveObject(O) and O.Selectable then
+      begin
+        fSelection.Add(O);
+        Have.Add(O, True);
+        Result := True;
+      end;
+    end;
+  finally
+    Have.Free;
+  end;
+end;
+
+function TvgToolManager.RemoveFromSelection(const aObjects: array of TvgObject): Boolean;
+var
+  Drop : TDictionary<TvgObject, Boolean>;
+  I    : Integer;
+begin
+  Result := False;
+  if not Assigned(fSelection) or (Length(aObjects) = 0) then Exit;
+  Drop := TDictionary<TvgObject, Boolean>.Create;
+  try
+    for I := 0 to High(aObjects) do
+      if Assigned(aObjects[I]) then
+        Drop.AddOrSetValue(aObjects[I], True);
+    for I := fSelection.Count - 1 downto 0 do
+      if Drop.ContainsKey(fSelection[I]) then
+      begin
+        fSelection.Delete(I);
+        Result := True;
+      end;
+  finally
+    Drop.Free;
+  end;
+end;
+
+procedure TvgToolManager.SelectionShrunk;
+var
+  I, J  : Integer;
+  S     : TvgObjectSet;
+  Found : Boolean;
+begin
+  if Assigned(fSelectedObject) and not IsSelected(fSelectedObject) then
+    fSelectedObject := nil;
+  if not Assigned(fSelectedObject) and Assigned(fSelection) and (fSelection.Count > 0) then
+    fSelectedObject := fSelection.Last;
+  if not Assigned(fSelectedSets) then Exit;
+  // A set with none of its objects selected any more is not selected.
+  for I := fSelectedSets.Count - 1 downto 0 do
+  begin
+    S := fSelectedSets[I];
+    Found := False;
+    for J := 0 to fSelection.Count - 1 do
+      if ObjectSetOf(fSelection[J]) = S then
+      begin
+        Found := True;
+        Break;
+      end;
+    if not Found then
+      fSelectedSets.Delete(I);
+  end;
+end;
+
+// ---------------------------------------------------------------------------
+//  Whole models
+// ---------------------------------------------------------------------------
+
+function TvgToolManager.ObjectSetOf(aObject: TvgObject): TvgObjectSet;
+begin
+  Result := nil;
+  if Assigned(aObject) and Assigned(aObject.fDataStore) then
+    Result := aObject.fDataStore.fObjectSet;
+end;
+
+function TvgToolManager.PicksWhole(aSet: TvgObjectSet): Boolean;
+begin
+  Result := Assigned(aSet) and aSet.PickWhole and (aSet <> fEnteredSet);
+end;
+
+function TvgToolManager.SetObjectsOf(aSet: TvgObjectSet): TArray<TvgObject>;
+var
+  St   : TvgObjectStore;
+  I    : Integer;
+  O    : TvgObject;
+  List : TList<TvgObject>;
+begin
+  Result := nil;
+  if not Assigned(aSet) or not Assigned(fScene) then Exit;
+  List := TList<TvgObject>.Create;
+  try
+    for St in aSet.fStores do
+      if Assigned(St) and Assigned(St.fObjects) then
+        for I := 0 to St.fObjects.Count - 1 do
+        begin
+          O := St.fObjects[I];
+          if Assigned(O) and O.Selectable and fScene.IsLiveObject(O) then
+            List.Add(O);
+        end;
+    Result := List.ToArray;
+  finally
+    List.Free;
+  end;
+end;
+
+function TvgToolManager.PickUnit(aObject: TvgObject; Shift: TShiftState;
+                                 out aSet: TvgObjectSet): TArray<TvgObject>;
+var
+  S    : TvgObjectSet;
+  All  : TArray<TvgObject>;
+begin
+  aSet := nil;
+  Result := nil;
+  if not Assigned(aObject) then Exit;
+  Result := [aObject];
+  if ssAlt in Shift then Exit;
+  S := ObjectSetOf(aObject);
+  if not PicksWhole(S) then Exit;
+  All := SetObjectsOf(S);
+  if Length(All) = 0 then Exit;
+  aSet   := S;
+  Result := All;
+end;
+
+function TvgToolManager.SelectPicked(aObject: TvgObject; Shift: TShiftState;
+                                     aAdd, aToggle: Boolean): Boolean;
+var
+  S     : TvgObjectSet;
+  Units : TArray<TvgObject>;
+  O     : TvgObject;
+  All   : Boolean;
+begin
+  Result := False;
+  LeaveLevelsFor(aObject);
+  if not Assigned(aObject) then
+  begin
+    if not (aAdd or aToggle) then
+      ClearSelection;
+    Exit;
+  end;
+
+  Units := PickUnit(aObject, Shift, S);
+  if Length(Units) = 0 then Exit;
+
+  if Assigned(S) then
+  begin
+    if aToggle and IsSetSelected(S) then
+    begin
+      DeselectSet(S);
+      Exit;
+    end;
+    Result := SelectSet(S, aAdd or aToggle);
+  end
+  else if Length(Units) = 1 then
+  begin
+    if aToggle then
+    begin
+      ToggleSelected(aObject);
+      Exit(IsSelected(aObject));
+    end;
+    Exit(SelectObject(aObject, aAdd));
+  end
+  else
+  begin
+    // A part made of several objects (a descendant's hierarchy).
+    All := True;
+    for O in Units do
+      if not IsSelected(O) then
+      begin
+        All := False;
+        Break;
+      end;
+    if aToggle and All then
+    begin
+      if RemoveFromSelection(Units) then
+      begin
+        SelectionShrunk;
+        DoSelectionChanged;
+      end;
+      Exit;
+    end;
+    SelectObjects(Units, aAdd or aToggle);
+    Result := SelectionCount > 0;
+  end;
+
+  // The part clicked is the one a drag holds on to.
+  if Result and IsSelected(aObject) and (fSelectedObject <> aObject) then
+  begin
+    fSelectedObject := aObject;
+    DoSelectionChanged;
+  end;
+end;
+
+procedure TvgToolManager.SelectPickedObjects(const aObjects: array of TvgObject;
+                                             Shift: TShiftState; aAdd: Boolean);
+var
+  I     : Integer;
+  S     : TvgObjectSet;
+  Units : TArray<TvgObject>;
+  Sets  : TList<TvgObjectSet>;
+  All   : TList<TvgObject>;
+  O     : TvgObject;
+begin
+  if not Assigned(fScene) or not Assigned(fSelection) then Exit;
+  Sets := TList<TvgObjectSet>.Create;
+  All  := TList<TvgObject>.Create;
+  try
+    for I := 0 to High(aObjects) do
+    begin
+      O := aObjects[I];
+      if not Assigned(O) then Continue;
+      // A set already taken whole needs no second look.
+      S := ObjectSetOf(O);
+      if Assigned(S) and (Sets.IndexOf(S) >= 0) then Continue;
+      Units := PickUnit(O, Shift, S);
+      if Assigned(S) then
+        Sets.Add(S);
+      All.AddRange(Units);
+    end;
+    SelectObjects(All.ToArray, aAdd);
+    for S in Sets do
+      if fSelectedSets.IndexOf(S) < 0 then
+        fSelectedSets.Add(S);
+    if Sets.Count > 0 then
+      DoSelectionChanged;
+  finally
+    All.Free;
+    Sets.Free;
+  end;
+end;
+
+function TvgToolManager.SelectSet(aSet: TvgObjectSet; aAdd: Boolean): Boolean;
+var
+  Units : TArray<TvgObject>;
+begin
+  Result := False;
+  if not Assigned(aSet) or not Assigned(fScene) or not Assigned(fSelection) then Exit;
+  Units := SetObjectsOf(aSet);
+  if Length(Units) = 0 then Exit;
+
+  if not aAdd then
+  begin
+    fSelection.Clear;
+    fSelectedSets.Clear;
+  end;
+  AddToSelection(Units);
+  if fSelectedSets.IndexOf(aSet) < 0 then
+    fSelectedSets.Add(aSet);
+  fSelectedObject := Units[High(Units)];
+  Result := True;
+  DoSelectionChanged;
+end;
+
+procedure TvgToolManager.DeselectSet(aSet: TvgObjectSet);
+var
+  Was : Boolean;
+begin
+  if not Assigned(aSet) or not Assigned(fSelectedSets) then Exit;
+  Was := fSelectedSets.Remove(aSet) >= 0;
+  if RemoveFromSelection(SetObjectsOf(aSet)) then
+    Was := True;
+  if not Was then Exit;
+  SelectionShrunk;
+  DoSelectionChanged;
+end;
+
+function TvgToolManager.IsSetSelected(aSet: TvgObjectSet): Boolean;
+begin
+  Result := Assigned(aSet) and Assigned(fSelectedSets) and (fSelectedSets.IndexOf(aSet) >= 0);
+end;
+
+function TvgToolManager.SelectedSetCount: Integer;
+begin
+  Result := 0;
+  if Assigned(fSelectedSets) then
+    Result := fSelectedSets.Count;
+end;
+
+function TvgToolManager.SelectedSets(Index: Integer): TvgObjectSet;
+begin
+  Result := fSelectedSets[Index];
+end;
+
+function TvgToolManager.SelectedSet: TvgObjectSet;
+begin
+  Result := nil;
+  if Assigned(fSelectedSets) and (fSelectedSets.Count > 0) then
+    Result := fSelectedSets.Last;
+end;
+
+procedure TvgToolManager.DoEnteredChanged;
+begin
+  if csDestroying in ComponentState then Exit;
+  if Assigned(fOnEnteredChanged) then
+    fOnEnteredChanged(Self);
+end;
+
+function TvgToolManager.EnterSet(aSet: TvgObjectSet): Boolean;
+begin
+  Result := False;
+  if aSet = fEnteredSet then Exit(Assigned(aSet));
+  if Assigned(aSet) then
+  begin
+    if not aSet.PickWhole then Exit;
+    if not Assigned(fScene) or (aSet.Scene <> fScene) then Exit;
+  end;
+  fEnteredSet := aSet;
+  // Inside it the set is no longer one thing; its objects stay selected.
+  if Assigned(aSet) and Assigned(fSelectedSets) and (fSelectedSets.Remove(aSet) >= 0) then
+    DoSelectionChanged;
+  DoEnteredChanged;
+  Result := Assigned(aSet);
+end;
+
+procedure TvgToolManager.LeaveSet;
+begin
+  EnterSet(nil);
+end;
+
+function TvgToolManager.LeaveLevel: Boolean;
+var
+  S : TvgObjectSet;
+begin
+  Result := Assigned(fEnteredSet);
+  if not Result then Exit;
+  S := fEnteredSet;
+  LeaveSet;
+  SelectSet(S);
+end;
+
+procedure TvgToolManager.LeaveLevelsFor(aObject: TvgObject);
+begin
+  if Assigned(fEnteredSet) and (ObjectSetOf(aObject) <> fEnteredSet) then
+    LeaveSet;
+end;
+
+function TvgToolManager.DoDoubleClick(Shift: TShiftState; X, Y: Integer): Boolean;
+var
+  Obj : TvgObject;
+  S   : TvgObjectSet;
+begin
+  Result := False;
+  Obj := PickObject(X, Y);
+  if not Assigned(Obj) then
+  begin
+    if Assigned(fEnteredSet) then
+    begin
+      LeaveSet;
+      Result := True;
+    end;
+    Exit;
+  end;
+
+  LeaveLevelsFor(Obj);
+  S := ObjectSetOf(Obj);
+  if PicksWhole(S) and not (ssAlt in Shift) then
+    Result := EnterSet(S)
+  else if Assigned(fOnObjectDblClick) then
+  begin
+    fOnObjectDblClick(Self, Obj);
+    Result := True;
+  end;
+end;
+
+function TvgToolManager.DoKeyDown(var Key: Word; Shift: TShiftState): Boolean;
+begin
+  Result := inherited DoKeyDown(Key, Shift);
+  if Result then Exit;
+  if (Key = VGK_ESCAPE) and (Shift * [ssShift, ssCtrl, ssAlt] = []) then
+    Result := LeaveLevel;
+end;
+
+procedure TvgToolManager.EndSetDrag;
+var
+  S : TvgObjectSet;
+begin
+  if not fSetDragging then Exit;
+  fSetDragging := False;
+  for S in fSetDragSets do
+    S.EndTransformChange;
+  fSetDragSets  := nil;
+  fSetDragStart := nil;
 end;
 
 // ---------------------------------------------------------------------------
@@ -8427,7 +9069,8 @@ begin
 
     If Assigned(Obj) and Obj.Selectable then
     Begin
-      SelectObject(Obj);
+      // The whole model, or the part (see PickUnit).
+      SelectPicked(Obj, Shift);
 
       // Pre-compute the world-space hit point on the drag plane so that
       // DoDragObject can track deltas without per-frame camera queries.
@@ -8442,8 +9085,8 @@ begin
   End
   else
   Begin
-    // Clicked on background � deselect
-    ClearSelection;
+    // Clicked on background - deselect, and leave what was entered.
+    SelectPicked(nil, Shift);
   End;
 end;
 
@@ -8452,11 +9095,33 @@ procedure TvgToolManager.DoDragObject(X, Y: Integer);
     PlaneNorm : TpvVector3D;
     HitPoint  : TpvVector3D;
     NewPos    : TpvVector3D;
+    I         : Integer;
 begin
   If not Assigned(fSelectedObject) then exit;
   If not fDragPlaneValid           then exit;
 
   PlaneNorm := GetDragPlaneNormal;
+
+  // A whole model held: the sets selected whole move, by their Transform -
+  // one undoable change each when the drag ends (EndSetDrag).
+  If IsSetSelected(ObjectSetOf(fSelectedObject)) then
+  Begin
+    If not ScreenRayHitsPlane(X, Y, PlaneNorm, fDragStartHitPt, HitPoint) then exit;
+    If not fSetDragging then
+    Begin
+      fSetDragging  := True;
+      fSetDragSets  := fSelectedSets.ToArray;
+      SetLength(fSetDragStart, Length(fSetDragSets));
+      For I := 0 to High(fSetDragSets) do
+      Begin
+        fSetDragSets[I].BeginTransformChange;
+        fSetDragStart[I] := fSetDragSets[I].Transform.Position;
+      End;
+    End;
+    For I := 0 to High(fSetDragSets) do
+      fSetDragSets[I].Transform.Position := fSetDragStart[I] + (HitPoint - fDragStartHitPt);
+    exit;
+  End;
 
   // Re-intersect the current mouse ray with the same drag plane.
   // fDragStartHitPt is used as the plane anchor so the plane stays fixed.
@@ -8528,6 +9193,11 @@ begin
   // the window): no tool, no pick.
   If csDesigning in ComponentState then
     exit;
+
+  // A double-click enters a whole model (or opens a part: OnObjectDblClick).
+  // The press then goes on as usual, picking inside what was entered.
+  If (aButton = vgmbLeft) and (ssDouble in Shift) and (fToolMode = TMM_OBJECT_EDIT) then
+    DoDoubleClick(Shift, X, Y);
 
   // A descendant's tool first; what it leaves falls through to the camera.
   If ToolMouseDown(aButton, Shift, X, Y) then
@@ -8665,7 +9335,10 @@ begin
 
       // Reset drag plane validity when button is released
       If aButton = vgmbLeft then
+      Begin
         fDragPlaneValid := False;
+        EndSetDrag;
+      End;
     end;
   end;
 end;

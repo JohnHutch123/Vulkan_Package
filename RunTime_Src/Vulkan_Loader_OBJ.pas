@@ -1065,7 +1065,7 @@ begin
   if SameText(aName, 'SmoothWhenNoNormals') then
     Result := 'Smooth shade faces that have no normals (scans), not flat.'
   else
-    Result := '';
+    Result := inherited LoadOptionHint(aName);
 end;
 
 procedure TvgSceneLoader_OBJ.StoreScene;

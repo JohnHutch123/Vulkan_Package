@@ -205,6 +205,7 @@ begin
       CheckStr('object set stores', S.ValueOf('Stores'), '1');
       CheckStr('object set objects', S.ValueOf('Objects'), '1');
       CheckStr('object set pivot', S.ValueOf('Pivot'), 'pmOrigin');
+      CheckStr('object set picked whole', S.ValueOf('Pick whole'), 'Yes');
       Check('object set transform shown', S.HasProp('Position') and S.HasProp('Scale'));
       Check('object set placed bounds', S.HasProp('Placed min (world)'));
       Check('object set store listed', (S.ChildCount = 1) and

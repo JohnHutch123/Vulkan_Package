@@ -120,7 +120,10 @@ type
     procedure WrapCursorAtScreenEdge;
     procedure EndCapture;
     procedure CaptureLost;
-    procedure DoNativeMouseDown(aButton: TvgMouseButton; aWParam: WPARAM; aLParam: LPARAM);
+    // aDouble: the second press of a double-click (WM_xBUTTONDBLCLK),
+    // passed on as ssDouble.
+    procedure DoNativeMouseDown(aButton: TvgMouseButton; aWParam: WPARAM; aLParam: LPARAM;
+                                aDouble: Boolean = False);
     procedure DoNativeMouseUp(aButton: TvgMouseButton; aWParam: WPARAM; aLParam: LPARAM);
     procedure DoNativeMouseMove(aWParam: WPARAM; aLParam: LPARAM);
     function  WndProc(aMsg: UINT; aWParam: WPARAM; aLParam: LPARAM): LRESULT;
@@ -673,9 +676,11 @@ begin
   fWrapOffset     := Point(0, 0);
 end;
 
-procedure TvgWindowFMX.DoNativeMouseDown(aButton: TvgMouseButton; aWParam: WPARAM; aLParam: LPARAM);
+procedure TvgWindowFMX.DoNativeMouseDown(aButton: TvgMouseButton; aWParam: WPARAM; aLParam: LPARAM;
+                                         aDouble: Boolean);
 var
-  P : TPoint;
+  P     : TPoint;
+  Shift : TShiftState;
 begin
   //a click gives the window focus, so the keys that follow go to its tools
   if GetFocus <> fWnd then
@@ -696,7 +701,10 @@ begin
     Include(fCaptureButtons, aButton);
   end;
 
-  fLinker.MouseDown(aButton, vgMouseShift(aWParam), P.X, P.Y);
+  Shift := vgMouseShift(aWParam);
+  if aDouble then
+    Include(Shift, ssDouble);
+  fLinker.MouseDown(aButton, Shift, P.X, P.Y);
 end;
 
 procedure TvgWindowFMX.DoNativeMouseUp(aButton: TvgMouseButton; aWParam: WPARAM; aLParam: LPARAM);
@@ -800,9 +808,12 @@ begin
     WM_MOUSEACTIVATE:
       Result := MA_ACTIVATE;
 
-    WM_LBUTTONDOWN, WM_LBUTTONDBLCLK : DoNativeMouseDown(vgmbLeft,   aWParam, aLParam);
-    WM_MBUTTONDOWN, WM_MBUTTONDBLCLK : DoNativeMouseDown(vgmbMiddle, aWParam, aLParam);
-    WM_RBUTTONDOWN, WM_RBUTTONDBLCLK : DoNativeMouseDown(vgmbRight,  aWParam, aLParam);
+    WM_LBUTTONDOWN   : DoNativeMouseDown(vgmbLeft,   aWParam, aLParam);
+    WM_MBUTTONDOWN   : DoNativeMouseDown(vgmbMiddle, aWParam, aLParam);
+    WM_RBUTTONDOWN   : DoNativeMouseDown(vgmbRight,  aWParam, aLParam);
+    WM_LBUTTONDBLCLK : DoNativeMouseDown(vgmbLeft,   aWParam, aLParam, True);
+    WM_MBUTTONDBLCLK : DoNativeMouseDown(vgmbMiddle, aWParam, aLParam, True);
+    WM_RBUTTONDBLCLK : DoNativeMouseDown(vgmbRight,  aWParam, aLParam, True);
     WM_LBUTTONUP : DoNativeMouseUp(vgmbLeft,   aWParam, aLParam);
     WM_MBUTTONUP : DoNativeMouseUp(vgmbMiddle, aWParam, aLParam);
     WM_RBUTTONUP : DoNativeMouseUp(vgmbRight,  aWParam, aLParam);

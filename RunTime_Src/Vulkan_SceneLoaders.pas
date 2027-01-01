@@ -97,7 +97,8 @@ function  SceneLoaderDialogFilter: string;
 
 { The options a pre-load dialog offers for aLoader: its class's
   LoadOptionNames that it really publishes, less its registered file-name
-  property.  Empty: no dialog. }
+  property, and then PickWhole, which every loader has (select the model as
+  one, or its parts).  Empty: no dialog. }
 function  vgSceneLoaderOptions(aLoader: TvgSceneLoaderStorer): TArray<PPropInfo>;
 
 { An option's value as text and back (enumerations and sets by name, numbers
@@ -339,10 +340,14 @@ begin
   For Name in aLoader.LoadOptionNames do
   Begin
     If SameText(Name, FileProp) then Continue;
+    If SameText(Name, 'PickWhole') then Continue;   // added last, below
     Prop := GetPropInfo(aLoader, Name);
     If assigned(Prop) and assigned(Prop^.SetProc) then
       Result := Result + [Prop];
   End;
+  Prop := GetPropInfo(aLoader, 'PickWhole');
+  If assigned(Prop) and assigned(Prop^.SetProc) then
+    Result := Result + [Prop];
 end;
 
 function vgLoadOptionText(aLoader: TvgSceneLoaderStorer; aProp: PPropInfo): string;
