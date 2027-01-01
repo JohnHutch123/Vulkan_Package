@@ -4256,8 +4256,6 @@ TvgBaseComponent = class(TComponent)
        DepthOnlySize one).  BindPipeline then sets both to the linker's
        current render size, so a window resize keeps the pipeline. }
      fViewportDynamic    : Boolean;
-     Procedure AddDynamicStateToArray(aState: TVkDynamicState);
-     Procedure CmdSetViewportAndScissor(aCommandBuf: TvgCommandBuffer);
 
 
   //Push Constant Setup
@@ -4306,6 +4304,8 @@ TvgBaseComponent = class(TComponent)
 
      Procedure CheckDynamicStateCapabilities;
      Procedure SetUpDynamicStateExtensions(aExtensions : TvgExtensions; aVer: TvkUint32);
+     Procedure AddDynamicStateToArray(aState: TVkDynamicState);
+     Procedure CmdSetViewportAndScissor(aCommandBuf: TvgCommandBuffer);
 
      Procedure SetUpViewPortAndScissors;
      Procedure UpdateConnections;
