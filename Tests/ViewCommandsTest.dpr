@@ -133,8 +133,10 @@ begin
     Check('Suggest: names starting first, sorted', (Length(S) >= 2) and (S[0].Name = 'SETVAR') and (S[1].Name = 'SIZE'));
     S := C.Suggest('sz');
     Check('Suggest: by alias', (Length(S) >= 1) and (S[0].Name = 'SIZE'));
+    S := C.Suggest('zzz');
+    Check('Suggest: nothing for text found nowhere', Length(S) = 0);
     S := C.Suggest('grid on');
-    Check('Suggest: nothing for an unknown start', Length(S) = 0);
+    Check('Suggest: found in the help too', (Length(S) = 1) and (S[0].Name = 'GRID'));
     S := C.Suggest('');
     Check('Suggest: all for empty text', Length(S) = Length(C.CommandNames));
 
