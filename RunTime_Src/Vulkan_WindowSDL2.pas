@@ -418,7 +418,7 @@ begin
             fHeight := aEvent.window.data2;
             if Assigned(fLinker) and fLinker.Active then
             begin
-              fLinker.FlagSwapChainRebuild;
+              fLinker.FlagSwapChainResize;   //size only: pipelines are kept
               fLinker.TriggerWindowRepaint;
             end;
             if Assigned(fOnResize) then
