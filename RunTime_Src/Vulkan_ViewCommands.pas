@@ -497,7 +497,7 @@ begin
   aCenter.RegisterSwitchVariable('PERSPECTIVE', [], '1 perspective, 0 orthographic',
     function: Boolean
     begin
-      Result := Assigned(Me.Camera) and (Me.Camera.ProjectionType <> ptOrthographic);
+      Result := (Me.Camera <> nil) and (Me.Camera.ProjectionType <> ptOrthographic);
     end,
     procedure(aValue: Boolean)
     var
@@ -517,7 +517,7 @@ begin
   aCenter.RegisterNumberVariable('FOV', [], 'The perspective''s vertical angle, degrees',
     function: Double
     begin
-      if Assigned(Me.Camera) then Result := Me.Camera.FieldOfView else Result := 0;
+      if (Me.Camera <> nil) then Result := Me.Camera.FieldOfView else Result := 0;
     end,
     procedure(aValue: Double)
     begin
@@ -528,7 +528,7 @@ begin
   aCenter.RegisterNumberVariable('NEARPLANE', ['NEAR'], 'The camera''s near clipping distance',
     function: Double
     begin
-      if Assigned(Me.Camera) then Result := Me.Camera.NearPlane else Result := 0;
+      if (Me.Camera <> nil) then Result := Me.Camera.NearPlane else Result := 0;
     end,
     procedure(aValue: Double)
     begin
@@ -539,7 +539,7 @@ begin
   aCenter.RegisterNumberVariable('FARPLANE', ['FAR'], 'The camera''s far clipping distance',
     function: Double
     begin
-      if Assigned(Me.Camera) then Result := Me.Camera.FarPlane else Result := 0;
+      if (Me.Camera <> nil) then Result := Me.Camera.FarPlane else Result := 0;
     end,
     procedure(aValue: Double)
     begin
@@ -550,7 +550,7 @@ begin
   aCenter.RegisterNumberVariable('ENVINTENSITY', [], 'The environment''s brightness, 1 as it is',
     function: Double
     begin
-      if Assigned(Me.Renderer) then Result := Me.Renderer.EnvironmentIntensity else Result := 0;
+      if (Me.Renderer <> nil) then Result := Me.Renderer.EnvironmentIntensity else Result := 0;
     end,
     procedure(aValue: Double)
     begin
@@ -560,7 +560,7 @@ begin
   aCenter.RegisterNumberVariable('ENVROTATION', [], 'Degrees the environment is turned about up',
     function: Double
     begin
-      if Assigned(Me.Renderer) then Result := Me.Renderer.EnvironmentRotation else Result := 0;
+      if (Me.Renderer <> nil) then Result := Me.Renderer.EnvironmentRotation else Result := 0;
     end,
     procedure(aValue: Double)
     begin
@@ -570,7 +570,7 @@ begin
   aCenter.RegisterVariable('ENVFILE', [], 'The environment HDRI (.hdr, or STUDIO for the built-in)',
     function: string
     begin
-      if not Assigned(Me.Renderer) then
+      if not (Me.Renderer <> nil) then
         Result := ''
       else if Me.Renderer.EnvironmentFile = '' then
         Result := 'STUDIO'
@@ -597,7 +597,7 @@ begin
   aCenter.RegisterSwitchVariable('SHADOWS', [], 'Shadows from the first directional light, 1 or 0',
     function: Boolean
     begin
-      Result := Assigned(Me.Renderer) and Me.Renderer.Shadows;
+      Result := (Me.Renderer <> nil) and Me.Renderer.Shadows;
     end,
     procedure(aValue: Boolean)
     var
