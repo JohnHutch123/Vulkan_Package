@@ -248,7 +248,8 @@ implementation
 
 {$IFDEF MSWINDOWS}
 const
-  cWndClassName = 'TvgWindowFMX';
+  cWndClassName   = 'TvgWindowFMX';
+  vgResizeTimerID = $5647;   //'VG' - WM_TIMER id for resize settling
 
 var
   gWndClassRegistered : Boolean = False;
@@ -766,9 +767,26 @@ begin
     WM_SIZE:
       begin
         if Assigned(fLinker) and fLinker.Active then
-          fLinker.FlagSwapChainRebuild;
+        begin
+          fLinker.WindowResized;
+          //one rebuild when the size settles, not one per step of a drag;
+          //SetTimer with the same id restarts the count
+          if fLinker.ResizePending then
+            SetTimer(fWnd, vgResizeTimerID, Cardinal(fLinker.ResizeDelay), nil);
+        end;
         Result := DefWindowProc(fWnd, aMsg, aWParam, aLParam);
       end;
+
+    WM_TIMER:
+      if aWParam = vgResizeTimerID then
+      begin
+        //False: the frame is still being dragged - keep the timer, ask again
+        if not Assigned(fLinker) or fLinker.WindowResizeSettled then
+          KillTimer(fWnd, vgResizeTimerID);
+        Result := 0;
+      end
+      else
+        Result := DefWindowProc(fWnd, aMsg, aWParam, aLParam);
 
     WM_SETCURSOR:
       if (LoWord(aLParam) = HTCLIENT) and (Cursor = crNone) then
