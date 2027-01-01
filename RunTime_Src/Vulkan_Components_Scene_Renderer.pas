@@ -631,6 +631,7 @@ type
     fApplying       : Boolean;
     fHandled        : TDictionary<TvgObject, Boolean>;   // placed by an extension, this ApplyTransform
     fOwnPickWhole   : Boolean;            // PickWhole with no loader
+    fForFile        : Boolean;            // made for a whole-scene load (AddObjectSetFor)
 
     function  GetTransform: TvgSetTransform;
     function  GetPickWhole: Boolean;
@@ -1129,6 +1130,16 @@ type
      BeginObjectSetLoad, Load_Begin, add the stores, Load_End,
      EndObjectSetLoad - or add stores while loading another way. }
    Function  AddObjectSet(const aName: String): TvgObjectSet;
+   { A new set with no loader holding aStores - those of them in this scene
+     and in no set - placed as they are: what a file loaded into the whole
+     scene (a loader with ReplacesScene, vgLoadSceneFile) or appended
+     (vgAppendSceneFile) becomes, so it is one model to pick, move and
+     delete (TvgObjectSet.PickWhole).  Empty sets made this way before are
+     removed first.  nil when none of aStores qualifies. }
+   Function  AddObjectSetFor(const aName: String; const aStores: array of TvgObjectStore): TvgObjectSet;
+   { The data stores in no set: not the edit layers, the preview or the
+     markers. }
+   Function  StoresInNoSet: TArray<TvgObjectStore>;
    { Removes aSet's data from the scene and frees it. }
    Procedure RemoveObjectSet(aSet: TvgObjectSet);
    Function  ObjectSetCount: Integer;
@@ -6042,6 +6053,55 @@ begin
   fObjectSets.Add(Result);
 end;
 
+Function TvgScene.StoresInNoSet: TArray<TvgObjectStore>;
+  Var S : TvgObjectStore;
+      I : Integer;
+      K : TvgEditLayerKind;
+      Edit : Boolean;
+begin
+  Result := nil;
+  If not assigned(fSceneData) then exit;
+  For I := 0 to fSceneData.Count - 1 do
+  Begin
+    S := fSceneData[I];
+    If not assigned(S) or assigned(S.fObjectSet) then Continue;
+    If (S = fPreviewStore) or (S = fMarkerStore) then Continue;
+    Edit := False;
+    For K := Low(TvgEditLayerKind) to High(TvgEditLayerKind) do
+      If fEditStores[K] = S then Edit := True;
+    If Edit then Continue;
+    Result := Result + [S];
+  End;
+end;
+
+Function TvgScene.AddObjectSetFor(const aName: String; const aStores: array of TvgObjectStore): TvgObjectSet;
+  Var I : Integer;
+      S : TvgObjectStore;
+begin
+  Result := nil;
+  If not assigned(fObjectSets) or not assigned(fSceneData) then exit;
+
+  // The sets earlier whole-scene loads made, emptied since (ClearScene).
+  For I := fObjectSets.Count - 1 downto 0 do
+    If fObjectSets[I].fForFile and (fObjectSets[I].StoreCount = 0) then
+      RemoveObjectSet(fObjectSets[I]);
+
+  For S in aStores do
+    If assigned(S) and not assigned(S.fObjectSet) and (fSceneData.IndexOf(S) >= 0) then
+    Begin
+      If not assigned(Result) then
+      Begin
+        Result := AddObjectSet(aName);
+        Result.fForFile := True;
+      End;
+      Result.StoreJoined(S);
+    End;
+  // Placed where they are (identity), its model bounds taken; the scene's
+  // lights stay the scene's.
+  If assigned(Result) then
+    Result.LoadFinished(fLights.Count);
+end;
+
 Procedure TvgScene.RemoveObjectSet(aSet: TvgObjectSet);
   Var TM : TvgToolManager;
 begin
@@ -7085,10 +7145,28 @@ begin
 end;
 
 Procedure TvgSceneLoaderStorer.EndLoadIntoSet;
+  Var S        : TvgObjectSet;
+      FileProp : PPropInfo;
+      SetName  : String;
 begin
   Try
     If assigned(fScene) and not fReplacesScene then
       fScene.EndObjectSetLoad(fScene.FindObjectSet(Self));
+    // A whole-scene load: what it loaded is still one model to pick - a
+    // set of its own with no loader (the loader may be a throwaway one,
+    // as vgLoadSceneFile's is), named after the file.
+    If assigned(fScene) and fReplacesScene and (fLoadDepth = 1) then
+    Begin
+      SetName := '';
+      FileProp := GetPropInfo(Self, 'FileName');
+      If assigned(FileProp) and (FileProp^.PropType^.Kind in [tkString, tkLString, tkUString, tkWString]) then
+        SetName := ExtractFileName(GetStrProp(Self, FileProp));
+      If SetName = '' then
+        SetName := MessageSource;
+      S := fScene.AddObjectSetFor(SetName, fScene.StoresInNoSet);
+      If assigned(S) then
+        S.PickWhole := fPickWhole;
+    End;
   Finally
     LoadFinished;
   End;

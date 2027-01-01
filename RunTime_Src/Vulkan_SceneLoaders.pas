@@ -125,7 +125,10 @@ var
 
   With a given aLoader the file replaces only that loader's object set
   (TvgObjectSet), so several loaders compose one scene.  With none, a loader
-  is made for the load and the file replaces the whole scene.
+  is made for the load and the file replaces the whole scene; what it
+  loaded still becomes a set of its own, with no loader, named after the
+  file (TvgScene.AddObjectSetFor), so it is picked whole as the loader's
+  PickWhole says.
 
     aLoader       a loader to use (e.g. one dropped on a form, carrying its
                   own settings) - or nil to create one of aLoaderType just
@@ -156,7 +159,10 @@ procedure vgLoadSceneFile(aScene: TvgScene; const aFileName: string;
   lights (a warning says how many) and cameras are not, and nor is a
   layer/hierarchy model - vgLoadSceneFile builds none either.  A load that
   fails raises with aScene untouched.  A given aLoader must have no Scene:
-  pointing a loader at another scene clears the one it had. }
+  pointing a loader at another scene clears the one it had.  The stores
+  added become a set of their own in aScene, with no loader, named after
+  the file (TvgScene.AddObjectSetFor), picked whole as the loader's
+  PickWhole says. }
 function vgAppendSceneFile(aScene: TvgScene; const aFileName: string;
                            aLoader: TvgSceneLoaderStorer = nil;
                            const aLoaderType: string = ''): TArray<TvgObjectStore>; Overload;
@@ -538,6 +544,8 @@ function vgAppendSceneFile(aScene: TvgScene; const aFileName: string;
       Stores  : TArray<TvgObjectStore>;
       S       : TvgObjectStore;
       I       : Integer;
+      Whole   : Boolean;
+      NewSet  : TvgObjectSet;
 begin
   Result := nil;
   If not assigned(aScene) then
@@ -562,6 +570,15 @@ begin
     For I := 0 to High(Stores) do
       Stores[I] := Staging.SceneData[I];
 
+    //Picked whole or by parts, as the load was told (its set's PickWhole).
+    Whole := True;
+    For I := 0 to High(Stores) do
+      If assigned(Stores[I].ObjectSet) then
+      Begin
+        Whole := Stores[I].ObjectSet.PickWhole;
+        Break;
+      End;
+
     //What goes with the stores - level-of-detail groups - while their
     //objects are still in the staging scene.
     Staging.MoveExtensionsTo(aScene);
@@ -579,6 +596,11 @@ begin
       End;
       Result := Result + [S];
     End;
+
+    //The file is one model in its new scene too: a set of its own.
+    NewSet := aScene.AddObjectSetFor(ExtractFileName(aFileName), Result);
+    If assigned(NewSet) then
+      NewSet.PickWhole := Whole;
   Finally
     //A caller's loader must not keep the staging scene.  Last: letting go
     //clears the scene it had, so only once the stores have left it.

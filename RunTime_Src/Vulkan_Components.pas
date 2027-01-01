@@ -21697,14 +21697,18 @@ procedure TvgSubPass.AddObjectStoreToCommand(aTask: TvgRenderTask; aRenderWorker
        GP : TvgGraphicPipeline;
        ObjStr : TvgBaseObjectStore;
        PR : TPair<TvgGraphicPipeline, TvgBaseObjectStore>;
-       Pass : Boolean;
+       Pass : Integer;
+       Kind : Integer;
 begin
   CustomAssert(Assigned(fGraphicPipeList),'fGraphicPipeList NOT assigned');
   If fGraphicPipeList.Count=0 then exit;
 
   //Opaque stores first, then the transparent ones (Transparent), which
-  //blend over the finished opaque picture.
-  For Pass := False to True do
+  //blend over the finished opaque picture, then the overlays - stores drawn
+  //with no depth test (a tool's preview, selection outlines, markers) - so
+  //they show over everything.  The list is a dictionary: without the passes
+  //its order is not the order stores were added.
+  For Pass := 0 to 2 do
   For PR in fGraphicPipeList do     //Keys MUST exist
   Begin
 
@@ -21713,8 +21717,16 @@ begin
       ObjStr := PR.Value;
       GP     := PR.Key;
 
-      If assigned(ObjStr) and (ObjStr.Transparent = Pass) and
-         (ObjStr.ObjectCount>0)  and Assigned(GP) then
+      If not (assigned(ObjStr) and Assigned(GP)) then Continue;
+      //No depth test in a pass that has a depth buffer: an overlay.
+      If TvgRenderPass(Collection.Owner).DepthBufOn and not GP.DepthStencil.DepthTestEnable then
+        Kind := 2
+      else If ObjStr.Transparent then
+        Kind := 1
+      else
+        Kind := 0;
+
+      If (Kind = Pass) and (ObjStr.ObjectCount>0) then
       Begin
 
         GP.CurrentFrameIndex := TvgRenderPass(Collection.Owner).Linker.CurrentPrepareFrame.FrameIndex;
