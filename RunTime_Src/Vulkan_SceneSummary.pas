@@ -1063,6 +1063,7 @@ begin
   N.AddVecProp('Rotation (deg)', T.Rotation);
   N.AddVecProp('Scale', T.Scale);
   N.AddProp('Pivot', EnumText(TypeInfo(TvgPivotMode), Ord(T.Pivot)));
+  N.AddBoolProp('Pick whole', aSet.PickWhole);
 
   Try
     If aSet.GetModelBounds(Lo, Hi) then

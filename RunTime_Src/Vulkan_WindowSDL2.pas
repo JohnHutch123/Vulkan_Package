@@ -468,7 +468,14 @@ begin
 
         if Assigned(fLinker) then
           if aEvent.type_ = SDL_MOUSEBUTTONDOWN then
-            fLinker.MouseDown(Button, ShiftState(Held), aEvent.button.x, aEvent.button.y)
+          begin
+            // SDL's click count (SDL_MouseButtonEvent.clicks, padding1 in
+            // PasVulkan's header): 2 is the second press of a double-click.
+            if aEvent.button.padding1 >= 2 then
+              fLinker.MouseDown(Button, ShiftState(Held) + [ssDouble], aEvent.button.x, aEvent.button.y)
+            else
+              fLinker.MouseDown(Button, ShiftState(Held), aEvent.button.x, aEvent.button.y);
+          end
           else
             fLinker.MouseUp(Button, ShiftState(Held), aEvent.button.x, aEvent.button.y);
       end;

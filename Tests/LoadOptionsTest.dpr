@@ -84,13 +84,18 @@ begin
   Check('STL: the ones it chooses', Names(TvgSceneLoaderStorer_STL.LoadOptionNames) = 'WeldVertices,WeldTolerance');
   Check('STL hint', TvgSceneLoaderStorer_STL.LoadOptionHint('WeldVertices') <> '');
   Check('no hint by default', TvgSceneLoaderStorer.LoadOptionHint('Anything') = '');
+  Check('PickWhole hinted for every loader', (TvgSceneLoaderStorer.LoadOptionHint('PickWhole') <> '') and
+    (TvgSceneLoaderStorer_STL.LoadOptionHint('PickWhole') <> '') and
+    (TvgSceneLoader_OBJ.LoadOptionHint('PickWhole') <> ''));
+  Check('PickWhole not among the format''s own', Pos('PickWhole', Names(TvgSceneLoader_OBJ.LoadOptionNames)) = 0);
 
   L := TvgSceneLoaderStorer_STL.Create(nil);
   O := TvgSceneLoader_OBJ.Create(nil);
   try
     Props := vgSceneLoaderOptions(L);
-    Check('STL options found', PropNames(Props) = 'WeldVertices,WeldTolerance');
-    Check('OBJ options found', PropNames(vgSceneLoaderOptions(O)) = 'SmoothWhenNoNormals');
+    Check('STL options found, PickWhole last', PropNames(Props) = 'WeldVertices,WeldTolerance,PickWhole');
+    Check('OBJ options found, PickWhole last', PropNames(vgSceneLoaderOptions(O)) = 'SmoothWhenNoNormals,PickWhole');
+    Check('PickWhole defaults to True', L.PickWhole and (vgLoadOptionText(L, Props[2]) = 'True'));
     Check('Boolean as text', vgLoadOptionText(L, Props[0]) = 'True');
     vgSetLoadOptionText(L, Props[0], 'False');
     Check('Boolean from text', not L.WeldVertices);
@@ -106,10 +111,12 @@ begin
     Check('bad Boolean refused', Raised);
 
     // Remembered per loader type for the session.
+    L.PickWhole := False;
     vgRememberLoadOptions(L);
-    L.WeldVertices := True; L.WeldTolerance := 0;
+    L.WeldVertices := True; L.WeldTolerance := 0; L.PickWhole := True;
     vgRecallLoadOptions(L);
     Check('recalled', not L.WeldVertices and (Abs(L.WeldTolerance - 0.25) < 1e-6));
+    Check('PickWhole recalled', not L.PickWhole);
     O.SmoothWhenNoNormals := True;
     vgRecallLoadOptions(O);
     Check('another type kept nothing', O.SmoothWhenNoNormals);
@@ -195,6 +202,7 @@ begin
       Check('Boolean: a check box', Weld is TCheckBox);
       Check('number: an edit box', Tol is TEdit);
       Check('no editor for Ascii', F.Editor('Ascii') = nil);
+      Check('PickWhole: a check box', F.Editor('PickWhole') is TCheckBox);
       Check('shows the loader''s values', TCheckBox(Weld).Checked and
         (TEdit(Tol).Text = FloatToStr(0.5)));
 

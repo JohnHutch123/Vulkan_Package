@@ -256,7 +256,7 @@ begin
   else if SameText(aName, 'WeldTolerance') then
     Result := 'Weld distance in file units; 0 merges only equal corners.'
   else
-    Result := '';
+    Result := inherited LoadOptionHint(aName);
 end;
 
 procedure TvgSceneLoaderStorer_STL.StoreScene;
