@@ -668,6 +668,8 @@ TvgElementSamplingDimension = (esdLinear1D, esdGrid2D);
   // Convenience 2D readback for this descriptor's current frame data
     Function GetElementData2D(aFrameIndex:TvkUint32; X, Y:Integer; out Data:Pointer; out DataSize:TvkUint32): Boolean;
 
+    Function TracksWindowSize: Boolean; Override;   //WindowSync
+
     Property ElementCount      : TvkUint32 read fElementCount write SetElementCount;
     Property StrideWidth       : TvkUint32                  read fElementSub        write SetStrideWidth;
     Property SamplingDimension : TvgElementSamplingDimension read fSamplingDimension write SetSamplingDimension;
@@ -784,6 +786,8 @@ TvgElementSamplingDimension = (esdLinear1D, esdGrid2D);
 
     procedure SetClearColor(R, G, B : Single; A:Single=1);
     Function GetPixelData(aFrameIndex: TvkUint32;  Shift: TShiftState; X, Y: Integer; out Data : TvgPixelData):Boolean;
+
+    Function TracksWindowSize: Boolean; Override;   //WindowSync
 
 
     Property PixelSample : Boolean read fPixelSamplingON write SetfPixelSamplingON;
@@ -3344,7 +3348,7 @@ end;
 
 procedure TvgDescriptor_Data_StorageImage.SetImageWidth(const Value: TvkUint32);
 Begin
-  If fImageHeight = Value then exit;
+  If fImageWidth = Value then exit;
   SetActiveState(False);
   fImageWidth := Value;
 end;
@@ -3354,6 +3358,11 @@ begin
   fPixelSampleRadius := Value;
 end;
 
+
+function TvgDescriptor_Data_StorageImage.TracksWindowSize: Boolean;
+begin
+  Result := fWindowSync;
+end;
 
 procedure TvgDescriptor_Data_StorageImage.SetWindowSync(const Value: Boolean);
 begin
@@ -4107,6 +4116,11 @@ begin
   if fElementSub = Value then exit;
   SetActiveState(False);
   fElementSub := Value;
+end;
+
+function TvgDescriptor_Data_StorageBuffer<T>.TracksWindowSize: Boolean;
+begin
+  Result := fWindowSync;
 end;
 
 procedure TvgDescriptor_Data_StorageBuffer<T>.SetWindowSync(  const Value: Boolean);

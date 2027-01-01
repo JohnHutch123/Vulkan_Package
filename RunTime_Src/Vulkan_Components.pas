@@ -2149,6 +2149,11 @@ TvgBaseComponent = class(TComponent)
     procedure ClearDescriptorData(aFrameIndex: TvkUint32);
     procedure MarkAllDescriptorsDirty;
 
+    { The window's size changed (device idle): rebuilds the data sized to it
+      (TvgDescriptorData.TracksWindowSize) at the new size.  Its frames'
+      descriptor sets are re-written on their next upload. }
+    procedure WindowResized;
+
     Procedure FreeALLDescriptors;   Virtual;
 
     function GetShaderDescriptorStringTemplate_Vertex(aSet: TvkUInt32): String; virtual;
@@ -2396,6 +2401,11 @@ TvgBaseComponent = class(TComponent)
     function GetIsArray: Boolean; virtual;
 
     Property UploadedNeeded[aFrameIndex:Integer]:Boolean read GetUploadNeeded write SetUploadNeeded;
+
+    { True when the data is sized to the window (the object-ID pick image
+      and buffer: WindowSync).  TvgDescriptorSet.WindowResized rebuilds it
+      for the new size. }
+    Function TracksWindowSize: Boolean; Virtual;
     Property FrameCount : TvkUint32 Read GetFrameCount write SetFrameCount;
     Property FrameData[aFrameIndex:Integer] : TvgDescriptorPerFrameData read GetFrameData;
 
@@ -4241,6 +4251,13 @@ TvgBaseComponent = class(TComponent)
      fDynamicStates      : TvgDynamicStates;
      fDynamicState       : TVkPipelineDynamicStateCreateInfo;
      fDynamicStateArray  : Array of TVkDynamicState;
+     { True when the pipeline was made with a dynamic viewport and scissor:
+       every pipeline that draws into the renderer's targets (not a
+       DepthOnlySize one).  BindPipeline then sets both to the linker's
+       current render size, so a window resize keeps the pipeline. }
+     fViewportDynamic    : Boolean;
+     Procedure AddDynamicStateToArray(aState: TVkDynamicState);
+     Procedure CmdSetViewportAndScissor(aCommandBuf: TvgCommandBuffer);
 
 
   //Push Constant Setup
@@ -4904,6 +4921,12 @@ TvgBaseComponent = class(TComponent)
 
     Procedure BuildStructure;         Virtual;     //override for changes or build manually
     Procedure ClearStructure;                    //clear the renderpass for a new build of structure
+
+    { The window's size changed (device idle, new swap chain and frames
+      made): the depth, MSAA and colour images are made again at the new
+      size, and the framebuffers with them.  The VkRenderPass, subpasses and
+      pipelines are kept. }
+    Procedure ResizeAttachments;
     Function GetAttachmentOfType(aType: TvgAttachmentType): TvgAttachment;
 
     Procedure CheckDepthFormatSupport(Tiling:TVkImageTiling);
@@ -5070,6 +5093,8 @@ TvgBaseComponent = class(TComponent)
     //Window resize settling (see ResizeDelay)
     fResizeDelay         : Integer;  //ms; 0 = rebuild on every size message
     fResizePending       : Boolean;  //window size changed, rebuild waits for it to settle
+    fSwapChainResizeOnly : Boolean;  //every rebuild asked for since the last is a size change
+    fFastResize          : Boolean;  //size change keeps renderer and pipelines (SwapChainResize)
 
     //Counts TriggerWindowRepaint calls that got as far as a frame (or a
     //request for one).  MouseMove compares it across the tool manager's call
@@ -5148,6 +5173,11 @@ TvgBaseComponent = class(TComponent)
 
     Procedure VulkanWaitIdle;
     Procedure SwapChainRebuild;
+    Procedure SwapChainResize;        //size only: keeps renderer, pipelines and scene data
+    Procedure DoSwapChainRebuild;     //SwapChainResize when it can, else SwapChainRebuild
+    Function  CanResizeOnly : Boolean;
+    Procedure FreeFrames;
+    Procedure BuildFrames;
 
     Procedure LinkerStartPrepare ;  Virtual;
     Procedure LinkerFinishPrepare;  Virtual;
@@ -5168,6 +5198,11 @@ TvgBaseComponent = class(TComponent)
     Function VulkanPaint_Cancel : Boolean;  Virtual;
 
     Procedure FlagSwapChainRebuild;
+    { Only the window's size changed (or the swap chain went out of date or
+      suboptimal): the next rebuild may keep the renderer, its pipelines and
+      the scene data (FastResize).  Any FlagSwapChainRebuild before that
+      rebuild makes it a full one. }
+    Procedure FlagSwapChainResize;
     Procedure FlagALLFrameRebuild ;
 
     { --- Window resize ------------------------------------------------------
@@ -5353,6 +5388,15 @@ TvgBaseComponent = class(TComponent)
       it once per drag instead of once per mouse step keeps resizing smooth.
       0 rebuilds on every size message.  Default 250. }
     Property ResizeDelay    : Integer read fResizeDelay write fResizeDelay default 250;
+
+    { True: a change of the window's size only remakes what depends on it -
+      the swap chain, the frames, the depth/MSAA images and framebuffers and
+      the object-ID pick image.  The renderer stays enabled, so pipelines,
+      scene data, shadow maps and the environment are kept (pipelines take
+      the viewport and scissor as dynamic state).  A new swap chain format,
+      a new surface, stereo or other setting changes still rebuild it all.
+      False: every resize rebuilds it all, as before.  Default True. }
+    Property FastResize     : Boolean read fFastResize write fFastResize default True;
 
     { Draw a stereo pair, one image per eye, placed in the window by
       StereoLayout.  Eye separation and convergence are the active camera's
@@ -6427,6 +6471,15 @@ TvgBaseComponent = class(TComponent)
 
     Procedure TriggerWindowRepaint;
     Procedure FlagRebuildALLFrames;
+
+    { Called by TvgLinker after a size-only swap chain rebuild, with the
+      device idle and the new swap chain and frames made.  Remakes what is
+      sized to the window: the render pass's images and framebuffers and the
+      window-sized descriptor data (object-ID pick image).  The render pass,
+      pipelines, scene data, shadow maps and environment stay as they are.
+      A descendant with more window-sized resources overrides and calls
+      inherited. }
+    Procedure WindowResized; Virtual;
 
     Procedure FinishFrameInFlight; Virtual;
     { Returns once no frame is being recorded from the scene.  A renderer
@@ -12151,7 +12204,7 @@ begin
   fRebuildAfterPresent := VR = VK_SUBOPTIMAL_KHR;
   Result := (VR = VK_SUCCESS) or fRebuildAfterPresent;
   if (VR = VK_ERROR_OUT_OF_DATE_KHR) and Assigned(fLinker) then
-    fLinker.FlagSwapChainRebuild;
+    fLinker.FlagSwapChainResize;   //a full rebuild follows if the format changes
 end;
 
 procedure TvgSwapChain.BuildALLImagesColorSpaces;
@@ -12628,7 +12681,7 @@ begin
   Result := (VR = VK_SUCCESS) or (VR = VK_SUBOPTIMAL_KHR);
   if Assigned(fLinker) and (fRebuildAfterPresent or (VR = VK_SUBOPTIMAL_KHR) or
                              (VR = VK_ERROR_OUT_OF_DATE_KHR)) then
-    fLinker.FlagSwapChainRebuild;
+    fLinker.FlagSwapChainResize;   //a full rebuild follows if the format changes
   fRebuildAfterPresent := False;
 end;
 
@@ -14812,6 +14865,19 @@ begin
   fLinker.FlagALLFrameRebuild;
 end;
 
+procedure TvgBaseRenderEngine.WindowResized;
+begin
+  fCurrentPrepareFrame := nil;   //the frames were made again
+
+  If assigned(fRenderPass) then
+    fRenderPass.ResizeAttachments;
+
+  If assigned(fGlobalRes) and fGlobalRes.Active then
+    fGlobalRes.WindowResized;
+
+  FlagRebuildALLFrames;
+end;
+
 procedure TvgBaseRenderEngine.FinishFrameInFlight;
 begin
   //Recording happens inside StartRenderEnginePrepare, so by the time anyone
@@ -16946,10 +17012,45 @@ begin
   aCommandBuf.CmdBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS,
                               fPipelineHandles[WorkerIndex,FrameIndex]);
 
+  If fViewportDynamic then
+    CmdSetViewportAndScissor(aCommandBuf);
+
   BindPipelineDescriptors(aCommandBuf,  aWorkerIndex);
 
   CmdPushConstantData(aCommandBuf, FrameIndex);
 
+end;
+
+procedure TvgGraphicPipeline.AddDynamicStateToArray(aState: TVkDynamicState);
+  Var I : Integer;
+begin
+  For I := 0 to High(fDynamicStateArray) do
+    If fDynamicStateArray[I] = aState then exit;   //listed once only
+  SetLength(fDynamicStateArray, Length(fDynamicStateArray) + 1);
+  fDynamicStateArray[High(fDynamicStateArray)] := aState;
+end;
+
+procedure TvgGraphicPipeline.CmdSetViewportAndScissor(aCommandBuf: TvgCommandBuffer);
+  Var WL : TvgLinker;
+      VP : TVkViewport;
+      SC : TVkRect2D;
+begin
+  //The size the pipeline used to be made with (SetEnabled), read now
+  WL := GetLinker;
+  If not assigned(WL) then exit;
+
+  FillChar(VP, SizeOf(VP), #0);
+  VP.width    := WL.RenderWidth;
+  VP.height   := WL.RenderHeight;
+  VP.minDepth := 0.0;
+  VP.maxDepth := 1.0;
+
+  FillChar(SC, SizeOf(SC), #0);
+  SC.extent.width  := WL.RenderWidth;
+  SC.extent.height := WL.RenderHeight;
+
+  aCommandBuf.CmdSetViewport(0, 1, @VP);
+  aCommandBuf.CmdSetScissor(0, 1, @SC);
 end;
 
 procedure TvgGraphicPipeline.BindPipelineDescriptors( aCommandBuf: TvgCommandBuffer;
@@ -17579,13 +17680,23 @@ begin
      fDynamicState.pNext:=nil;
      fDynamicState.flags:=0;
 
-     If fDynamicStates.Count>0 then
+     SetLength(fDynamicStateArray, 0);
+     For I:=0 to fDynamicStates.Count-1 do
+       AddDynamicStateToArray(fDynamicStates.Items[I].fDynamicState);   //need the VK version
+
+     //Viewport and scissor follow the window (set in BindPipeline), so a
+     //resize does not need the pipeline rebuilt.  A shadow map's stay fixed.
+     fViewportDynamic := (fDepthOnlySize = 0);
+     If fViewportDynamic then
+     Begin
+       AddDynamicStateToArray(VK_DYNAMIC_STATE_VIEWPORT);
+       AddDynamicStateToArray(VK_DYNAMIC_STATE_SCISSOR);
+     End;
+
+     If Length(fDynamicStateArray)>0 then
      begin
-       fDynamicState.dynamicStateCount := fDynamicStates.Count;
-       SetLength(fDynamicStateArray,fDynamicStates.Count);
-       For I:=0 to fDynamicStates.Count-1 do
-           fDynamicStateArray[I]:= fDynamicStates.Items[I].fDynamicState;   //need the VK version
-       fDynamicState.pDynamicStates := @fDynamicStateArray[0];
+       fDynamicState.dynamicStateCount := Length(fDynamicStateArray);
+       fDynamicState.pDynamicStates    := @fDynamicStateArray[0];
      end;
 
      If (fDepthOnlySize = 0) and
@@ -17705,7 +17816,7 @@ begin
     End;
     Info.basePipelineIndex   := VK_NULL_HANDLE;
     Info.layout              := fPipelineLayoutHandle;
-    If fDynamicStates.Count>0 then
+    If Length(fDynamicStateArray)>0 then
       Info.pDynamicState    := @fDynamicState;
     If fDepthOnlySize > 0 then
     Begin
@@ -21159,6 +21270,35 @@ begin
 
 end;
 
+procedure TvgRenderPass.ResizeAttachments;
+  Var I   : Integer;
+      RPA : TvgAttachment;
+begin
+  CustomAssert(Assigned(fLinker),'Linker NOT assigned',Self);
+  If State = vgcsInactive then exit;
+
+  FrameBuffersClear;
+
+  For I := 0 to fAttachments.Count-1 do
+  Begin
+    RPA := fAttachments.Items[I];
+    If assigned(RPA) then
+      RPA.SetActiveState(False);   //frees its images
+  End;
+
+  UpdateWindowSize;
+
+  For I := 0 to fAttachments.Count-1 do
+  Begin
+    RPA := fAttachments.Items[I];
+    If assigned(RPA) then
+      RPA.SetEnabled;              //as SetEnabled's EnableAttachments
+  End;
+
+  If not fBuiltForDynamicRendering then
+    FrameBuffersSetUp;
+end;
+
 procedure TvgRenderPass.UpdateWindowSize;
   Var A:TvgAttachment;
       I,L,J:Integer;
@@ -21186,7 +21326,7 @@ begin
         If (L>0) then
         Begin
           for J := 0 to L-1 do
-            if assigned(A.fImageBufferArray[I]) then
+            if assigned(A.fImageBufferArray[J]) then
             Begin
                A.fImageBufferArray[J].fImageWidth  := Width;
                A.fImageBufferArray[J].fImageHeight := Height;
@@ -24359,6 +24499,7 @@ begin
 
   fRenderTarget    := RT_SCREEN; //default     RT_FRAME;
   fResizeDelay     := 250;
+  fFastResize      := True;
   fViewerProfile   := TvgViewerProfile.Create;
   fViewerProfile.OnChange := ViewerProfileChanged;
   fActiveProfile   := TvgViewerProfile.Create;
@@ -25363,11 +25504,135 @@ begin
 
 end;
 
+procedure TvgLinker.FreeFrames;
+  Var I:Integer;
+begin
+  If length(fFrames)>0 then
+  Begin
+    For I:=0 to High(fFrames) do
+    Begin
+      fFrames[I].SetSubComponent(False);
+      RemoveFreeNotification(fFrames[I]);
+      FreeAndNil(fFrames[I]);
+    end;
+    SetLength(fFrames,0);
+  End;
+end;
+
+procedure TvgLinker.BuildFrames;
+  Var I:Integer;
+begin
+  if fFrameCount=0 then
+     fFrameCount:=1;
+
+  SetLength(fFrames, fFrameCount);
+  For I:=0 to fFrameCount-1 do
+  Begin
+    fFrames[I]             := TvgFrame.Create(self);
+    fFrames[I].Name        := Format('Frame_%d',[I]);
+    fFrames[I].SetSubComponent(True);
+    FreeNotification(fFrames[I]);
+    fFrames[I].Linker      := self;
+    fFrames[I].FrameIndex  := I;
+    fFrames[I].ApplyState(vgcsActive);
+  end;
+
+  if fFrameCount=1 then
+  Begin
+    fPrepareFrameIndex  :=0;
+    fPresentFrameIndex  :=0;
+  End else
+  Begin
+    fPrepareFrameIndex  :=1;      //keep
+    fPresentFrameIndex  :=0;      //keep
+  End;
+end;
+
+function TvgLinker.CanResizeOnly: Boolean;
+begin
+  Result := fFastResize and
+            fSwapChainResizeOnly and
+            not fNeedSurfaceRebuild and
+            (fState = vgcsActive) and
+            assigned(fSurface) and (fSurface.State = vgcsActive) and
+            assigned(fSwapChain) and (fSwapChain.State = vgcsActive) and
+            assigned(fRenderer) and (fRenderer.State = vgcsActive) and
+            (Length(fFrames) > 0);
+end;
+
+procedure TvgLinker.DoSwapChainRebuild;
+begin
+  If CanResizeOnly then
+    SwapChainResize
+  else
+    SwapChainRebuild;
+end;
+
+procedure TvgLinker.SwapChainResize;
+  Var I             : Integer;
+      OldFormat     : TVkFormat;
+      OldColorSpace : TVkColorSpaceKHR;
+begin
+  fSwapChainRebuildNeeded := False;
+  fSwapChainResizeOnly    := False;
+  fResizePending          := False;   //rebuilt for the size the window has now
+
+  fLinkRenderLock := False;
+
+  Try
+    //nothing may still be recording from, or drawing into, what goes here
+    fRenderer.FinishFrameInFlight;
+    VulkanWaitIdle;
+
+    For I:=0 to High(fFrames) do
+      fFrames[I].Active := False;
+
+    FreeAndNil(fStereoComposer);   //before the swap chain it draws to; made again when needed
+
+    OldFormat     := fSwapChain.ImageFormat;
+    OldColorSpace := fSwapChain.ColorSpace;
+
+    fSwapChain.ApplyState(vgcsInactive);
+    FreeFrames;
+
+    UpdateWindowSize;      //the new size, for the swap chain and the attachments
+    SetUpCapabilities;     //the surface's extents have changed
+
+    fSwapChain.RecreateSwapChain;
+    CustomAssert(assigned(fSwapChain.VulkanSwapChain) , 'Vulkan Swap Chain not created.',Self);
+
+    If (fSwapChain.ImageFormat <> OldFormat) or
+       (fSwapChain.ColorSpace  <> OldColorSpace) then
+    Begin
+      //the render pass and pipelines were made for the old format: all of
+      //it again, from the state it expects (frames made, renderer enabled)
+      BuildFrames;
+      SwapChainRebuild;
+      exit;
+    End;
+
+    UpdateFormats;
+
+    BuildFrames;
+
+    //the render pass's images and framebuffers, and the pick image
+    fRenderer.WindowResized;
+    fRenderRequested := True;
+
+  Finally
+    fLinkRenderLock := False;
+  End;
+
+  FlagALLFrameRebuild;
+  TriggerWindowRepaint;
+end;
+
 procedure TvgLinker.SwapChainRebuild;
   Var I:Integer;
 
 begin
   fSwapChainRebuildNeeded := False;
+  fSwapChainResizeOnly    := False;
   fResizePending          := False;   //rebuilt for the size the window has now
 
   fLinkRenderLock := False;
@@ -25404,16 +25669,7 @@ begin
     End;
     fNeedSurfaceRebuild := False;   //rebuilt below
 
-    If length(fFrames)>0 then
-    Begin
-      For I:=0 to High(fFrames) do
-      Begin
-        fFrames[I].SetSubComponent(False);
-        RemoveFreeNotification(fFrames[I]);
-        FreeAndNil(fFrames[I]);
-      end;
-      SetLength(fFrames,0);
-    End;
+    FreeFrames;
 
   //rebuild swap chain
     fSwapChain.RecreateSwapChain;
@@ -25440,31 +25696,7 @@ begin
 
     UpdateFormats;
 
-    if fFrameCount=0 then
-       fFrameCount:=1;
-
-    SetLength(fFrames, fFrameCount);
-    For I:=0 to fFrameCount-1 do
-    Begin
-      fFrames[I]             := TvgFrame.Create(self);
-      fFrames[I].Name        := Format('Frame_%d',[I]);
-      fFrames[I].SetSubComponent(True);
-      FreeNotification(fFrames[I]);
-      fFrames[I].Linker      := self;
-      fFrames[I].FrameIndex  := I;
-      fFrames[I].ApplyState(vgcsActive);
-    end;
-
-    if fFrameCount=1 then
-    Begin
-      fPrepareFrameIndex  :=0;
-      fPresentFrameIndex  :=0;
-    End else
-    Begin
-      fPrepareFrameIndex  :=1;      //keep
-      fPresentFrameIndex  :=0;      //keep
-    End;
-
+    BuildFrames;
 
     If assigned(fRenderer) then
     Begin
@@ -25900,7 +26132,7 @@ begin
     //While a resize settles the old swap chain is out of date: nothing to
     //present, and the rebuild waits for WindowResizeSettled.
     If not fResizePending then
-      SwapChainRebuild;
+      DoSwapChainRebuild;
     exit;
   End;
 
@@ -25971,7 +26203,7 @@ begin
 
   If fSwapChainRebuildNeeded then
   Begin
-    SwapChainRebuild;
+    DoSwapChainRebuild;
     exit;
   End;
 
@@ -26016,6 +26248,16 @@ end;
 procedure TvgLinker.FlagSwapChainRebuild;
 begin
   fSwapChainRebuildNeeded := True;
+  fSwapChainResizeOnly    := False;   //something more than the size changed
+
+  FlagALLFrameRebuild;
+end;
+
+procedure TvgLinker.FlagSwapChainResize;
+begin
+  If not fSwapChainRebuildNeeded then
+    fSwapChainResizeOnly := True;     //a full request already waiting stays full
+  fSwapChainRebuildNeeded := True;
 
   FlagALLFrameRebuild;
 end;
@@ -26025,12 +26267,12 @@ begin
   If fResizeDelay <= 0 then
   Begin
     fResizePending := False;
-    FlagSwapChainRebuild;
+    FlagSwapChainResize;
     exit;
   End;
 
   fResizePending := True;
-  FlagSwapChainRebuild;   //held back by fResizePending until settled
+  FlagSwapChainResize;   //held back by fResizePending until settled
 end;
 
 function TvgLinker.WindowResizeSettled: Boolean;
@@ -26056,7 +26298,7 @@ begin
   If (csDestroying in ComponentState) then exit;
   If fState = vgcsInactive then exit;
 
-  FlagSwapChainRebuild;
+  FlagSwapChainResize;
   TriggerWindowRepaint;
 end;
 
@@ -31458,6 +31700,32 @@ begin
 end;
 
 
+procedure TvgDescriptorSet.WindowResized;
+  Var I, J : Integer;
+      D    : TvgDescriptorArray;
+      DD   : TvgDescriptorData;
+begin
+  If not assigned(fDescriptorCol) then exit;
+
+  For I := 0 to fDescriptorCol.Count - 1 do
+  Begin
+    If not assigned(fDescriptorCol.Items[I]) then Continue;
+    D := fDescriptorCol.Items[I].Descriptor;
+    If not assigned(D) then Continue;
+
+    For J := 0 to Length(D.fDescriptorArray) - 1 do
+    Begin
+      DD := D.DescriptorData[J];
+      If not assigned(DD) or not DD.TracksWindowSize then Continue;
+      If not DD.Active then Continue;   //made at the right size when enabled
+      //SetEnabled reads the window's size again (VaildateWindowSize) and
+      //each frame's object is rebuilt with its writes cleared
+      DD.Active := False;
+      DD.Active := True;
+    End;
+  End;
+end;
+
 procedure TvgDescriptorSet.WriteInitialDescriptorBindings(  aFrameIndex: TvkUint32; aSet: TpvVulkanDescriptorSet);
 var
   J: Integer;
@@ -35409,6 +35677,11 @@ begin
   DF := ResolveFrameData(aFrameIndex);
   if assigned(DF) then
     Result := DF.fUploadNeeded;
+end;
+
+Function TvgDescriptorData.TracksWindowSize: Boolean;
+begin
+  Result := False;
 end;
 
 Procedure TvgDescriptorData.SetDisabled;
