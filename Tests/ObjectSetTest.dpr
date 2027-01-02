@@ -280,11 +280,16 @@ begin
     vgLoadSceneFile(Scene, RoomFile);
     Check('a load with no loader replaces everything', (Scene.SceneData.Count = 1) and
           (RoomSet.StoreCount = 0) and (BearSet.StoreCount = 0));
-    Check('the sets are kept, empty', Scene.ObjectSetCount = 2);
+    Check('the sets are kept, empty, and the file has its own', (Scene.ObjectSetCount = 3) and
+          Assigned(Scene.FindObjectSet('room.obj')) and (Scene.FindObjectSet('room.obj').StoreCount = 1) and
+          Scene.FindObjectSet('room.obj').PickWhole and (Scene.FindObjectSet('room.obj').Loader = nil));
+    vgLoadSceneFile(Scene, RoomFile);
+    Check('loading again replaces the file''s set, not adds one', (Scene.ObjectSetCount = 3) and
+          (Scene.FindObjectSet('room.obj').StoreCount = 1));
 
     // A loader moved to no scene takes its set with it.
     Bear.Scene := nil;
-    Check('a loader leaving takes its set', Scene.ObjectSetCount = 1);
+    Check('a loader leaving takes its set', Scene.ObjectSetCount = 2);
     Check('the tool manager is told the set has gone', TM.Gone = BearSet);
   finally
     TM.Free;

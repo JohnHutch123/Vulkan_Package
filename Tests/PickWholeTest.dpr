@@ -244,6 +244,59 @@ begin
   end;
 end;
 
+procedure TestLoadSceneFile;
+var
+  Scene : TvgScene;
+  TM    : TvgToolManager;
+  S, A  : TvgObjectSet;
+  Added : TArray<TvgObjectStore>;
+begin
+  Writeln('vgLoadSceneFile and vgAppendSceneFile');
+  Scene := TvgScene.Create(nil);
+  TM    := TvgToolManager.Create(nil);
+  try
+    TM.Scene := Scene;
+    vgLoadSceneFile(Scene, WatchFile);
+    S := Scene.FindObjectSet('watch.obj');
+    Check('a file loaded with no loader is a set of its own', Assigned(S) and (S.Loader = nil) and
+          (S.ObjectCount = 3) and S.PickWhole);
+    Check('...every store of the file in it', Length(Scene.StoresInNoSet) = 0);
+    TM.SelectPicked(Part(S, 1), []);
+    Check('...picked whole', (TM.SelectionCount = 3) and TM.IsSetSelected(S));
+
+    Added := vgAppendSceneFile(Scene, TableFile);
+    A := Scene.FindObjectSet('table.obj');
+    Check('an appended file is a set of its own', Assigned(A) and (A.StoreCount = Length(Added)) and
+          (A.ObjectCount = 2) and A.PickWhole);
+    Check('...the loaded one untouched', S.ObjectCount = 3);
+    TM.SelectPicked(Part(A, 0), []);
+    Check('...picked whole', (TM.SelectionCount = 2) and TM.IsSetSelected(A));
+
+    vgLoadSceneFile(Scene, WatchFile);
+    Check('loading again: one set for the file, the old ones gone',
+          (Scene.ObjectSetCount = 1) and Assigned(Scene.FindObjectSet('watch.obj')));
+
+    // PickWhole False in the options: the set picks by parts.
+    vgSceneLoadOptions :=
+      function(aLoader: TvgSceneLoaderStorer; const aFileName: string): Boolean
+      begin
+        aLoader.PickWhole := False;
+        Result := True;
+      end;
+    try
+      vgLoadSceneFile(Scene, WatchFile);
+    finally
+      vgSceneLoadOptions := nil;
+    end;
+    S := Scene.FindObjectSet('watch.obj');
+    Check('the load''s PickWhole False reaches the set', Assigned(S) and not S.PickWhole);
+  finally
+    TM.Scene := nil;
+    TM.Free;
+    Scene.Free;
+  end;
+end;
+
 procedure TestColouredSegments;
 var
   Store : TvgObjectStore;
@@ -284,6 +337,7 @@ begin
 
     TestPicking;
     TestNoLoader;
+    TestLoadSceneFile;
     TestColouredSegments;
   except
     on E: Exception do
