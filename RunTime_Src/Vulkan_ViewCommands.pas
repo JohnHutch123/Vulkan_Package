@@ -28,6 +28,10 @@ unit Vulkan_ViewCommands;
                      built-in studio)
     SHADOWS          the renderer's Shadows, 1 or 0
 
+  Quick keys, added to the centre's KeyBindings unless the key is taken
+  (and removed again with the commands if still the same):
+    F7  PLAN      F8  PERSPECTIVE T      F9  ZOOM E
+
   ENVFILE and SHADOWS deactivate the renderer to rebuild it; an active one
   is activated again.  Everything works on ToolManager's scene, its active
   camera and its renderer, looked up when a command runs. }
@@ -104,6 +108,9 @@ const
     ('ZOOM', 'PLAN', 'VIEW', 'PLAY', 'STOP', 'ANIMATIONS', 'STATUS',
      'PERSPECTIVE', 'FOV', 'NEARPLANE', 'FARPLANE',
      'ENVINTENSITY', 'ENVROTATION', 'ENVFILE', 'SHADOWS', 'REGEN');
+
+  DefaultKeys : array[0..2, 0..1] of string = (
+    ('F7', 'PLAN'), ('F8', 'PERSPECTIVE T'), ('F9', 'ZOOM E'));
 
   // Each view's look direction and screen up, with x east, y north, z up.
   ViewDirs : array[0..9, 0..5] of Double = (
@@ -309,16 +316,24 @@ end;
 procedure TvgViewCommands.UnregisterAll(aCenter: TvgMessageCenter);
 var
   S : string;
+  I : Integer;
 begin
   for S in CommandNames do
     aCenter.UnregisterCommand(S);
+  for I := 0 to High(DefaultKeys) do
+    if SameText(aCenter.KeyBinding(DefaultKeys[I, 0]), DefaultKeys[I, 1]) then
+      aCenter.BindKey(DefaultKeys[I, 0], '');
 end;
 
 procedure TvgViewCommands.RegisterAll(aCenter: TvgMessageCenter);
 var
   Me : TvgViewCommands;
+  I  : Integer;
 begin
   Me := Self;
+  for I := 0 to High(DefaultKeys) do
+    if aCenter.KeyBinding(DefaultKeys[I, 0]) = '' then
+      aCenter.BindKey(DefaultKeys[I, 0], DefaultKeys[I, 1]);
 
   aCenter.RegisterCommand('ZOOM', ['Z'], 'Frames everything (All/Extents), or zooms by a factor',
     procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)

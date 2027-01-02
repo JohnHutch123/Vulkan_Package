@@ -299,6 +299,29 @@ for a tool manager. Set its `ToolManager` property and it adds:
 `ZOOM`, `PLAN` and `VIEW` fit the near and far planes to the data again, so set
 `NEARPLANE` after them.
 
+As you type a command's name, the command line lists the commands it could be,
+each with its help (a variable also shows its value). When a prompt has keywords,
+it lists them. Up and Down move through the list, Tab takes the highlighted
+entry (or completes the name when no list shows), Enter runs it once you have
+moved to it, Esc closes the list, and a click takes an entry. `ShowSuggestions`
+and `MaxSuggestions` control the list.
+
+Quick keys run a command line from a key: a function key, or any key with Ctrl
+or Alt. They live in the message centre's `KeyBindings` (`F8=PERSPECTIVE T`).
+`BINDKEY Ctrl+E ZOOM E` adds one, `UNBINDKEY` removes one and `KEYS` lists them.
+F1 runs HELP, and `TvgViewCommands` adds F7 `PLAN`, F8 `PERSPECTIVE T` and F9
+`ZOOM E` unless those keys are already bound. They work while the input line
+has the focus. To use them while the 3D window has it, set the form's
+`KeyPreview` and call the command line's `HandleKey` from the form's
+`OnKeyDown`:
+
+```pascal
+procedure TForm1.FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  vgCommandLineVCL1.HandleKey(Key, Shift);
+end;
+```
+
 ### Load options dialog (`vgUseLoadOptionsDialog`)
 
 Each loader can offer options to set before a file loads: the glTF loader's
