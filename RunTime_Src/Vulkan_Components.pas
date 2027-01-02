@@ -4292,6 +4292,7 @@ TvgBaseComponent = class(TComponent)
      fPipelineHandles       : Array of Array of TVkPipeline;
      //holds Array of Frame In Flight worker array of   pipelines
 
+     fDepthOnlyRenderPass : TVkRenderPass;  //compatible depth-only pass; not owned
      fDepthOnlySize         : TvkUint32;   //0: draws into the renderer's targets
 
      procedure DefineProperties(Filer: TFiler); override;
@@ -4376,6 +4377,7 @@ TvgBaseComponent = class(TComponent)
       before the pipeline is enabled.  The store draws with it not culled
       by the camera.  0 (the default): the renderer's own targets. }
     Property DepthOnlySize : TvkUint32 Read fDepthOnlySize write fDepthOnlySize;
+    Property DepthOnlyRenderPass: TVkRenderPass read fDepthOnlyRenderPass write fDepthOnlyRenderPass;
 
   Published
 
@@ -6391,7 +6393,7 @@ TvgBaseComponent = class(TComponent)
     { Adds passes that draw what the scene pass reads - a shadow map - to
       aFrame.FramePasses, between the uploads and the scene, recording into
       aCommandBuffer.  Returns the image the scene samples (declared a
-      shader read on the Scene pass), or nil.  Dynamic rendering only.  The
+      shader read on the Scene pass), or nil.  Supported by both scene rendering paths.  The
       base adds none; TvgRenderEngine adds its Shadow pass. }
     Function AddPreScenePasses(aFrame : TvgFrame; aCommandBuffer : TvgCommandBuffer) : TvgFrameImage; Virtual;
 
@@ -6422,6 +6424,11 @@ TvgBaseComponent = class(TComponent)
 
     constructor Create(AOwner: TComponent); Override;
     destructor Destroy; override;
+
+    { Shared orchestration for renderers which prepare data on the UI thread. }
+    function PrepareFramePasses(aFrame: TvgFrame; aUploadsRecorded: Boolean): TvgFrameImage;
+    procedure RecordPreparedFrame(ImageIndex: Integer; aFrame: TvgFrame;
+      aDataPrepared: Boolean = False; aSceneReads: TvgFrameImage = nil);
 
     { The scene as the base class sees it.  Not published: TvgRenderEngine
       publishes Scene, and the two are one link. }
@@ -14581,6 +14588,27 @@ begin
 end;
 
 procedure TvgBaseRenderEngine.StartRenderEnginePrepare(ImageIndex:Integer; aFrame:TvgFrame);
+begin
+  if fRenderLock then Exit;
+  RecordPreparedFrame(ImageIndex, aFrame);
+  if not fLinker.fRenderThreaded then FinishRenderEnginePrepare;
+end;
+
+function TvgBaseRenderEngine.PrepareFramePasses(aFrame: TvgFrame;
+  aUploadsRecorded: Boolean): TvgFrameImage;
+begin
+  aFrame.FramePasses.ClearPasses;
+  aFrame.CheckFrameImages;
+  aFrame.FramePasses.AddPass('Uploads',
+    procedure(aPass: TvgFramePass)
+    begin
+      if not aUploadsRecorded then PrepareSceneObjectData(aFrame);
+    end);
+  Result := AddPreScenePasses(aFrame, aFrame.FrameCommandBuffer);
+end;
+
+procedure TvgBaseRenderEngine.RecordPreparedFrame(ImageIndex: Integer; aFrame: TvgFrame;
+  aDataPrepared: Boolean; aSceneReads: TvgFrameImage);
   Var
       VK_presentToClear  : TVkImageMemoryBarrier  ;
       VK_ClearToPresent  : TVkImageMemoryBarrier  ;
@@ -14611,7 +14639,7 @@ begin
   If not assigned(fLinker.SwapChain.VulkanSwapChain) then exit;
   CustomAssert(fLinker.SwapChain.VulkanSwapChain.CountImages<>0,'No Images available in Swap Chain.',Self);
 
-  if fRenderLock then exit;
+  if fRenderLock and not aDataPrepared then exit;
   fRenderLock := True;
 
   fCurrentPrepareFrame := aFrame;
@@ -14694,14 +14722,19 @@ begin
   If not fCurrentPrepareFrame.Active then
      fCurrentPrepareFrame.Active:=True;
 
-  PrepareGlobalAndSceneDescriptors(fCurrentPrepareFrame.FrameIndex);
+  if not aDataPrepared then
+    PrepareGlobalAndSceneDescriptors(fCurrentPrepareFrame.FrameIndex);
 
   Try
     If Assigned(fCurrentPrepareFrame.FrameCommandBuffer) then
     Begin
         CB := fCurrentPrepareFrame.FrameCommandBuffer;
-        CB.PrepareForRecording ;
-        CB.BeginRecording;
+        if not aDataPrepared then
+        begin
+          CB.PrepareForRecording;
+          CB.BeginRecording;
+        end else
+          CB.RequireState([cbsRecording], 'Prepared primary must still be recording');
 
         //The frame as passes, in this order, all into this one command buffer
         //and one submit: Uploads, Scene, then the offscreen blit or stereo
@@ -14709,21 +14742,10 @@ begin
         //pass list puts the barriers between them; GPU timing gets a section
         //per pass.
         Passes := fCurrentPrepareFrame.FramePasses;
-        Passes.ClearPasses;
-        fCurrentPrepareFrame.CheckFrameImages;
-
-        // All copies precede either kind of render pass and share its submit
-        // and fence. No CPU/GPU round trip for every dirty store.
-        Passes.AddPass('Uploads',
-          procedure(aPass: TvgFramePass)
-          begin
-            PrepareSceneObjectData(fCurrentPrepareFrame);
-          end);
-
-        //What the scene samples, drawn first: the shadow map.
-        SceneReads := nil;
-        If DynamicPath then
-          SceneReads := AddPreScenePasses(fCurrentPrepareFrame, CB);
+        if aDataPrepared then
+          SceneReads := aSceneReads
+        else
+          SceneReads := PrepareFramePasses(aFrame, False);
 
         ScenePass := Passes.AddPass('Scene',
           procedure(aPass: TvgFramePass)
@@ -14764,10 +14786,10 @@ begin
             ScenePass.UseImage(fCurrentPrepareFrame.FrameImage, iuColorAttachment, True)
           else
             ScenePass.UseImage(fCurrentPrepareFrame.SwapImage, iuColorAttachment, True);
-          If assigned(SceneReads) then
-            ScenePass.UseImage(SceneReads, iuShaderRead);
+
         End else
           fCurrentPrepareFrame.SwapImage.HasContent := True;
+        if Assigned(SceneReads) then ScenePass.UseImage(SceneReads, iuShaderRead);
 
         //Offscreen targets append the blit to the swapchain image HERE, into
         //the same buffer as the render, so the whole frame is one submit.  It
@@ -14782,8 +14804,7 @@ begin
     End;
 
 
-    if not fLinker.fRenderThreaded then    //important
-       FinishRenderEnginePrepare;
+
 
 
   Except
@@ -17764,11 +17785,13 @@ begin
     For I:=0 to High(fPipelineHandles) do
         SetLength(fPipelineHandles[I], fFrameCount);
 
-    UseDR := fRenderEngine.UseDynamicRendering or (fDepthOnlySize > 0);
+    UseDR := (fDepthOnlyRenderPass = VK_NULL_HANDLE) and
+             (fRenderEngine.UseDynamicRendering or (fDepthOnlySize > 0));
     FillChar(PipeRend, SizeOf(PipeRend), #0);
     If fDepthOnlySize > 0 then
     Begin
-      //The Shadow pass: vkCmdBeginRendering with a depth attachment only.
+      //Depth-only attachment format metadata; a dedicated render pass can
+      //override dynamic rendering below for the built-in shadow map.
       PipeRend.sType                   := VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
       PipeRend.pNext                   := nil;
       PipeRend.viewMask                := 0;
@@ -17814,6 +17837,12 @@ begin
       If assigned(fSubPass) then
         Info.subpass  := fSubPass.Index;
     End;
+    if fDepthOnlyRenderPass <> VK_NULL_HANDLE then
+    begin
+      Info.pNext := nil;
+      Info.renderPass := fDepthOnlyRenderPass;
+      Info.subpass := 0;
+    end;
     Info.basePipelineIndex   := VK_NULL_HANDLE;
     Info.layout              := fPipelineLayoutHandle;
     If Length(fDynamicStateArray)>0 then
@@ -21083,7 +21112,10 @@ begin
 
   fColourFormat := fLinker.SwapChain.ImageFormat;
 
-  BuildStructure;
+  if Assigned(fRenderEngine) then
+    fRenderEngine.BuildRenderPassStructure
+  else
+    BuildStructure;
 
   RetargetAttachments;
 
@@ -21378,11 +21410,13 @@ end;
 
 procedure TvgSubPassAttachment.Assign(Source: TPersistent);
 begin
-  inherited;
-  If source is TvgSubPassAttachment then
-  Begin
-    fLayout:= TvgSubPassAttachment(Source).fLayout;
-  End;
+  if Source is TvgSubPassAttachment then
+  begin
+    Attachment := TvgSubPassAttachment(Source).Attachment;
+    Layout := TvgSubPassAttachment(Source).Layout;
+    Name := TvgSubPassAttachment(Source).Name;
+  end else
+    inherited;
 end;
 
 constructor TvgSubPassAttachment.Create(Collection: TCollection);
@@ -33275,7 +33309,9 @@ begin
 
   fRenderCount := 0;
 
-  fCurrentGraphicCommandBuffer   := fGraphicCommandPool.AcquireSecondaryCommand(fFrameIndex);
+  // A secondary referenced by an earlier subpass must not be reset/re-recorded.
+  fCurrentGraphicCommandBuffer := fGraphicCommandPool.AcquireSecondaryCommand(
+    fFrameIndex * TvkUint32(Max(1, fRenderer.RenderPass.SubPasses.Count)) + fSubPassIndex);
 
   //RequestCommand returns nil when aFrameIndex is outside the pool, which
   //happens whenever the worker's frame count is out of step with the
@@ -33616,7 +33652,7 @@ begin
     fGraphicCommandPool.QueueCreateFlags:= [CP_TRANSIENT, CP_RESET_COMMAND_BUFFER];
   End;
 
-  fGraphicCommandPool.SetUpBufferArrays(fFrameCount);
+  fGraphicCommandPool.SetUpBufferArrays(fFrameCount * TvkUint32(Max(1, fRenderer.RenderPass.SubPasses.Count)));
   fGraphicCommandPool.Active   := True;
 
 //  fGraphicFence    := TpvVulkanFence.Create(fLinker.ScreenDevice.VulkanDevice);

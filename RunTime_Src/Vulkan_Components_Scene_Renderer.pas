@@ -371,7 +371,7 @@ type
       built and enabled on first use (and again if the size changed).  nil
       when the store casts no shadow (ShadowVertexShaderName '') or cannot
       draw yet.  Called while a frame is being recorded. }
-    Function GetShadowPipeline(aRenderer: TvgBaseRenderEngine; aSize: TvkUint32): TvgGraphicPipeline;
+    Function GetShadowPipeline(aRenderer: TvgBaseRenderEngine; aSize: TvkUint32; aDepthRenderPass: TVkRenderPass = VK_NULL_HANDLE): TvgGraphicPipeline;
 
     // Size used for gl_PointSize when Topology is POINT_LIST.  Emitted as a
     // literal into the generated vertex shader.  Public, as in TvgVulkanDataStore.
@@ -3325,9 +3325,10 @@ begin
     Result := '';
 end;
 
-Function TvgObjectStore.GetShadowPipeline(aRenderer: TvgBaseRenderEngine; aSize: TvkUint32): TvgGraphicPipeline;
+Function TvgObjectStore.GetShadowPipeline(aRenderer: TvgBaseRenderEngine; aSize: TvkUint32; aDepthRenderPass: TVkRenderPass): TvgGraphicPipeline;
   Var GP       : TvgGraphicPipeline;
       VertName : String;
+      I: Integer;
 begin
   Result := nil;
   If not assigned(aRenderer) or (aSize = 0) or not assigned(fShadowPipes) then exit;
@@ -3352,6 +3353,7 @@ begin
     GP.SubPass       := aRenderer.RenderPass.SubPasses.Items[0];
     GP.Renderer      := aRenderer;
     GP.DepthOnlySize := aSize;
+    GP.DepthOnlyRenderPass := aDepthRenderPass;
     CustomAssert(GP.BuildShaderNames(VertName, '', ''), 'Shadow shader file name not assigned', GP);
     GP.UseShaders    := [PS_VERTEX];
 
@@ -3368,6 +3370,13 @@ begin
 
     // The store's vertex layout - the shader reads only some of it.
     UpdateGraphicPipeBindingAndAttributeDescriptions(GP);
+    // Depth shaders consume position and (when instanced) only the matrix.
+    // Retain buffer strides, but do not expose unused color/normal/ID inputs.
+    for I := GP.VertexInput.Attributes.Count - 1 downto 0 do
+      if (GP.VertexInput.Attributes[I].Location <> 0) and
+         not (IsInstanceTypeSet(idtMatrix) and
+              (GP.VertexInput.Attributes[I].AttType = AT_MATRIX)) then
+        GP.VertexInput.Attributes.Delete(I);
 
     GP.ValidStructure := True;
     GP.Active         := True;
@@ -10345,7 +10354,7 @@ end;
 
 function TvgRenderEngine.ShadowsWanted: Boolean;
 begin
-  Result := fShadows and UseDynamicRendering;
+  Result := fShadows;
 end;
 
 procedure TvgRenderEngine.SetShadowData(aFrameIndex: TvkUint32; aEnabled: Boolean;
@@ -10420,6 +10429,8 @@ begin
   // shaders ignore (data[1][0].x is 0).
   If (FI >= Length(fShadowThisFrame)) or not fShadowThisFrame[FI] or (Map.Size <= 1) then exit;
 
+  Map.EnsureDepthRenderPass;
+
   // Pipelines are built here, before recording starts, not in the pass.
   N := 0;
   If assigned(fScene) and assigned(fScene.fSceneData) then
@@ -10430,7 +10441,7 @@ begin
     Begin
       Store := fScene.fSceneData.Items[I];
       If not (assigned(Store) and Store.Active) then Continue;
-      Pipe := Store.GetShadowPipeline(Self, Map.Size);
+      Pipe := Store.GetShadowPipeline(Self, Map.Size, Map.DepthRenderPass);
       If not (assigned(Pipe) and Pipe.Active) then Continue;
       Stores[N] := Store;
       Pipes[N]  := Pipe;
@@ -10443,37 +10454,28 @@ begin
   CB := aCommandBuffer;
   Pass := aFrame.FramePasses.AddPass('Shadow',
     procedure(aPass: TvgFramePass)
-      Var Att   : TVkRenderingAttachmentInfo;
-          Info  : TVkRenderingInfo;
-          K, C  : Integer;
+      Var Info: TVkRenderPassBeginInfo;
+          Clear: TVkClearValue;
+          K, C: Integer;
     begin
-      FillChar(Att, SizeOf(Att), #0);
-      Att.sType       := VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-      Att.imageView   := Map.ImageView.Handle;
-      Att.imageLayout := VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-      Att.resolveMode := VK_RESOLVE_MODE_NONE;
-      Att.loadOp      := VK_ATTACHMENT_LOAD_OP_CLEAR;
-      Att.storeOp     := VK_ATTACHMENT_STORE_OP_STORE;
-      Att.clearValue.depthStencil.depth   := 1.0;
-      Att.clearValue.depthStencil.stencil := 0;
-
-      FillChar(Info, SizeOf(Info), #0);
-      Info.sType                    := VK_STRUCTURE_TYPE_RENDERING_INFO;
-      Info.renderArea.extent.width  := Map.Size;
+      Clear := Default(TVkClearValue);
+      Clear.depthStencil.depth := 1.0;
+      Info := Default(TVkRenderPassBeginInfo);
+      Info.sType := VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+      Info.renderPass := Map.DepthRenderPass;
+      Info.framebuffer := Map.DepthFramebuffer;
+      Info.renderArea.extent.width := Map.Size;
       Info.renderArea.extent.height := Map.Size;
-      Info.layerCount               := 1;
-      Info.viewMask                 := 0;
-      Info.colorAttachmentCount     := 0;
-      Info.pDepthAttachment         := @Att;
-
-      CB.CmdBeginRendering(@Info);
+      Info.clearValueCount := 1;
+      Info.pClearValues := @Clear;
+      CB.CmdBeginRenderPass(@Info, VK_SUBPASS_CONTENTS_INLINE);
       C := 0;
       For K := 0 to High(Pipes) do
       Begin
         Pipes[K].BindPipeline(CB, 0, TvkUint32(FI));
         Stores[K].RecordVulkanCommand(CB, Pipes[K], TvkUint32(FI), C);
       End;
-      CB.CmdEndRendering;
+      CB.CmdEndRenderPass;
     end);
   Pass.UseImage(Img, iuDepthAttachment, True);
 end;

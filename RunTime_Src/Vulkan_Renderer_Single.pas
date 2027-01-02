@@ -1,4 +1,4 @@
-(******************************************************************************
+﻿(******************************************************************************
  *                                 vgVulkan                                  *
  ******************************************************************************
  *                        Version 2021-05-01-01-01-0000                       *
@@ -111,7 +111,6 @@ implementation
 procedure TvgRenderEngine_Single.AddSceneRenderCommands(ImageIndex:TvkUint32; aFrame:TvgFrame; aSubPass : TvkUint32);
   Var     RW             : TvgRenderWorker;
           aTask          : TvgRenderTask;
-          I            : Integer;
           SP:TvgSubPass;
 
 Begin
@@ -143,15 +142,10 @@ Begin
          RW.Active            := True;     //Setup the Worker
 
 
-      If fRenderPass.SubPasses.Count>0 then
-        For I :=0 to fRenderPass.SubPasses.Count-1 do
-        begin
-          SP := fRenderPass.SubPasses.Items[I];
-          If Assigned(SP) then
-          Begin
-            SP.UploadGraphicPipeDescriptorSet(aTask,RW) ;
-          End;
-        end;
+      if aSubPass >= TvkUint32(fRenderPass.SubPasses.Count) then
+        raise EvgVulkanException.Create('Scene subpass index out of range');
+      SP := fRenderPass.SubPasses.Items[aSubPass];
+      SP.UploadGraphicPipeDescriptorSet(aTask, RW);
 
       if assigned(fLinker) and fLinker.MsgON then
          fLinker.AddMsgToList('Begin Recording');
@@ -159,14 +153,7 @@ Begin
       aTask.TaskJob    := TM_BEGIN_RECORDING_FRAME;
       RW.CompleteTask(aTask);
 
-      If fRenderPass.SubPasses.Count>0 then
-        For I :=0 to fRenderPass.SubPasses.Count-1 do
-        begin
-          SP := fRenderPass.SubPasses.Items[I];
-          If Assigned(SP) then
-            SP.AddObjectStoreToCommand(aTask, RW) ;
-        end;
-
+      SP.AddObjectStoreToCommand(aTask, RW);
 
       aTask.TaskJob    := TM_END_RECORDING_FRAME; //end recording the SECONDARY worker buffer
       RW.CompleteTask(aTask);

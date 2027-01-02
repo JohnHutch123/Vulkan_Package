@@ -844,6 +844,8 @@ TvgElementSamplingDimension = (esdLinear1D, esdGrid2D);
     fMemoryBlock : TpvVulkanDeviceMemoryBlock;
     fSampler     : TpvVulkanSampler;
     fSize        : TvkUint32;
+    fDepthRenderPass: TVkRenderPass;
+    fDepthFramebuffer: TVkFramebuffer;
 
     Procedure FreeResources;
     Procedure SetDisabled ; Override;
@@ -859,6 +861,9 @@ TvgElementSamplingDimension = (esdLinear1D, esdGrid2D);
                                     aTransferPool:TvgCommandBufferPool);   Override;
     procedure ClearDataOnGPU(aIndex:Integer;aTransferPool: TvgCommandBufferPool; aCommandBuffer: TvgCommandBuffer = nil); Override;
 
+    procedure EnsureDepthRenderPass;
+    property DepthRenderPass: TVkRenderPass read fDepthRenderPass;
+    property DepthFramebuffer: TVkFramebuffer read fDepthFramebuffer;
     Property Image     : TpvVulkanImage     read fImage;
     Property ImageView : TpvVulkanImageView read fImageView;
     Property Size      : TvkUint32          read fSize;
@@ -4609,9 +4614,64 @@ begin
   inherited;
 end;
 
+procedure TvgDescriptor_PerFrame_ShadowMap.EnsureDepthRenderPass;
+var VD: TpvVulkanDevice;
+    Att: TVkAttachmentDescription;
+    Ref: TVkAttachmentReference;
+    Sub: TVkSubpassDescription;
+    RP: TVkRenderPassCreateInfo;
+    FB: TVkFramebufferCreateInfo;
+    View: TVkImageView;
+begin
+  if fDepthFramebuffer <> VK_NULL_HANDLE then Exit;
+  VD := GetDevice.VulkanDevice;
+  Att := Default(TVkAttachmentDescription);
+  Att.format := vgShadowMapFormat;
+  Att.samples := VK_SAMPLE_COUNT_1_BIT;
+  Att.loadOp := VK_ATTACHMENT_LOAD_OP_CLEAR;
+  Att.storeOp := VK_ATTACHMENT_STORE_OP_STORE;
+  Att.stencilLoadOp := VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  Att.stencilStoreOp := VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  Att.initialLayout := VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+  Att.finalLayout := VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+  Ref.attachment := 0;
+  Ref.layout := VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+  Sub := Default(TVkSubpassDescription);
+  Sub.pipelineBindPoint := VK_PIPELINE_BIND_POINT_GRAPHICS;
+  Sub.pDepthStencilAttachment := @Ref;
+  RP := Default(TVkRenderPassCreateInfo);
+  RP.sType := VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+  RP.attachmentCount := 1;
+  RP.pAttachments := @Att;
+  RP.subpassCount := 1;
+  RP.pSubpasses := @Sub;
+  if fDepthRenderPass = VK_NULL_HANDLE then
+    VulkanCheckResult(VD.Commands.CreateRenderPass(VD.Handle, @RP, VD.AllocationCallbacks, @fDepthRenderPass));
+  View := fImageView.Handle;
+  FB := Default(TVkFramebufferCreateInfo);
+  FB.sType := VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+  FB.renderPass := fDepthRenderPass;
+  FB.attachmentCount := 1;
+  FB.pAttachments := @View;
+  FB.width := fSize;
+  FB.height := fSize;
+  FB.layers := 1;
+  VulkanCheckResult(VD.Commands.CreateFramebuffer(VD.Handle, @FB, VD.AllocationCallbacks, @fDepthFramebuffer));
+end;
+
 procedure TvgDescriptor_PerFrame_ShadowMap.FreeResources;
   Var Device : TvgLogicalDevice;
 begin
+  Device := GetDevice;
+  if Assigned(Device) and Assigned(Device.VulkanDevice) then
+  begin
+    if fDepthFramebuffer <> VK_NULL_HANDLE then
+      Device.VulkanDevice.Commands.DestroyFramebuffer(Device.VulkanDevice.Handle, fDepthFramebuffer, Device.VulkanDevice.AllocationCallbacks);
+    if fDepthRenderPass <> VK_NULL_HANDLE then
+      Device.VulkanDevice.Commands.DestroyRenderPass(Device.VulkanDevice.Handle, fDepthRenderPass, Device.VulkanDevice.AllocationCallbacks);
+  end;
+  fDepthFramebuffer := VK_NULL_HANDLE;
+  fDepthRenderPass := VK_NULL_HANDLE;
   FreeAndNil(fSampler);
   FreeAndNil(fImageView);
   FreeAndNil(fImage);
@@ -4700,7 +4760,8 @@ begin
                                   VK_IMAGE_TILING_OPTIMAL,
                                   TVkImageUsageFlags(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) or
                                   TVkImageUsageFlags(VK_IMAGE_USAGE_SAMPLED_BIT) or
-                                  TVkImageUsageFlags(VK_IMAGE_USAGE_TRANSFER_DST_BIT),
+                                  TVkImageUsageFlags(VK_IMAGE_USAGE_TRANSFER_DST_BIT) or
+                     TVkImageUsageFlags(VK_IMAGE_USAGE_TRANSFER_SRC_BIT),
                                   VK_SHARING_MODE_EXCLUSIVE,
                                   0,
                                   Nil,
