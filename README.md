@@ -272,6 +272,33 @@ created at run time. Both show the shared `vgMessageCenter` unless their
 `MessageCenter` works the same way. Messages posted from another thread
 reach the log on the main thread.
 
+Settings can be variables, as AutoCAD's system variables are: typing the name
+alone asks `Enter new value for NAME <now>:`, and the name with a value sets it.
+`RegisterNumberVariable`, `RegisterSwitchVariable` (1/0, ON/OFF, T to toggle),
+`RegisterChoiceVariable` and `RegisterVariable` (text) make them. `SETVAR name
+value` sets one by name and `SETVAR ?` lists them all. `PromptOptions` asks with
+keywords, as in `Zoom [All/Extents] <Extents>:`. Any unambiguous start of a
+keyword picks it, and `PromptChoices` lists them for a user interface.
+`Suggest` gives the commands that a half-typed name could be.
+
+`TvgViewCommands` (palette, `Vulkan_ViewCommands`) registers view commands
+for a tool manager. Set its `ToolManager` property and it adds:
+
+| Command | Does |
+| --- | --- |
+| `ZOOM` (`Z`) | `All`/`Extents` frames everything, and a number zooms by that factor (`2`, `0.5X`) |
+| `PLAN` | looks straight down at everything |
+| `VIEW` (`-VIEW`, `V`) | `Top`, `Bottom`, `Front`, `Back`, `Left`, `Right`, `SWiso`, `SEiso`, `NEiso`, `NWiso` |
+| `PLAY` [name], `STOP`, `ANIMATIONS` | the scene's animations |
+| `STATUS` | lists the camera and environment settings |
+| `REGEN` | rebuilds the renderer's frames |
+| `PERSPECTIVE` | variable: 1 perspective, 0 orthographic |
+| `FOV`, `NEARPLANE` (`NEAR`), `FARPLANE` (`FAR`) | variables: the camera's |
+| `ENVINTENSITY`, `ENVROTATION`, `ENVFILE`, `SHADOWS` | variables: the renderer's (`ENVFILE STUDIO` for the built-in studio) |
+
+`ZOOM`, `PLAN` and `VIEW` fit the near and far planes to the data again, so set
+`NEARPLANE` after them.
+
 ### Load options dialog (`vgUseLoadOptionsDialog`)
 
 Each loader can offer options to set before a file loads: the glTF loader's

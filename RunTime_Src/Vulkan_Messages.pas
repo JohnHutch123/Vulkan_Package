@@ -18,15 +18,28 @@ unit Vulkan_Messages;
   show it.  A TvgMessageCenter of your own can be dropped on a form and
   given to them instead.
 
+  Variables (RegisterVariable and the typed RegisterNumberVariable,
+  RegisterSwitchVariable, RegisterChoiceVariable) are AutoCAD's system
+  variables: typing the name alone asks 'Enter new value for NAME <now>:',
+  the name and a value sets it, SETVAR does the same by name.
+
+  PromptOptions asks with keywords, 'Zoom [All/Extents] <Extents>:': a
+  keyword is matched by any unambiguous start of it (e, ext, EXTENTS), and
+  PromptChoices says which a user interface can offer to click.  Suggest
+  lists the commands a half-typed name could be, for a suggestion list.
+
   Built-in commands: HELP (or ?) lists the commands, CLEAR (or CLS) empties
-  the log. }
+  the log, SETVAR (SET) sets or lists the variables. }
 
 interface
 
 uses
   System.SysUtils,
   System.Classes,
+  System.Math,
+  System.StrUtils,
   System.SyncObjs,
+  System.Generics.Defaults,
   System.Generics.Collections;
 
 type
@@ -57,6 +70,22 @@ type
   TvgNumberProc  = reference to procedure(aCenter: TvgMessageCenter; aValue: Double);
   TvgPointProc   = reference to procedure(aCenter: TvgMessageCenter; aX, aY, aZ: Double);
   TvgCancelProc  = reference to procedure(aCenter: TvgMessageCenter);
+  // The keyword chosen at PromptOptions, by its index in the list.
+  TvgOptionProc  = reference to procedure(aCenter: TvgMessageCenter; aIndex: Integer);
+  // A variable's value as text, and setting it from text (raise to refuse).
+  TvgGetValueFunc = reference to function: string;
+  TvgSetValueProc = reference to procedure(aCenter: TvgMessageCenter; const aValue: string);
+  TvgGetNumberFunc = reference to function: Double;
+  TvgSetNumberProc = reference to procedure(aValue: Double);
+  TvgGetSwitchFunc = reference to function: Boolean;
+  TvgSetSwitchProc = reference to procedure(aValue: Boolean);
+  TvgGetChoiceFunc = reference to function: Integer;
+  TvgSetChoiceProc = reference to procedure(aIndex: Integer);
+
+  TvgCommandKind = (
+    ckCommand,   // does something
+    ckVariable   // a setting: typed alone it asks for a new value
+  );
 
   TvgMessageChange = (
     mcAdded,    // aMessage was posted
@@ -73,6 +102,11 @@ type
     Aliases : TArray<string>;
     Help    : string;
     Proc    : TvgCommandProc;
+    Kind    : TvgCommandKind;
+    // A variable's value now, as text (nil for a command).
+    GetValue : TvgGetValueFunc;
+    // The value, or '' for a command or one that cannot be read.
+    function Value: string;
   end;
 
   TvgMessageCenter = class(TComponent)
@@ -92,6 +126,7 @@ type
     fCommandPrompt : string;
     fLastCommand   : string;
     fRepeatOnEmpty : Boolean;
+    fPromptChoices : TArray<string>;
     fOnMessage     : TvgMessageEvent;
     procedure DeliverPending;
     procedure Notify(aChange: TvgMessageChange; const aMessage: TvgMessage);
@@ -129,6 +164,31 @@ type
     procedure UnregisterCommand(const aName: string);
     function  FindCommand(const aName: string): TvgCommand;
     function  CommandNames: TArray<string>;
+    { The commands and variables a half-typed name could be, for a list of
+      suggestions: those whose name or an alias starts with aText first
+      (by name), then those with aText elsewhere in the name or help.  Empty
+      aText: all of them. }
+    function  Suggest(const aText: string): TArray<TvgCommand>;
+
+    { A variable (ckVariable): aName and a value sets it through aSet, the
+      name alone asks 'Enter new value for NAME <value now>:' (an empty
+      answer keeps it).  aSet raises to refuse a value; the error is shown
+      and nothing changes.  Set, it says 'NAME = value'. }
+    procedure RegisterVariable(const aName: string; const aAliases: array of string;
+      const aHelp: string; aGet: TvgGetValueFunc; aSet: TvgSetValueProc);
+    { A number (invariant '.'), kept within aMin..aMax. }
+    procedure RegisterNumberVariable(const aName: string; const aAliases: array of string;
+      const aHelp: string; aGet: TvgGetNumberFunc; aSet: TvgSetNumberProc;
+      aMin: Double = -MaxDouble; aMax: Double = MaxDouble);
+    { On or off, shown as 1 or 0: takes 1, 0, ON, OFF, YES, NO, TRUE, FALSE,
+      or T for the other of what it is now. }
+    procedure RegisterSwitchVariable(const aName: string; const aAliases: array of string;
+      const aHelp: string; aGet: TvgGetSwitchFunc; aSet: TvgSetSwitchProc);
+    { One of aChoices, by keyword (any unambiguous start of it) or number
+      (0 first); asked for with PromptOptions. }
+    procedure RegisterChoiceVariable(const aName: string; const aAliases: array of string;
+      const aHelp: string; const aChoices: array of string;
+      aGet: TvgGetChoiceFunc; aSet: TvgSetChoiceProc);
 
     { A line the user typed: echoed (mkInput, after the prompt), then it
       answers the open prompt, or runs the command it names.  An empty line
@@ -147,8 +207,19 @@ type
       aOnCancel: TvgCancelProc = nil);
     { x,y or x,y,z (z defaults to 0).  Anything else asks again. }
     procedure PromptPoint(const aText: string; aProc: TvgPointProc; aOnCancel: TvgCancelProc = nil);
+    { Keywords: 'aText [One/Two] <aDefault>:' (no <> when aDefault is
+      empty).  An empty answer takes aDefault; otherwise the keyword the
+      answer is an unambiguous start of (case aside).  Anything else goes to
+      aOther when given (a number, a name), else asks again. }
+    procedure PromptOptions(const aText: string; const aOptions: array of string;
+      const aDefault: string; aProc: TvgOptionProc; aOther: TvgPromptProc = nil;
+      aOnCancel: TvgCancelProc = nil);
     { AutoCAD's Esc: closes the prompt ('*Cancel*'). }
     procedure CancelPrompt;
+
+    // The index in aOptions that aInput picks: exact, else the only one it
+    // starts; -1 for none, -2 when more than one start with it.
+    class function MatchOption(const aInput: string; const aOptions: array of string): Integer;
 
     // Splits a line into words; "quoted words" stay one.
     class function SplitArgs(const aLine: string): TArray<string>;
@@ -160,6 +231,8 @@ type
     // What the input line shows now: the open prompt, else CommandPrompt.
     property PromptText : string read GetPrompt;
     property Prompting  : Boolean read GetPrompting;
+    // The open PromptOptions' keywords, for buttons or a list; else empty.
+    property PromptChoices : TArray<string> read fPromptChoices;
   published
     { The oldest messages go once there are more.  Default 1000. }
     property MaxMessages : Integer read fMaxMessages write SetMaxMessages default 1000;
@@ -210,6 +283,19 @@ begin
     Result := '[' + Source + '] ' + Result;
 end;
 
+{ TvgCommand }
+
+function TvgCommand.Value: string;
+begin
+  Result := '';
+  if Assigned(GetValue) then
+  try
+    Result := GetValue();
+  except
+    Result := '';
+  end;
+end;
+
 { TvgMessageCenter }
 
 constructor TvgMessageCenter.Create(AOwner: TComponent);
@@ -255,6 +341,8 @@ begin
         S := C.Name;
         if Length(C.Aliases) > 0 then
           S := S + ' (' + string.Join(', ', C.Aliases) + ')';
+        if C.Kind = ckVariable then
+          S := S + ' = ' + C.Value;
         if C.Help <> '' then
           S := S + ' - ' + C.Help;
         aCenter.Info('', S);
@@ -264,6 +352,47 @@ begin
     procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)
     begin
       aCenter.Clear;
+    end);
+  RegisterCommand('SETVAR', ['SET'], 'Sets a variable, or lists them all with ?',
+    procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)
+    var
+      Run : TvgPromptProc;
+    begin
+      Run :=
+        procedure(aCenter: TvgMessageCenter; const aInput: string)
+        var
+          Words : TArray<string>;
+          C     : TvgCommand;
+          Found : Boolean;
+        begin
+          Words := SplitArgs(aInput);
+          if Length(Words) = 0 then
+            Exit;
+          if Words[0] = '?' then
+          begin
+            Found := False;
+            for C in aCenter.fCommands do
+              if C.Kind = ckVariable then
+              begin
+                aCenter.Info('', C.Name + ' = ' + C.Value);
+                Found := True;
+              end;
+            if not Found then
+              aCenter.Info('', 'No variables.');
+            Exit;
+          end;
+          C := aCenter.FindCommand(Words[0]);
+          if not Assigned(C) or (C.Kind <> ckVariable) then
+          begin
+            aCenter.Error('', Format('Unknown variable "%s".  Type SETVAR ? for a list.', [Words[0]]));
+            Exit;
+          end;
+          C.Proc(aCenter, Copy(Words, 1, Length(Words) - 1));
+        end;
+      if Length(aArgs) > 0 then
+        Run(aCenter, string.Join(' ', aArgs))
+      else
+        aCenter.Prompt('Enter variable name or [?]:', Run);
     end);
 end;
 
@@ -473,6 +602,206 @@ begin
     Result[I] := fCommands[I].Name;
 end;
 
+function TvgMessageCenter.Suggest(const aText: string): TArray<TvgCommand>;
+var
+  C      : TvgCommand;
+  A, T   : string;
+  Starts : Boolean;
+  First, Rest : TList<TvgCommand>;
+begin
+  T := UpperCase(Trim(aText));
+  First := TList<TvgCommand>.Create;
+  Rest  := TList<TvgCommand>.Create;
+  try
+    for C in fCommands do
+    begin
+      Starts := C.Name.StartsWith(T);
+      for A in C.Aliases do
+        Starts := Starts or A.StartsWith(T);
+      if Starts then
+        First.Add(C)
+      else if (T <> '') and ((Pos(T, C.Name) > 0) or (Pos(T, UpperCase(C.Help)) > 0)) then
+        Rest.Add(C);
+    end;
+    First.Sort(TComparer<TvgCommand>.Construct(
+      function(const L, R: TvgCommand): Integer
+      begin
+        Result := CompareStr(L.Name, R.Name);
+      end));
+    Result := First.ToArray + Rest.ToArray;
+  finally
+    Rest.Free;
+    First.Free;
+  end;
+end;
+
+procedure TvgMessageCenter.RegisterVariable(const aName: string; const aAliases: array of string;
+  const aHelp: string; aGet: TvgGetValueFunc; aSet: TvgSetValueProc);
+var
+  Name : string;
+  Get  : TvgGetValueFunc;
+  Put  : TvgSetValueProc;
+  C    : TvgCommand;
+begin
+  Name := UpperCase(aName);
+  Get  := aGet;
+  Put  := aSet;
+  RegisterCommand(aName, aAliases, aHelp,
+    procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)
+    var
+      Apply : TvgPromptProc;
+    begin
+      Apply :=
+        procedure(aCenter: TvgMessageCenter; const aInput: string)
+        begin
+          if Trim(aInput) = '' then
+            Exit;   // kept
+          Put(aCenter, Trim(aInput));
+          aCenter.Info('', Name + ' = ' + Get());
+        end;
+      if Length(aArgs) > 0 then
+        Apply(aCenter, string.Join(' ', aArgs))
+      else
+        aCenter.Prompt(Format('Enter new value for %s <%s>:', [Name, Get()]), Apply);
+    end);
+  C := FindCommand(aName);
+  C.Kind     := ckVariable;
+  C.GetValue := aGet;
+end;
+
+procedure TvgMessageCenter.RegisterNumberVariable(const aName: string; const aAliases: array of string;
+  const aHelp: string; aGet: TvgGetNumberFunc; aSet: TvgSetNumberProc; aMin, aMax: Double);
+var
+  Get    : TvgGetNumberFunc;
+  Put    : TvgSetNumberProc;
+  Lo, Hi : Double;
+begin
+  Get := aGet; Put := aSet; Lo := aMin; Hi := aMax;
+  RegisterVariable(aName, aAliases, aHelp,
+    function: string
+    begin
+      Result := FloatToStr(Get(), TFormatSettings.Invariant);
+    end,
+    procedure(aCenter: TvgMessageCenter; const aValue: string)
+    var
+      V : Double;
+    begin
+      if not TryStrToFloat(aValue, V, TFormatSettings.Invariant) then
+        raise EConvertError.Create('Requires a number.');
+      if (V < Lo) or (V > Hi) then
+        raise EConvertError.CreateFmt('Requires a value from %s to %s.',
+          [FloatToStr(Lo, TFormatSettings.Invariant), FloatToStr(Hi, TFormatSettings.Invariant)]);
+      Put(V);
+    end);
+end;
+
+procedure TvgMessageCenter.RegisterSwitchVariable(const aName: string; const aAliases: array of string;
+  const aHelp: string; aGet: TvgGetSwitchFunc; aSet: TvgSetSwitchProc);
+var
+  Get : TvgGetSwitchFunc;
+  Put : TvgSetSwitchProc;
+begin
+  Get := aGet; Put := aSet;
+  RegisterVariable(aName, aAliases, aHelp,
+    function: string
+    begin
+      if Get() then Result := '1' else Result := '0';
+    end,
+    procedure(aCenter: TvgMessageCenter; const aValue: string)
+    var
+      V : string;
+    begin
+      V := UpperCase(aValue);
+      if (V = '1') or (V = 'ON') or (V = 'YES') or (V = 'TRUE') then
+        Put(True)
+      else if (V = '0') or (V = 'OFF') or (V = 'NO') or (V = 'FALSE') then
+        Put(False)
+      else if V = 'T' then
+        Put(not Get())
+      else
+        raise EConvertError.Create('Requires 1 or 0 (ON or OFF, T to toggle).');
+    end);
+end;
+
+procedure TvgMessageCenter.RegisterChoiceVariable(const aName: string; const aAliases: array of string;
+  const aHelp: string; const aChoices: array of string; aGet: TvgGetChoiceFunc; aSet: TvgSetChoiceProc);
+var
+  Name    : string;
+  Choices : TArray<string>;
+  Get     : TvgGetChoiceFunc;
+  Put     : TvgSetChoiceProc;
+  GetText : TvgGetValueFunc;
+  PutText : TvgSetValueProc;
+  C       : TvgCommand;
+  I       : Integer;
+begin
+  Name := UpperCase(aName);
+  SetLength(Choices, Length(aChoices));
+  for I := 0 to High(aChoices) do
+    Choices[I] := aChoices[I];
+  Get := aGet; Put := aSet;
+  GetText :=
+    function: string
+    var
+      K : Integer;
+    begin
+      K := Get();
+      if (K >= 0) and (K <= High(Choices)) then Result := Choices[K] else Result := IntToStr(K);
+    end;
+  PutText :=
+    procedure(aCenter: TvgMessageCenter; const aValue: string)
+    var
+      K, N : Integer;
+    begin
+      K := MatchOption(aValue, Choices);
+      if (K < 0) and TryStrToInt(aValue, N) and (N >= 0) and (N <= High(Choices)) then
+        K := N;
+      if K < 0 then
+        raise EConvertError.CreateFmt('Requires one of %s.', [string.Join(', ', Choices)]);
+      Put(K);
+    end;
+  RegisterCommand(aName, aAliases, aHelp,
+    procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)
+    begin
+      if Length(aArgs) > 0 then
+      begin
+        PutText(aCenter, string.Join(' ', aArgs));
+        aCenter.Info('', Name + ' = ' + GetText());
+      end
+      else
+        aCenter.PromptOptions('Enter new value for ' + Name, Choices, GetText(),
+          procedure(aCenter: TvgMessageCenter; aIndex: Integer)
+          begin
+            Put(aIndex);
+            aCenter.Info('', Name + ' = ' + GetText());
+          end);
+    end);
+  C := FindCommand(aName);
+  C.Kind     := ckVariable;
+  C.GetValue := GetText;
+end;
+
+class function TvgMessageCenter.MatchOption(const aInput: string; const aOptions: array of string): Integer;
+var
+  I : Integer;
+  T : string;
+begin
+  Result := -1;
+  T := Trim(aInput);
+  if T = '' then
+    Exit;
+  for I := 0 to High(aOptions) do
+    if SameText(aOptions[I], T) then
+      Exit(I);
+  for I := 0 to High(aOptions) do
+    if StartsText(T, aOptions[I]) then
+    begin
+      if Result >= 0 then
+        Exit(-2);
+      Result := I;
+    end;
+end;
+
 class function TvgMessageCenter.SplitArgs(const aLine: string): TArray<string>;
 var
   I      : Integer;
@@ -527,6 +856,7 @@ var
 begin
   fPromptText := aText;
   fPromptProc := aProc;
+  fPromptChoices := nil;
   fCancelProc := aOnCancel;
   M := Default(TvgMessage);
   M.Text := aText;
@@ -592,6 +922,52 @@ begin
     end, aOnCancel);
 end;
 
+procedure TvgMessageCenter.PromptOptions(const aText: string; const aOptions: array of string;
+  const aDefault: string; aProc: TvgOptionProc; aOther: TvgPromptProc; aOnCancel: TvgCancelProc);
+var
+  Text, Def, Shown : string;
+  Options  : TArray<string>;
+  Proc     : TvgOptionProc;
+  Other    : TvgPromptProc;
+  OnCancel : TvgCancelProc;
+  I        : Integer;
+begin
+  Text := aText; Def := aDefault; Proc := aProc; Other := aOther; OnCancel := aOnCancel;
+  SetLength(Options, Length(aOptions));
+  for I := 0 to High(aOptions) do
+    Options[I] := aOptions[I];
+  Shown := aText + ' [' + string.Join('/', Options) + ']';
+  if Def <> '' then
+    Shown := Shown + ' <' + Def + '>';
+  Prompt(Shown + ':',
+    procedure(aCenter: TvgMessageCenter; const aInput: string)
+    var
+      K : Integer;
+      A : string;
+    begin
+      A := Trim(aInput);
+      if A = '' then
+        A := Def;
+      K := MatchOption(A, Options);
+      if K >= 0 then
+        Proc(aCenter, K)
+      else if (A <> '') and Assigned(Other) and (K = -1) then
+        Other(aCenter, A)
+      else
+      begin
+        if K = -2 then
+          aCenter.Error('', Format('"%s" could be more than one option.', [A]))
+        else
+          aCenter.Error('', 'Requires one of the options in [ ].');
+        aCenter.PromptOptions(Text, Options, Def, Proc, Other, OnCancel);
+      end;
+    end, aOnCancel);
+  // After Prompt, which clears them.
+  fPromptChoices := Options;
+  if Length(Options) > 0 then
+    Notify(mcPrompt, Default(TvgMessage));
+end;
+
 procedure TvgMessageCenter.CancelPrompt;
 var
   C : TvgCancelProc;
@@ -603,6 +979,7 @@ begin
   fPromptProc := nil;
   fCancelProc := nil;
   fPromptText := '';
+  fPromptChoices := nil;
   Post(mkInput, '', '*Cancel*');
   M := Default(TvgMessage);
   Notify(mcPrompt, M);
@@ -650,6 +1027,7 @@ begin
       fPromptProc := nil;
       fCancelProc := nil;
       fPromptText := '';
+      fPromptChoices := nil;
       P(Self, Line);
       if not Assigned(fPromptProc) then
       begin
@@ -667,6 +1045,7 @@ begin
       fPromptProc := nil;
       fCancelProc := nil;
       fPromptText := '';
+      fPromptChoices := nil;
       Error('', E.Message);
       M := Default(TvgMessage);
       Notify(mcPrompt, M);

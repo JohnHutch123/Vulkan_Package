@@ -74,6 +74,7 @@ interface
         Vulkan_Loader_OBJ,
         Vulkan_LoaderStorer_STL,
         Vulkan_Messages,
+        Vulkan_ViewCommands,
         Vulkan_Renderer_Single;
 
 Var
@@ -365,7 +366,8 @@ begin
                                             TvgRenderEngine_Single,
                                             TvgSceneLoader_OBJ,
                                             TvgSceneLoaderStorer_STL,
-                                            TvgMessageCenter]);
+                                            TvgMessageCenter,
+                                            TvgViewCommands]);
 
    //the most derived class registered wins: these below for their own
    RegisterComponentEditor (TvgBaseComponent, TvgTitleEditor);
