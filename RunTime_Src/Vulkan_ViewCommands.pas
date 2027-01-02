@@ -28,6 +28,10 @@ unit Vulkan_ViewCommands;
                      built-in studio)
     SHADOWS          the renderer's Shadows, 1 or 0
 
+  Quick keys, added to the centre's KeyBindings unless the key is taken
+  (and removed again with the commands if still the same):
+    F7  PLAN      F8  PERSPECTIVE T      F9  ZOOM E
+
   ENVFILE and SHADOWS deactivate the renderer to rebuild it; an active one
   is activated again.  Everything works on ToolManager's scene, its active
   camera and its renderer, looked up when a command runs. }
@@ -54,6 +58,7 @@ type
     fRegistered    : TvgMessageCenter;
     fActive        : Boolean;
     procedure SetToolManager(const Value: TvgToolManager);
+    function  FindToolManager: TvgToolManager;
     procedure SetMessageCenter(const Value: TvgMessageCenter);
     procedure SetActive(const Value: Boolean);
     function  Center: TvgMessageCenter;
@@ -72,6 +77,7 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    procedure AfterConstruction; override;
 
     { The commands' and variables' names, as registered. }
     class function Names: TArray<string>;
@@ -104,6 +110,9 @@ const
     ('ZOOM', 'PLAN', 'VIEW', 'PLAY', 'STOP', 'ANIMATIONS', 'STATUS',
      'PERSPECTIVE', 'FOV', 'NEARPLANE', 'FARPLANE',
      'ENVINTENSITY', 'ENVROTATION', 'ENVFILE', 'SHADOWS', 'REGEN');
+
+  DefaultKeys : array[0..2, 0..1] of string = (
+    ('F7', 'PLAN'), ('F8', 'PERSPECTIVE T'), ('F9', 'ZOOM E'));
 
   // Each view's look direction and screen up, with x east, y north, z up.
   ViewDirs : array[0..9, 0..5] of Double = (
@@ -153,9 +162,30 @@ begin
     Result[I] := CommandNames[I];
 end;
 
+procedure TvgViewCommands.AfterConstruction;
+begin
+  inherited;
+  // Dropped in the IDE after the centre: link to it.
+  if (fMessageCenter = nil) and vgDesignAutoLink(Self) then
+    MessageCenter := vgFindMessageCenter(Owner);
+  if (fToolManager = nil) and vgDesignAutoLink(Self) then
+    ToolManager := FindToolManager;
+end;
+
 procedure TvgViewCommands.Notification(AComponent: TComponent; Operation: TOperation);
 begin
   inherited;
+  if Operation = opInsert then
+  begin
+    // Dropped in the IDE before the centre: it links when the centre is whole.
+    if (fMessageCenter = nil) and vgDesignLinkable(Self, AComponent) then
+      MessageCenter := TvgMessageCenter(AComponent);
+    if (fToolManager = nil) and (AComponent is TvgToolManager) and
+       TvgToolManager(AComponent).Constructed and
+       (AComponent.Owner = Owner) and vgDesignAutoLink(Self) then
+      ToolManager := TvgToolManager(AComponent);
+    Exit;
+  end;
   if Operation <> opRemove then
     Exit;
   if AComponent = fToolManager then
@@ -173,6 +203,20 @@ procedure TvgViewCommands.Loaded;
 begin
   inherited;
   Update;
+end;
+
+function TvgViewCommands.FindToolManager: TvgToolManager;
+var
+  I : Integer;
+  C : TComponent;
+begin
+  Result := nil;
+  for I := 0 to Owner.ComponentCount - 1 do
+  begin
+    C := Owner.Components[I];
+    if (C is TvgToolManager) and TvgToolManager(C).Constructed then
+      Exit(TvgToolManager(C));
+  end;
 end;
 
 procedure TvgViewCommands.SetToolManager(const Value: TvgToolManager);
@@ -309,16 +353,24 @@ end;
 procedure TvgViewCommands.UnregisterAll(aCenter: TvgMessageCenter);
 var
   S : string;
+  I : Integer;
 begin
   for S in CommandNames do
     aCenter.UnregisterCommand(S);
+  for I := 0 to High(DefaultKeys) do
+    if SameText(aCenter.KeyBinding(DefaultKeys[I, 0]), DefaultKeys[I, 1]) then
+      aCenter.BindKey(DefaultKeys[I, 0], '');
 end;
 
 procedure TvgViewCommands.RegisterAll(aCenter: TvgMessageCenter);
 var
   Me : TvgViewCommands;
+  I  : Integer;
 begin
   Me := Self;
+  for I := 0 to High(DefaultKeys) do
+    if aCenter.KeyBinding(DefaultKeys[I, 0]) = '' then
+      aCenter.BindKey(DefaultKeys[I, 0], DefaultKeys[I, 1]);
 
   aCenter.RegisterCommand('ZOOM', ['Z'], 'Frames everything (All/Extents), or zooms by a factor',
     procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)

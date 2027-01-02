@@ -28,8 +28,14 @@ unit Vulkan_Messages;
   PromptChoices says which a user interface can offer to click.  Suggest
   lists the commands a half-typed name could be, for a suggestion list.
 
+  Suggestions says what a command line offers under its input as it is
+  typed: the commands it could be, or the open prompt's keywords.  Quick
+  keys (KeyBindings, BindKey, RunKey) run a line from a key: 'F8' or
+  'Ctrl+E' = 'PERSPECTIVE T'.
+
   Built-in commands: HELP (or ?) lists the commands, CLEAR (or CLS) empties
-  the log, SETVAR (SET) sets or lists the variables. }
+  the log, SETVAR (SET) sets or lists the variables, KEYS lists the quick
+  keys, BINDKEY and UNBINDKEY change them.  F1 runs HELP. }
 
 interface
 
@@ -82,6 +88,14 @@ type
   TvgGetChoiceFunc = reference to function: Integer;
   TvgSetChoiceProc = reference to procedure(aIndex: Integer);
 
+  // One line of a command line's suggestion list.
+  TvgSuggestion = record
+    Text    : string;   // what choosing it types: a command's name, a keyword
+    Caption : string;   // 'ZOOM (Z)', or the keyword
+    Detail  : string;   // the help ('= value' first for a variable)
+    Keyword : Boolean;  // an open prompt's keyword: choosing it answers the prompt
+  end;
+
   TvgCommandKind = (
     ckCommand,   // does something
     ckVariable   // a setting: typed alone it asks for a new value
@@ -112,6 +126,7 @@ type
   TvgMessageCenter = class(TComponent)
   private
     fLock          : TCriticalSection;
+    fConstructed   : Boolean;
     fMessages      : TList<TvgMessage>;
     fPending       : TList<TvgMessage>;    // posted off the main thread
     fQueued        : Boolean;
@@ -128,6 +143,8 @@ type
     fRepeatOnEmpty : Boolean;
     fPromptChoices : TArray<string>;
     fOnMessage     : TvgMessageEvent;
+    fKeyBindings   : TStrings;
+    procedure SetKeyBindings(const Value: TStrings);
     procedure DeliverPending;
     procedure Notify(aChange: TvgMessageChange; const aMessage: TvgMessage);
     procedure Store(const aMessage: TvgMessage);
@@ -141,6 +158,12 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    { Once whole it tells the owner's other components again (opInsert):
+      the notice TComponent.Create sent came before its lists were made, so
+      a command line dropped first links to it here (see Constructed). }
+    procedure AfterConstruction; override;
+    { True once constructed; a component ignores the earlier notice. }
+    property Constructed : Boolean read fConstructed;
 
     { Posts a message: kept, then given to the listeners and OnMessage - at
       once on the main thread, from another thread queued to the main
@@ -221,6 +244,34 @@ type
     // starts; -1 for none, -2 when more than one start with it.
     class function MatchOption(const aInput: string; const aOptions: array of string): Integer;
 
+    { What a command line lists under aInput, the text in its input line:
+      with a PromptOptions prompt open, the keywords aInput is a start of
+      (all of them for empty aInput); with no prompt open and aInput one
+      word, the commands it could be (Suggest); otherwise none. }
+    function  Suggestions(const aInput: string): TArray<TvgSuggestion>;
+    { The longest text every command starting with aInput starts with
+      (Tab), upper case; aInput itself when none does.  Followed by a space
+      when only one command is left. }
+    function  Complete(const aInput: string): string;
+
+    { Quick keys.  aKey as KeyName writes it ('F8', 'Ctrl+E',
+      'Ctrl+Shift+Z'; case aside); aLine is what runs, as if typed.  An
+      empty aLine removes the binding. }
+    procedure BindKey(const aKey, aLine: string);
+    function  KeyBinding(const aKey: string): string;
+    { Runs aKey's line, closing any open prompt first; False, and nothing
+      done, when aKey has none. }
+    function  RunKey(const aKey: string): Boolean;
+    { A key's name for KeyBindings: aKey a virtual key code (VK_ / vk,
+      the same numbers in VCL and FMX) with its modifiers, as 'Ctrl+Shift+F5'.
+      '' for a modifier alone or a key with no name. }
+    class function KeyName(aKey: Word; aCtrl, aShift, aAlt: Boolean): string;
+    // aKey written as KeyName writes it ('ctrl+e' gives 'Ctrl+E').
+    class function NormalizeKey(const aKey: string): string;
+    { True for a key a command line's input should run as a quick key
+      rather than type: a function key, or any key with Ctrl or Alt. }
+    class function IsQuickKey(aKey: Word; aCtrl, aAlt: Boolean): Boolean;
+
     // Splits a line into words; "quoted words" stay one.
     class function SplitArgs(const aLine: string): TArray<string>;
 
@@ -241,12 +292,24 @@ type
     property CommandPrompt : string read fCommandPrompt write fCommandPrompt;
     property RepeatOnEmpty : Boolean read fRepeatOnEmpty write fRepeatOnEmpty default True;
     property OnMessage : TvgMessageEvent read fOnMessage write fOnMessage;
+    { Quick keys, one 'Key=line' each ('F8=PERSPECTIVE T').  Default
+      F1=HELP. }
+    property KeyBindings : TStrings read fKeyBindings write SetKeyBindings;
   end;
 
 { The shared centre, made when first asked for.  vgSetMessageCenter puts one
   of your own in its place (nil goes back to the shared one). }
 function  vgMessageCenter: TvgMessageCenter;
 procedure vgSetMessageCenter(aCenter: TvgMessageCenter);
+
+{ Design-time linking, for components that use a centre.  vgDesignAutoLink:
+  aComponent was just dropped on a form or module in the IDE (not loading,
+  not pasted).  vgFindMessageCenter: the first whole centre aOwner owns, or
+  nil.  vgDesignLinkable: aComponent is a whole centre with the same owner
+  as aUser, which was dropped at design time - link it if aUser has none. }
+function  vgDesignAutoLink(aComponent: TComponent): Boolean;
+function  vgFindMessageCenter(aOwner: TComponent): TvgMessageCenter;
+function  vgDesignLinkable(aUser, aComponent: TComponent): Boolean;
 
 const
   vgMessageKindNames : array[TvgMessageKind] of string =
@@ -270,6 +333,40 @@ end;
 procedure vgSetMessageCenter(aCenter: TvgMessageCenter);
 begin
   gCurrent := aCenter;
+end;
+
+type
+  TvgMessageComponentAccess = class(TComponent);
+
+function vgDesignAutoLink(aComponent: TComponent): Boolean;
+begin
+  Result := Assigned(aComponent) and Assigned(aComponent.Owner) and
+    (csDesigning in aComponent.ComponentState) and
+    not (csLoading in aComponent.ComponentState) and
+    not (csLoading in aComponent.Owner.ComponentState);
+end;
+
+function vgFindMessageCenter(aOwner: TComponent): TvgMessageCenter;
+var
+  I : Integer;
+  C : TComponent;
+begin
+  Result := nil;
+  if not Assigned(aOwner) then
+    Exit;
+  for I := 0 to aOwner.ComponentCount - 1 do
+  begin
+    C := aOwner.Components[I];
+    if (C is TvgMessageCenter) and TvgMessageCenter(C).Constructed then
+      Exit(TvgMessageCenter(C));
+  end;
+end;
+
+function vgDesignLinkable(aUser, aComponent: TComponent): Boolean;
+begin
+  Result := (aComponent is TvgMessageCenter) and
+    TvgMessageCenter(aComponent).Constructed and
+    (aComponent.Owner = aUser.Owner) and vgDesignAutoLink(aUser);
 end;
 
 { TvgMessage }
@@ -310,8 +407,27 @@ begin
   fMaxMessages   := 1000;
   fMaxHistory    := 100;
   fCommandPrompt := 'Command:';
+  fKeyBindings   := TStringList.Create;
+  fKeyBindings.Values['F1'] := 'HELP';
   fRepeatOnEmpty := True;
   RegisterBuiltIns;
+end;
+
+procedure TvgMessageCenter.AfterConstruction;
+var
+  I : Integer;
+begin
+  inherited;
+  fConstructed := True;
+  if not (Assigned(Owner) and (csDesigning in ComponentState)) then
+    Exit;
+  I := Owner.ComponentCount - 1;
+  while I >= 0 do
+  begin
+    if (I < Owner.ComponentCount) and (Owner.Components[I] <> Self) then
+      TvgMessageComponentAccess(Owner.Components[I]).Notification(Self, opInsert);
+    Dec(I);
+  end;
 end;
 
 destructor TvgMessageCenter.Destroy;
@@ -320,6 +436,7 @@ begin
   if gCurrent = Self then
     gCurrent := nil;
   fHistory.Free;
+  fKeyBindings.Free;
   fCommands.Free;
   fListeners.Free;
   fPending.Free;
@@ -352,6 +469,31 @@ begin
     procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)
     begin
       aCenter.Clear;
+    end);
+  RegisterCommand('KEYS', [], 'Lists the quick keys',
+    procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)
+    var
+      I : Integer;
+    begin
+      if aCenter.fKeyBindings.Count = 0 then
+        aCenter.Info('', 'No quick keys.');
+      for I := 0 to aCenter.fKeyBindings.Count - 1 do
+        aCenter.Info('', aCenter.fKeyBindings.Names[I] + '  ' + aCenter.fKeyBindings.ValueFromIndex[I]);
+    end);
+  RegisterCommand('BINDKEY', [], 'Makes a quick key: BINDKEY F8 PERSPECTIVE T',
+    procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)
+    begin
+      if (Length(aArgs) < 2) or (NormalizeKey(aArgs[0]) = '') then
+        raise EConvertError.Create('Requires a key and a command: BINDKEY Ctrl+E ZOOM E');
+      aCenter.BindKey(aArgs[0], string.Join(' ', Copy(aArgs, 1, Length(aArgs) - 1)));
+      aCenter.Info('', NormalizeKey(aArgs[0]) + '  ' + aCenter.KeyBinding(aArgs[0]));
+    end);
+  RegisterCommand('UNBINDKEY', [], 'Removes a quick key',
+    procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)
+    begin
+      if Length(aArgs) < 1 then
+        raise EConvertError.Create('Requires a key: UNBINDKEY F8');
+      aCenter.BindKey(aArgs[0], '');
     end);
   RegisterCommand('SETVAR', ['SET'], 'Sets a variable, or lists them all with ?',
     procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)
@@ -800,6 +942,216 @@ begin
         Exit(-2);
       Result := I;
     end;
+end;
+
+function TvgMessageCenter.Suggestions(const aInput: string): TArray<TvgSuggestion>;
+var
+  T : string;
+  O : string;
+  C : TvgCommand;
+  S : TvgSuggestion;
+begin
+  Result := nil;
+  T := Trim(aInput);
+  if Assigned(fPromptProc) then
+  begin
+    for O in fPromptChoices do
+      if (T = '') or StartsText(T, O) then
+      begin
+        S := Default(TvgSuggestion);
+        S.Text := O; S.Caption := O; S.Keyword := True;
+        Result := Result + [S];
+      end;
+    Exit;
+  end;
+  if (T = '') or (Pos(' ', T) > 0) then
+    Exit;
+  for C in Suggest(T) do
+  begin
+    S := Default(TvgSuggestion);
+    S.Text := C.Name;
+    S.Caption := C.Name;
+    if Length(C.Aliases) > 0 then
+      S.Caption := S.Caption + ' (' + string.Join(', ', C.Aliases) + ')';
+    S.Detail := C.Help;
+    if C.Kind = ckVariable then
+      S.Detail := '= ' + C.Value + '   ' + C.Help;
+    Result := Result + [S];
+  end;
+end;
+
+function TvgMessageCenter.Complete(const aInput: string): string;
+var
+  T, P, N : string;
+  C       : TvgCommand;
+  Count   : Integer;
+  I       : Integer;
+begin
+  T := UpperCase(Trim(aInput));
+  Result := aInput;
+  if (T = '') or (Pos(' ', T) > 0) or Assigned(fPromptProc) then
+    Exit;
+  P := '';
+  Count := 0;
+  for C in fCommands do
+    if C.Name.StartsWith(T) then
+    begin
+      N := C.Name;
+      if Count = 0 then
+        P := N
+      else
+      begin
+        I := 0;
+        while (I < Length(P)) and (I < Length(N)) and (P[I + 1] = N[I + 1]) do
+          Inc(I);
+        P := Copy(P, 1, I);
+      end;
+      Inc(Count);
+    end;
+  if Count = 0 then
+    Exit;
+  Result := P;
+  if Count = 1 then
+    Result := Result + ' ';
+end;
+
+procedure TvgMessageCenter.SetKeyBindings(const Value: TStrings);
+begin
+  fKeyBindings.Assign(Value);
+end;
+
+procedure TvgMessageCenter.BindKey(const aKey, aLine: string);
+var
+  K : string;
+  I : Integer;
+begin
+  K := NormalizeKey(aKey);
+  if K = '' then
+    Exit;
+  // Values[] matches names without regard to case; keep one spelling.
+  I := fKeyBindings.IndexOfName(K);
+  if I >= 0 then
+    fKeyBindings.Delete(I);
+  if Trim(aLine) <> '' then
+    fKeyBindings.Add(K + '=' + Trim(aLine));
+end;
+
+function TvgMessageCenter.KeyBinding(const aKey: string): string;
+var
+  I : Integer;
+begin
+  Result := '';
+  for I := 0 to fKeyBindings.Count - 1 do
+    if SameText(NormalizeKey(fKeyBindings.Names[I]), NormalizeKey(aKey)) then
+      Exit(fKeyBindings.ValueFromIndex[I]);
+end;
+
+function TvgMessageCenter.RunKey(const aKey: string): Boolean;
+var
+  L : string;
+begin
+  L := KeyBinding(aKey);
+  Result := (NormalizeKey(aKey) <> '') and (L <> '');
+  if not Result then
+    Exit;
+  if Assigned(fPromptProc) then
+    CancelPrompt;
+  Execute(L);
+end;
+
+class function TvgMessageCenter.KeyName(aKey: Word; aCtrl, aShift, aAlt: Boolean): string;
+var
+  K : string;
+begin
+  case aKey of
+    $70..$87 : K := 'F' + IntToStr(aKey - $70 + 1);      // F1..F24
+    $30..$39, $41..$5A : K := Char(aKey);                // 0..9, A..Z
+    $60..$69 : K := 'Num' + IntToStr(aKey - $60);
+    $20 : K := 'Space';
+    $21 : K := 'PgUp';
+    $22 : K := 'PgDn';
+    $23 : K := 'End';
+    $24 : K := 'Home';
+    $25 : K := 'Left';
+    $26 : K := 'Up';
+    $27 : K := 'Right';
+    $28 : K := 'Down';
+    $2D : K := 'Ins';
+    $2E : K := 'Del';
+    $6A : K := 'Num*';
+    $6B : K := 'Num+';
+    $6D : K := 'Num-';
+    $6F : K := 'Num/';
+    $BB : K := '=';
+    $BD : K := '-';
+  else
+    K := '';
+  end;
+  Result := '';
+  if K = '' then
+    Exit;
+  if aCtrl then Result := Result + 'Ctrl+';
+  if aShift then Result := Result + 'Shift+';
+  if aAlt then Result := Result + 'Alt+';
+  Result := Result + K;
+end;
+
+class function TvgMessageCenter.NormalizeKey(const aKey: string): string;
+var
+  Parts   : TArray<string>;
+  P, K    : string;
+  Ctrl, Shift, Alt : Boolean;
+  I       : Integer;
+begin
+  Result := '';
+  // 'Ctrl++' would split badly; '+' is not a key name here.
+  Parts := Trim(aKey).Split(['+']);
+  if Length(Parts) = 0 then
+    Exit;
+  Ctrl := False; Shift := False; Alt := False;
+  for I := 0 to High(Parts) - 1 do
+  begin
+    P := UpperCase(Trim(Parts[I]));
+    if (P = 'CTRL') or (P = 'CONTROL') then Ctrl := True
+    else if P = 'SHIFT' then Shift := True
+    else if P = 'ALT' then Alt := True
+    else Exit;
+  end;
+  K := Trim(Parts[High(Parts)]);
+  if K = '' then
+    Exit;
+  if Length(K) = 1 then
+    K := UpperCase(K)
+  else if (UpperCase(K[1]) = 'F') and (StrToIntDef(Copy(K, 2, MaxInt), 0) > 0) then
+    K := 'F' + Copy(K, 2, MaxInt)
+  else
+  begin
+    K := UpperCase(K);
+    if K = 'SPACE' then K := 'Space'
+    else if K = 'PGUP' then K := 'PgUp'
+    else if K = 'PGDN' then K := 'PgDn'
+    else if K = 'END' then K := 'End'
+    else if K = 'HOME' then K := 'Home'
+    else if K = 'LEFT' then K := 'Left'
+    else if K = 'UP' then K := 'Up'
+    else if K = 'RIGHT' then K := 'Right'
+    else if K = 'DOWN' then K := 'Down'
+    else if (K = 'INS') or (K = 'INSERT') then K := 'Ins'
+    else if (K = 'DEL') or (K = 'DELETE') then K := 'Del'
+    else if K.StartsWith('NUM') then K := 'Num' + Copy(K, 4, MaxInt)
+    else Exit;
+  end;
+  if Ctrl then Result := Result + 'Ctrl+';
+  if Shift then Result := Result + 'Shift+';
+  if Alt then Result := Result + 'Alt+';
+  Result := Result + K;
+end;
+
+class function TvgMessageCenter.IsQuickKey(aKey: Word; aCtrl, aAlt: Boolean): Boolean;
+begin
+  Result := (aKey >= $70) and (aKey <= $87);   // F1..F24
+  if (aCtrl or aAlt) and not (aKey in [$10, $11, $12]) then
+    Result := True;
 end;
 
 class function TvgMessageCenter.SplitArgs(const aLine: string): TArray<string>;

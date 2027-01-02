@@ -157,6 +157,78 @@ begin
   Writeln;
 end;
 
+procedure TestLineHelp;
+var
+  C   : TvgMessageCenter;
+  S   : TArray<TvgSuggestion>;
+  Ran : Integer;
+begin
+  Writeln('--- suggestions, completion, quick keys ---');
+  Ran := 0;
+  C := TvgMessageCenter.Create(nil);
+  try
+    C.RegisterCommand('ZOOM', ['Z'], 'Zooms', procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>)
+      begin
+        Inc(Ran);
+        if Length(aArgs) > 0 then
+          Ran := Ran + 10 * (TvgMessageCenter.MatchOption(aArgs[0], ['All', 'Extents']) + 1)
+        else
+          aCenter.PromptOptions('Zoom', ['All', 'Extents'], 'Extents', procedure(aCenter: TvgMessageCenter; aIndex: Integer)
+            begin
+              Ran := Ran + 10 * (aIndex + 1);
+            end);
+      end);
+    C.RegisterCommand('ZONE', [], 'A zone', procedure(aCenter: TvgMessageCenter; const aArgs: TArray<string>) begin end);
+    C.RegisterNumberVariable('ZSIZE', [], 'A size',
+      function: Double begin Result := 2; end, procedure(aValue: Double) begin end);
+
+    S := C.Suggestions('zo');
+    Check('suggestions for a start: ZONE, ZOOM', (Length(S) = 2) and (S[0].Text = 'ZONE') and (S[1].Text = 'ZOOM'));
+    Check('caption has the aliases, detail the help', (S[1].Caption = 'ZOOM (Z)') and (S[1].Detail = 'Zooms') and not S[1].Keyword);
+    S := C.Suggestions('zs');
+    Check('a variable''s detail has its value', (Length(S) = 1) and (S[0].Detail = '= 2   A size'));
+    Check('none once a word is typed', Length(C.Suggestions('zoom e')) = 0);
+    Check('none for empty input', Length(C.Suggestions('')) = 0);
+
+    Check('Complete: the common start', C.Complete('z') = 'Z');
+    Check('Complete: ZO to the common start', C.Complete('zo') = 'ZO');
+    Check('Complete: one left, with a space', C.Complete('zoo') = 'ZOOM ');
+    Check('Complete: nothing matches, unchanged', C.Complete('qq') = 'qq');
+
+    C.Execute('zoom');
+    S := C.Suggestions('');
+    Check('a keyword prompt lists its keywords', (Length(S) = 2) and S[0].Keyword and (S[1].Text = 'Extents'));
+    S := C.Suggestions('e');
+    Check('filtered by what is typed', (Length(S) = 1) and (S[0].Text = 'Extents'));
+    C.Execute('e');
+
+    Check('KeyName F8', TvgMessageCenter.KeyName($77, False, False, False) = 'F8');
+    Check('KeyName Ctrl+Shift+E', TvgMessageCenter.KeyName(Ord('E'), True, True, False) = 'Ctrl+Shift+E');
+    Check('KeyName of Shift alone is empty', TvgMessageCenter.KeyName($10, False, True, False) = '');
+    Check('NormalizeKey', (TvgMessageCenter.NormalizeKey('ctrl+e') = 'Ctrl+E') and
+      (TvgMessageCenter.NormalizeKey('SHIFT+f12') = 'Shift+F12') and (TvgMessageCenter.NormalizeKey('Bogus+X') = ''));
+    Check('IsQuickKey: F-keys and Ctrl, not letters', TvgMessageCenter.IsQuickKey($70, False, False) and
+      TvgMessageCenter.IsQuickKey(Ord('E'), True, False) and not TvgMessageCenter.IsQuickKey(Ord('E'), False, False));
+
+    Check('F1 runs HELP by default', C.KeyBinding('f1') = 'HELP');
+    C.BindKey('ctrl+z', 'zoom a');
+    Check('bound, spelled as KeyName', (C.KeyBinding('Ctrl+Z') = 'zoom a') and (C.KeyBindings.IndexOfName('Ctrl+Z') >= 0));
+    Ran := 0;
+    C.Execute('zoom');
+    Check('RunKey closes a prompt, then runs', C.RunKey('Ctrl+Z') and (Ran = 1 + 1 + 10) and not C.Prompting);
+    Check('RunKey of an unbound key does nothing', not C.RunKey('Ctrl+Q'));
+    C.Execute('bindkey F9 zoom e');
+    Check('BINDKEY', C.KeyBinding('F9') = 'zoom e');
+    C.Execute('keys');
+    Check('KEYS lists them', HasText(C, 'F9  zoom e'));
+    C.Execute('unbindkey f9');
+    Check('UNBINDKEY', C.KeyBinding('F9') = '');
+  finally
+    C.Free;
+  end;
+  Writeln;
+end;
+
 procedure TestViewCommands;
 var
   C      : TvgMessageCenter;
@@ -257,8 +329,14 @@ begin
     C.Execute('animations');
     Check('ANIMATIONS: none', LastText(C) = 'The scene has no animations.');
 
+    Check('quick keys added: F8 PERSPECTIVE T', C.KeyBinding('F8') = 'PERSPECTIVE T');
+    C.RunKey('F8');
+    Check('F8 toggles to orthographic', Cam.ProjectionType = ptOrthographic);
+    C.RunKey('F8');
+
     V.Active := False;
     Check('inactive: unregistered', not Assigned(C.FindCommand('ZOOM')));
+    Check('and its quick keys gone', C.KeyBinding('F8') = '');
     V.Active := True;
     Check('active again: registered', Assigned(C.FindCommand('ZOOM')));
   finally
@@ -271,9 +349,61 @@ begin
   Writeln;
 end;
 
+
+type
+  TDesignOwner = class(TComponent);
+
+// A form being designed: components dropped on it link to each other,
+// whichever comes first; at run time (or loading) they don't.
+procedure TestDesignLinking;
+var
+  Form    : TComponent;
+  Center  : TvgMessageCenter;
+  Cmds    : TvgViewCommands;
+begin
+  Writeln('Design-time linking');
+  Form := TComponent.Create(nil);
+  try
+    TDesignOwner(Form).SetDesigning(True);
+    Center := TvgMessageCenter.Create(Form);
+    Check('the centre is whole after construction', Center.Constructed);
+    Cmds := TvgViewCommands.Create(Form);
+    Check('dropped after the centre: linked', Cmds.MessageCenter = Center);
+    Cmds.Free;
+    Center.Free;
+
+    Cmds := TvgViewCommands.Create(Form);
+    Check('dropped alone: no centre', Cmds.MessageCenter = nil);
+    Center := TvgMessageCenter.Create(Form);
+    Check('the centre dropped after it: linked', Cmds.MessageCenter = Center);
+    Center.Free;
+    Check('the centre deleted: unlinked', Cmds.MessageCenter = nil);
+    Cmds.Free;
+  finally
+    Form.Free;
+  end;
+
+  Form := TComponent.Create(nil);
+  try
+    Center := TvgMessageCenter.Create(Form);
+    Cmds := TvgViewCommands.Create(Form);
+    Check('at run time: not linked', Cmds.MessageCenter = nil);
+    Cmds.Free;
+    Cmds := TvgViewCommands.Create(Form);
+    Center.Free;
+    Center := TvgMessageCenter.Create(Form);
+    Check('at run time, centre second: not linked', Cmds.MessageCenter = nil);
+  finally
+    Form.Free;
+  end;
+  Writeln;
+end;
+
 begin
   try
     TestVariables;
+    TestLineHelp;
+    TestDesignLinking;
     vgSetAxisConvention(acZUp);
     TestViewCommands;
     vgSetAxisConvention(acYUp);
