@@ -18,8 +18,8 @@ selects flat or smooth normals; `osUnlit` forces unlit output.
 Change store properties on the main thread. Connected pipelines rebuild when
 the mode or ambient changes. Surface lighting requires normals and a triangle
 topology. Lines and points without normals retain their existing appearance;
-particles keep their own shaders. This is diffuse lighting, without shadows,
-normal maps or metallic/roughness PBR.
+particles keep their own shaders. This is diffuse lighting with optional shadow mapping as described below,
+without normal maps or metallic/roughness PBR.
 
 PRO's `TvgShaderBuilder.Lighting` remains the hard enable switch. When enabled,
 an attached object store owns mode and ambient; standalone pipelines use the
@@ -58,9 +58,10 @@ With shadows off the map is 1x1, cleared to "lit", and never drawn. It rests in
 `SHADER_READ_ONLY_OPTIMAL` between frames, so a renderer that records no
 passes still reads it safely.
 
-Limits for now: dynamic rendering only (the default `RenderingMode`; the
-classic render-pass path draws no shadow), one directional light, and one map
-over the whole scene, so a very large scene gets a coarse shadow.
+The shadow map uses its own compatible depth-only render pass, so both dynamic
+and standard scene rendering support it, including the PRO comm-thread renderer.
+Limits for now: one directional light and one map over the whole scene, so a
+very large scene gets a coarse shadow.
 
 The lookup itself, `vgShadowFactor`, is in `ShadowFactor.glsl`, written against
 two names, `VG_SHADOW_DATA` (the shadow UBO's `mat4[2]`) and `VG_SHADOW_MAP`

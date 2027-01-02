@@ -237,8 +237,43 @@ begin
   Writeln;
 end;
 
+procedure TestShadowAndSubpassMetadata;
+var Eng: TvgRenderEngine;
+    Target: IvgShadowDataTarget;
+    Pass: TvgRenderPass;
+    Src, Dst: TvgSubPass;
+    Att: TvgAttachment;
+begin
+  Writeln('--- classic shadows and subpass attachment copies ---');
+  Eng := TvgRenderEngine.Create(nil);
+  try
+    Eng.RenderingMode := rmStandard;
+    Target := Eng as IvgShadowDataTarget;
+    Check('shadows default off', Target.ShadowsWanted, False);
+    Eng.Shadows := True;
+    Check('classic mode can request a shadow pass', Target.ShadowsWanted, True);
+    Eng.RenderingMode := rmDynamic;
+    Check('dynamic mode can request a shadow pass', Target.ShadowsWanted, True);
+    Eng.Shadows := False;
+    Check('switching shadows off clears the request', Target.ShadowsWanted, False);
+    Target := nil;
+  finally Eng.Free; end;
+  Pass := TvgRenderPass.Create(nil);
+  try
+    Att := Pass.Attachments.Add;
+    Src := Pass.SubPasses.Add;
+    Src.ColorAttachments.Add.Attachment := Att;
+    Src.ColorAttachments.Items[0].Layout := COLOR_ATTACHMENT_OPTIMAL;
+    Dst := Pass.SubPasses.Add;
+    Dst.ColorAttachments.Assign(Src.ColorAttachments);
+    Check('subpass copy keeps the attachment reference', Dst.ColorAttachments.Items[0].Attachment = Att, True);
+    Check('subpass copy keeps the attachment layout', Dst.ColorAttachments.Items[0].Layout = COLOR_ATTACHMENT_OPTIMAL, True);
+  finally Pass.Free; end;
+end;
+
 begin
   try
+    TestShadowAndSubpassMetadata;
     TestDefaults;
     TestDeviceRequest;
     TestSwitchWithoutDevice;
