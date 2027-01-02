@@ -58,6 +58,7 @@ type
     fRegistered    : TvgMessageCenter;
     fActive        : Boolean;
     procedure SetToolManager(const Value: TvgToolManager);
+    function  FindToolManager: TvgToolManager;
     procedure SetMessageCenter(const Value: TvgMessageCenter);
     procedure SetActive(const Value: Boolean);
     function  Center: TvgMessageCenter;
@@ -76,6 +77,7 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    procedure AfterConstruction; override;
 
     { The commands' and variables' names, as registered. }
     class function Names: TArray<string>;
@@ -160,9 +162,30 @@ begin
     Result[I] := CommandNames[I];
 end;
 
+procedure TvgViewCommands.AfterConstruction;
+begin
+  inherited;
+  // Dropped in the IDE after the centre: link to it.
+  if (fMessageCenter = nil) and vgDesignAutoLink(Self) then
+    MessageCenter := vgFindMessageCenter(Owner);
+  if (fToolManager = nil) and vgDesignAutoLink(Self) then
+    ToolManager := FindToolManager;
+end;
+
 procedure TvgViewCommands.Notification(AComponent: TComponent; Operation: TOperation);
 begin
   inherited;
+  if Operation = opInsert then
+  begin
+    // Dropped in the IDE before the centre: it links when the centre is whole.
+    if (fMessageCenter = nil) and vgDesignLinkable(Self, AComponent) then
+      MessageCenter := TvgMessageCenter(AComponent);
+    if (fToolManager = nil) and (AComponent is TvgToolManager) and
+       TvgToolManager(AComponent).Constructed and
+       (AComponent.Owner = Owner) and vgDesignAutoLink(Self) then
+      ToolManager := TvgToolManager(AComponent);
+    Exit;
+  end;
   if Operation <> opRemove then
     Exit;
   if AComponent = fToolManager then
@@ -180,6 +203,20 @@ procedure TvgViewCommands.Loaded;
 begin
   inherited;
   Update;
+end;
+
+function TvgViewCommands.FindToolManager: TvgToolManager;
+var
+  I : Integer;
+  C : TComponent;
+begin
+  Result := nil;
+  for I := 0 to Owner.ComponentCount - 1 do
+  begin
+    C := Owner.Components[I];
+    if (C is TvgToolManager) and TvgToolManager(C).Constructed then
+      Exit(TvgToolManager(C));
+  end;
 end;
 
 procedure TvgViewCommands.SetToolManager(const Value: TvgToolManager);

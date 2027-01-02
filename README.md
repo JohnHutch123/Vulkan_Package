@@ -268,7 +268,9 @@ form. It shows the log coloured by kind, with the prompt and an input line
 under it: Enter runs the line, Esc cancels, and Up and Down step through
 the history. `TvgCommandLineFMX` (FMX package) does the same for FireMonkey,
 created at run time. Both show the shared `vgMessageCenter` unless their
-`MessageCenter` names a `TvgMessageCenter` of your own. A loader's
+`MessageCenter` names a `TvgMessageCenter` of your own; dropped on the
+same form in the IDE, in either order, they link to it (and
+`TvgViewCommands` to it and to the form's tool manager). A loader's
 `MessageCenter` works the same way. Messages posted from another thread
 reach the log on the main thread.
 

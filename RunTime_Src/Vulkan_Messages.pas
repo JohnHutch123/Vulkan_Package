@@ -126,6 +126,7 @@ type
   TvgMessageCenter = class(TComponent)
   private
     fLock          : TCriticalSection;
+    fConstructed   : Boolean;
     fMessages      : TList<TvgMessage>;
     fPending       : TList<TvgMessage>;    // posted off the main thread
     fQueued        : Boolean;
@@ -157,6 +158,12 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    { Once whole it tells the owner's other components again (opInsert):
+      the notice TComponent.Create sent came before its lists were made, so
+      a command line dropped first links to it here (see Constructed). }
+    procedure AfterConstruction; override;
+    { True once constructed; a component ignores the earlier notice. }
+    property Constructed : Boolean read fConstructed;
 
     { Posts a message: kept, then given to the listeners and OnMessage - at
       once on the main thread, from another thread queued to the main
@@ -295,6 +302,15 @@ type
 function  vgMessageCenter: TvgMessageCenter;
 procedure vgSetMessageCenter(aCenter: TvgMessageCenter);
 
+{ Design-time linking, for components that use a centre.  vgDesignAutoLink:
+  aComponent was just dropped on a form or module in the IDE (not loading,
+  not pasted).  vgFindMessageCenter: the first whole centre aOwner owns, or
+  nil.  vgDesignLinkable: aComponent is a whole centre with the same owner
+  as aUser, which was dropped at design time - link it if aUser has none. }
+function  vgDesignAutoLink(aComponent: TComponent): Boolean;
+function  vgFindMessageCenter(aOwner: TComponent): TvgMessageCenter;
+function  vgDesignLinkable(aUser, aComponent: TComponent): Boolean;
+
 const
   vgMessageKindNames : array[TvgMessageKind] of string =
     ('Info', 'Warning', 'Not supported', 'Error', 'Input');
@@ -317,6 +333,40 @@ end;
 procedure vgSetMessageCenter(aCenter: TvgMessageCenter);
 begin
   gCurrent := aCenter;
+end;
+
+type
+  TvgMessageComponentAccess = class(TComponent);
+
+function vgDesignAutoLink(aComponent: TComponent): Boolean;
+begin
+  Result := Assigned(aComponent) and Assigned(aComponent.Owner) and
+    (csDesigning in aComponent.ComponentState) and
+    not (csLoading in aComponent.ComponentState) and
+    not (csLoading in aComponent.Owner.ComponentState);
+end;
+
+function vgFindMessageCenter(aOwner: TComponent): TvgMessageCenter;
+var
+  I : Integer;
+  C : TComponent;
+begin
+  Result := nil;
+  if not Assigned(aOwner) then
+    Exit;
+  for I := 0 to aOwner.ComponentCount - 1 do
+  begin
+    C := aOwner.Components[I];
+    if (C is TvgMessageCenter) and TvgMessageCenter(C).Constructed then
+      Exit(TvgMessageCenter(C));
+  end;
+end;
+
+function vgDesignLinkable(aUser, aComponent: TComponent): Boolean;
+begin
+  Result := (aComponent is TvgMessageCenter) and
+    TvgMessageCenter(aComponent).Constructed and
+    (aComponent.Owner = aUser.Owner) and vgDesignAutoLink(aUser);
 end;
 
 { TvgMessage }
@@ -361,6 +411,23 @@ begin
   fKeyBindings.Values['F1'] := 'HELP';
   fRepeatOnEmpty := True;
   RegisterBuiltIns;
+end;
+
+procedure TvgMessageCenter.AfterConstruction;
+var
+  I : Integer;
+begin
+  inherited;
+  fConstructed := True;
+  if not (Assigned(Owner) and (csDesigning in ComponentState)) then
+    Exit;
+  I := Owner.ComponentCount - 1;
+  while I >= 0 do
+  begin
+    if (I < Owner.ComponentCount) and (Owner.Components[I] <> Self) then
+      TvgMessageComponentAccess(Owner.Components[I]).Notification(Self, opInsert);
+    Dec(I);
+  end;
 end;
 
 destructor TvgMessageCenter.Destroy;

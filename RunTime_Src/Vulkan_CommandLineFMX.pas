@@ -80,6 +80,7 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
+    procedure AfterConstruction; override;
     procedure Reload;
     procedure Execute(const aLine: string);
     { A quick key from elsewhere (the form's OnKeyDown): runs its binding
@@ -478,9 +479,24 @@ begin
     Listen;
 end;
 
+procedure TvgCommandLineFMX.AfterConstruction;
+begin
+  inherited;
+  // Dropped in the IDE after the centre: link to it.
+  if (fMessageCenter = nil) and vgDesignAutoLink(Self) then
+    MessageCenter := vgFindMessageCenter(Owner);
+end;
+
 procedure TvgCommandLineFMX.Notification(AComponent: TComponent; Operation: TOperation);
 begin
   inherited;
+  if Operation = opInsert then
+  begin
+    // Dropped in the IDE before the centre: it links when the centre is whole.
+    if (fMessageCenter = nil) and vgDesignLinkable(Self, AComponent) then
+      MessageCenter := TvgMessageCenter(AComponent);
+    Exit;
+  end;
   if Operation <> opRemove then
     Exit;
   if AComponent = fListening then

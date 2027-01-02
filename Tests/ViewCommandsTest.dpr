@@ -349,10 +349,61 @@ begin
   Writeln;
 end;
 
+
+type
+  TDesignOwner = class(TComponent);
+
+// A form being designed: components dropped on it link to each other,
+// whichever comes first; at run time (or loading) they don't.
+procedure TestDesignLinking;
+var
+  Form    : TComponent;
+  Center  : TvgMessageCenter;
+  Cmds    : TvgViewCommands;
+begin
+  Writeln('Design-time linking');
+  Form := TComponent.Create(nil);
+  try
+    TDesignOwner(Form).SetDesigning(True);
+    Center := TvgMessageCenter.Create(Form);
+    Check('the centre is whole after construction', Center.Constructed);
+    Cmds := TvgViewCommands.Create(Form);
+    Check('dropped after the centre: linked', Cmds.MessageCenter = Center);
+    Cmds.Free;
+    Center.Free;
+
+    Cmds := TvgViewCommands.Create(Form);
+    Check('dropped alone: no centre', Cmds.MessageCenter = nil);
+    Center := TvgMessageCenter.Create(Form);
+    Check('the centre dropped after it: linked', Cmds.MessageCenter = Center);
+    Center.Free;
+    Check('the centre deleted: unlinked', Cmds.MessageCenter = nil);
+    Cmds.Free;
+  finally
+    Form.Free;
+  end;
+
+  Form := TComponent.Create(nil);
+  try
+    Center := TvgMessageCenter.Create(Form);
+    Cmds := TvgViewCommands.Create(Form);
+    Check('at run time: not linked', Cmds.MessageCenter = nil);
+    Cmds.Free;
+    Cmds := TvgViewCommands.Create(Form);
+    Center.Free;
+    Center := TvgMessageCenter.Create(Form);
+    Check('at run time, centre second: not linked', Cmds.MessageCenter = nil);
+  finally
+    Form.Free;
+  end;
+  Writeln;
+end;
+
 begin
   try
     TestVariables;
     TestLineHelp;
+    TestDesignLinking;
     vgSetAxisConvention(acZUp);
     TestViewCommands;
     vgSetAxisConvention(acYUp);
